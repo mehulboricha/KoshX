@@ -90,22 +90,25 @@ export function DataTable<TData extends object>({
           <thead className="bg-[var(--muted)]/60 text-[var(--muted-foreground)]">
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id} className="border-b border-[var(--border)]">
-                {hg.headers.map((header) => (
-                  <th key={header.id} className="whitespace-nowrap px-3 py-2.5 font-medium">
-                    {header.isPlaceholder ? null : (
-                      <button
-                        type="button"
-                        onClick={header.column.getToggleSortingHandler()}
-                        className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
-                      >
-                        {flexRender(header.column.columnDef.header, header.getContext())}
-                        {header.column.getCanSort() && (
-                          <ArrowUpDown className="h-3 w-3 opacity-60" />
-                        )}
-                      </button>
-                    )}
-                  </th>
-                ))}
+                {hg.headers.map((header) => {
+                  const meta = header.column.columnDef.meta as { thClassName?: string } | undefined;
+                  return (
+                    <th key={header.id} className={meta?.thClassName ?? "whitespace-nowrap px-3 py-2.5 font-medium"}>
+                      {header.isPlaceholder ? null : (
+                        <button
+                          type="button"
+                          onClick={header.column.getToggleSortingHandler()}
+                          className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                        >
+                          {flexRender(header.column.columnDef.header, header.getContext())}
+                          {header.column.getCanSort() && (
+                            <ArrowUpDown className="h-3 w-3 opacity-60" />
+                          )}
+                        </button>
+                      )}
+                    </th>
+                  );
+                })}
               </tr>
             ))}
           </thead>
@@ -130,11 +133,14 @@ export function DataTable<TData extends object>({
                       : "transition-colors hover:bg-[var(--muted)]/30"
                   }
                 >
-                  {row.getVisibleCells().map((cell) => (
-                    <td key={cell.id} className="whitespace-nowrap px-3 py-2.5">
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </td>
-                  ))}
+                  {row.getVisibleCells().map((cell) => {
+                    const meta = cell.column.columnDef.meta as { tdClassName?: string } | undefined;
+                    return (
+                      <td key={cell.id} className={meta?.tdClassName ?? "whitespace-nowrap px-3 py-2.5"}>
+                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))
             )}

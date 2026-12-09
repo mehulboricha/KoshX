@@ -1663,35 +1663,57 @@ async def get_nominee_matrix(
             "is_missing": not bool((pa.nominee or "").strip()),
         })
 
-    # Distinct (holder_id, asset_id, folio_or_ref) from transactions
+    # Distinct active (holder_id, asset_id, folio_or_ref) from transactions (exclude Physical Gold & exited 0-unit folios)
+    as_of = today_ist()
     tx_rows = (
         await db.execute(
             select(Transaction, Asset)
             .join(Asset, Transaction.asset_id == Asset.id)
-            .where(Transaction.holder_id.in_(scoped_holder_ids))
-            .order_by(Transaction.date.desc())
+            .where(Transaction.holder_id.in_(scoped_holder_ids), Transaction.date <= as_of)
+            .order_by(Transaction.date.asc(), Transaction.id.asc())
         )
     ).all()
-    seen_folios: dict[tuple[int, int, str], dict] = {}
+    folio_txs: dict[tuple[int, int, str], list[tuple[Transaction, Asset]]] = defaultdict(list)
     for tx, asset in tx_rows:
         if holder_id and tx.holder_id != holder_id:
             continue
-        key = (tx.holder_id, asset.id, tx.folio_or_ref)
-        if key not in seen_folios:
-            seen_folios[key] = {
-                "entity_type": "TRANSACTION_FOLIO",
-                "entity_id": tx.id,
-                "holder_name": holders.get(tx.holder_id).name if tx.holder_id in holders else "",
-                "category": asset.asset_class,
-                "account_or_folio": f"{asset.name} [{tx.folio_or_ref or 'Primary'}]",
-                "nominee_name": tx.nominee_name,
-                "is_missing": not bool((tx.nominee_name or "").strip()),
-            }
-        elif tx.nominee_name and not seen_folios[key]["nominee_name"]:
-            seen_folios[key]["nominee_name"] = tx.nominee_name
-            seen_folios[key]["is_missing"] = False
+        if asset.asset_class == "PHYSICAL_GOLD":
+            continue
+        folio_txs[(tx.holder_id, asset.id, tx.folio_or_ref)].append((tx, asset))
 
-    rows.extend(seen_folios.values())
+    for (h_id, _a_id, folio_ref), pair_list in folio_txs.items():
+        asset = pair_list[0][1]
+        ledger = [
+            LedgerTx(
+                tx_id=t.id,
+                date=t.date,
+                tx_type=t.type,
+                units=Decimal(str(t.units)),
+                nav_or_price=Decimal(str(t.nav_or_price)),
+                amount=Decimal(str(t.amount)),
+                charges=Decimal(str(t.charges)),
+            )
+            for t, _ in pair_list
+        ]
+        fifo = run_fifo(ledger, as_of_date=as_of)
+        if fifo.total_units <= Decimal("1e-5"):
+            continue
+        latest_tx = pair_list[-1][0]
+        nom = next(
+            (t.nominee_name for t, _ in reversed(pair_list) if t.nominee_name and t.nominee_name.strip()),
+            None,
+        )
+        rows.append({
+            "entity_type": "TRANSACTION_FOLIO",
+            "entity_id": latest_tx.id,
+            "holder_name": holders.get(h_id).name if h_id in holders else "",
+            "category": asset.asset_class,
+            "account_or_folio": f"{asset.name} [{folio_ref or 'Primary'}]",
+            "nominee_name": nom,
+            "is_missing": not bool((nom or "").strip()),
+        })
+
+    rows.sort(key=lambda r: (not r["is_missing"], r["holder_name"], r["category"], r["account_or_folio"]))
     missing_count = sum(1 for r in rows if r["is_missing"])
     return {"entries": rows, "total_count": len(rows), "missing_count": missing_count}
 
