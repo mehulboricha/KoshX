@@ -1,0 +1,175 @@
+# KoshX — Self-Hosted Indian Family Wealth, Investment & Tax OS
+
+KoshX is a **self-hosted, privacy-first, multi-user Progressive Web App (PWA)** designed specifically for Indian family wealth tracking, exact FIFO portfolio analytics, March 31 financial-year net worth snapshots, and Indian income tax planning.
+
+Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backend and **Next.js (App Router, TypeScript) + Tailwind CSS + Apache ECharts + TanStack Table** on the frontend, KoshX combines consumer-grade UI polish with spreadsheet-grade financial and tax accuracy.
+
+---
+
+## Screenshots
+
+### Master Dashboard & Family Analytics
+| Master Net Worth Dashboard | Family Summary, Allocation & Action Center |
+| :---: | :---: |
+| ![Master Dashboard](docs/screenshots/02-dashboard.png) | ![Family Portfolio & Smart Action Center](docs/screenshots/03-dashboard-family-actions.png) |
+
+### Mutual Funds, PME Benchmarking & LTCG Harvesting
+| Holdings & CAS Importer | Scheme Deep-Dive & Benchmark PME | LTCG Tax Harvesting Workbench |
+| :---: | :---: | :---: |
+| ![Mutual Funds Ledger](docs/screenshots/04-mutual-funds.png) | ![Scheme Deep-Dive & PME](docs/screenshots/05-mf-deep-dive-pme.png) | ![LTCG Harvesting](docs/screenshots/06-ltcg-harvesting.png) |
+
+### Gold Ecosystem, NPS & Loans
+| Gold & SGB True XIRR Engine | NPS Growth & Tier Tracker | Loans & Prepayment Simulator |
+| :---: | :---: | :---: |
+| ![Gold & SGB](docs/screenshots/07-gold-sgb.png) | ![NPS Tracker](docs/screenshots/08-nps-tracker.png) | ![Loans & Simulator](docs/screenshots/09-loans-simulator.png) |
+
+### FY-End Snapshots, Tax Center, Calculators & Auth
+| March 31 FY-End Matrix | Indian Income Tax Center | Wealth & SWP vs. Loan Calculators | Multi-User Login |
+| :---: | :---: | :---: | :---: |
+| ![FY-End Snapshots](docs/screenshots/10-fy-snapshots.png) | ![Tax Center](docs/screenshots/11-tax-center.png) | ![Calculators](docs/screenshots/12-calculators-swp-vs-loan.png) | ![Sign In](docs/screenshots/01-login.png) |
+
+---
+
+## Core Engineering Rules & Precision
+
+- **Strict `en-IN` & `Asia/Kolkata` Conventions:** Native Indian numbering (`₹12,34,567`, compact `₹1.25 Cr` / `₹45.2 L`), `DD-MM-YYYY` calendar formatting, IST timestamps, and Indian Financial Years (`April 1 – March 31`, e.g., `FY 2025-26`).
+- **Last Observation Carried Forward (LOCF) Pricing:** Every historical and FY-end valuation resolves the most recent market price where `price_date <= eval_date` (handling weekends, market holidays, and March 31 cutoffs cleanly).
+- **Strict FIFO Lot Matching:** Mutual Fund, Gold ETF, and Direct Equity redemptions, switch-outs, mergers, and reversals deplete open purchase lots strictly FIFO per `(holder_id, asset_id, folio)`. Stock splits preserve original acquisition dates across lots.
+- **Custom XIRR Engine:** Newton-Raphson solver with automatic Brent/bisection fallback when cash flows diverge, handling scheme-level, PAN-level, SGB coupon-adjusted, simple NPS, and consolidated portfolio returns.
+- **Exact Anniversary & Indian Tax Classification:**
+  - Equity LTCG requires **strictly more than 12 calendar months** (`relativedelta(months=12) < eval_date`); selling on the exact anniversary is treated as STCG.
+  - Supports January 31, 2018 equity grandfathering (Sec 112A), post-Jul 23, 2024 holding-period rules, and Sec 50AA debt vs. overseas/gold FoF classification (`FY 2025-26` carve-out).
+- **CAS Precision Rules:** Supports configurable cash-flow sign rules, computes missing `DIVIDEND_REINVEST` amounts as `abs(units) * abs(nav)`, folds CAS `STAMP_DUTY_TAX` (0.005%) into matching purchase `charges`, handles `SEGREGATION` side-pockets and merger switches, and recovers gross IDCW dividends before 10% TDS.
+- **Versioned FY Tax Rules (`fy_tax_rules`):** Zero hardcoded tax slabs—Old & New Regime slabs, standard deductions, Sec 87A rebates, capital gains rates, and 4% Health & Education Cess are versioned by Financial Year and editable after Union Budgets.
+
+---
+
+## Module Highlights
+
+### 1. Master Net Worth & Family Dashboard (`/`)
+- **Global Context Bar:** Switch instantaneously between **Consolidated Family** or individual **PAN Holders**, toggle **Liquid vs. Total Net Worth** (including FD liquidity), activate **Privacy Mode** (blurs ₹ figures across all views), and toggle dark/light themes.
+- **KPI Strip:** Net Worth, Total Assets, Total Liabilities, Invested Capital, Unrealized Gains, Current XIRR, All-Time XIRR, All-Time Absolute Return, and Liquid Emergency Fund Runway (months).
+- **Interactive Stacked Net Worth & PAN Timelines:** Apache ECharts stacked area charts powered by `daily_valuation_cache` (auto-invalidated only for affected holder/asset/dates) with `1M`, `6M`, `1Y`, `3Y`, `5Y`, and `ALL` range filters plus Invested Cost vs. Market Value overlays.
+- **Asset Allocation & Rebalancing:** Current vs. Target allocation breakdown across Equity, Debt, Gold, and Cash/Fixed Income with exact `₹` rebalance suggestions.
+- **Family Portfolio Summary & Smart Action Center:** Per-PAN summary grid plus automated alerts for FD maturities (next 30 days), DICGC `₹5L` bank concentration warnings, SGB 5-year redemption windows, upcoming LTCG lots, Advance Tax due dates, and March 31 balance reminders.
+
+### 2. Mutual Funds, CAS Importer & LTCG Harvesting (`/mutual-funds`, `/mutual-funds/harvesting`)
+- **Async CAMS / KFintech CAS Import:** Upload PDF (with password), JSON, or CSV statements with live progress tracking, deduplication across re-uploads, consensus PAN holder naming (custom UI edits always take precedence), and automatic valuation/AMFI backfill.
+- **Holdings & Exited Archive:** Grouped by Holder/Scheme/Folio showing units, latest NAV, invested cost, unrealized & realized gains, current & all-time XIRR, and Equity/Debt classification, plus a toggle for zero-unit exited schemes.
+- **Scheme Deep-Dive (`/mutual-funds/[assetId]`):**
+  - Historical **Invested Cost vs. Market Value** curve with optional SIP/redemption/IDCW event markers.
+  - **NAV vs. Benchmark** chart (Nifty 50 `^NSEI` / Nifty 500 `^CRSLDX`) supporting **Growth counterpart NAV mapping** for IDCW schemes so benchmark comparisons remain apples-to-apples.
+  - **Public Market Equivalent (PME)** benchmark comparison matching exact transaction cash flows, FIFO open-lot breakdown, and a live **What-If Withdrawal Tax Estimator** (units or `₹` to STCG/LTCG preview).
+- **LTCG Tax Harvesting Workbench:** Identifies strictly eligible `> 12 month` units against annual LTCG exemption headroom alongside an **Upcoming LTCG Calendar** (`30–60` days).
+
+### 3. Gold Ecosystem (`/gold`)
+- **Unified Gold Valuation:** Consolidated 24K-equivalent grams and INR exposure across SGBs, Physical Gold, and Gold ETFs.
+- **Sovereign Gold Bonds (SGB):** Tracks issue date, issue price, purchase price, online subscription discount, semi-annual/quarterly `2.5% p.a.` coupon payouts, 5-year premature redemption eligibility, 8-year tax-free maturity date, and **True SGB XIRR** combining coupons + IBJA 999 value.
+- **Physical Gold & Gold ETFs:** Tracks 24K/22K/18K purity, locker storage, making charges, net return after charges, historical IBJA 999 curves (via scraper & CSV backfill), and Yahoo Finance ETF NAVs (`HDFCGOLD.NS`).
+
+### 4. Bank Accounts, Fixed Deposits, PPF/EPF & NPS
+- **Bank Accounts (`/bank-accounts`):** Per-PAN current balance management with editable timestamped snapshots and a dedicated **March 31 Preceding FYs Grid** for clean historical FY-end net worth reconciliation.
+- **Fixed Deposits & PPF/EPF (`/fixed-deposits`):** Supports Regular FD (Cumulative, Monthly/Quarterly/Annual Payout), Recurring Deposits (RD), Tax-Saver FDs, accrued interest compounding, post-tax effective yield by slab, DICGC `₹5L` per-bank exposure checks, and PPF/EPF ledger & lock-in tracking.
+- **NPS Simple & Tier Tracker (`/nps`):** Track contributions and periodic statement valuations per PRAN with automatic XIRR solving and projected live growth curve between statement dates, plus full edit/delete support.
+
+### 5. Loans, Financial Goals & Strategy Calculators
+- **Loans & Liabilities (`/loans`):** Home/Car/Personal loans supporting broken-period first EMI handling, floating interest rate history, part-prepayments, full month-by-month amortization schedule, and an interactive **Prepayment & Step-Up Simulator** showing interest & tenure saved.
+- **Goals (`/goals`):** Allocate mutual fund folios, FDs, SGBs, PPF/EPF, or bank accounts toward family goals with funded vs. target progress.
+- **Wealth Calculators (`/calculators`):** Dedicated suite for **Lumpsum**, **SIP (+ Lumpsum)**, **SWP (with exportable monthly ledger)**, **IDCW vs. Growth**, **Loan EMI**, and a **SWP vs. Loan Strategy Comparator** evaluating post-tax corpus retention vs. borrowing cost.
+
+### 6. March 31 FY-End Tracker (`/fy-snapshots`), Nominees (`/nominees`) & Indian Tax Center (`/tax`)
+- **FY-End Net Worth Matrix:** Year-by-year March 31 portfolio & net worth snapshots (consolidated and per-PAN) using strict March 31 LOCF prices/balances, showing YoY growth (`₹` & `%`), fresh capital vs. market gain attribution, and benchmark Nifty 50 / Sensex / India CPI context.
+- **Capital Gains & Dividend Matrix:** Pivot matrix (`FY × Holder`) covering Equity STCG/LTCG, Debt/Sec 50AA STCG/LTCG, and gross IDCW dividends with trade-level drilldown and CSV export.
+- **Income Tax Calculator & Ledger:** Auto-aggregates Capital Gains, IDCW, SGB interest, and FD interest alongside manual inputs (Salary, Pension, Rental with 30% Std Deduction & Sec 24b, Savings Interest with auto `80TTA/80TTB`, Old Regime deductions, brought-forward losses) for side-by-side **Old vs. New Regime** comparisons, **Advance Tax Milestone Tracking** (`15% / 45% / 75% / 100%`), and a **Taxes Paid Ledger** (`TDS / TCS / Advance / Self-Assessment`).
+- **Nominee Registry:** Cross-asset audit highlighting missing nominations across bank accounts, folios, FDs, PPF/EPF, and SGBs.
+
+### 7. Multi-User Security, 2FA & Administration (`/users`, `/settings`, `/login`)
+- **Cookie-Session Auth & Role Access:** Secure `PBKDF2-SHA256` password hashing (`600,000` iterations), HttpOnly signed session cookies, login IP/account rate limiting, and full user data isolation across holders, assets ledger, goals, and exports.
+- **Google Authenticator (TOTP 2FA):** Per-user QR provisioning, single-use recovery backup codes, and Admin 2FA reset.
+- **Admin Console (`/users`):** Create/edit/enable/disable users, **Impersonate** any user without their password/2FA to inspect their view, and review an immutable **Audit Log** of sign-ins, 2FA events, impersonations, exports, and backups.
+- **Shared Market Price Sync & Backups:** Background APScheduler nightly sync (`23:00 IST`) + shared market price cache with 30-minute multi-user cooldown across `mfapi.in`, AMFI, Yahoo Finance, and IBJA 999. Nightly automated SQLite backups (`23:15 IST`), per-user JSON export (`/api/system/export/my-data`), and full Admin JSON/SQLite backup & restore.
+
+---
+
+## Quick Start
+
+### First-Run Credentials (Fresh Docker / Database Deployment)
+On a brand-new empty database, KoshX automatically initializes:
+1. **Administrator:** `admin@mehulboricha.com` / `admin@123` *(change password and enable 2FA immediately under **Settings**)*
+2. **Pre-Populated Demo Account:** username `demo` / password `demo` *(loaded with multi-PAN family sample data, historical price curves, MFs, SGB, Physical Gold, ETF, NPS, FDs, PPF, Home Loan, and Tax history)*
+
+---
+
+### Option A: Docker Compose (Recommended — macOS Colima / Linux)
+
+```bash
+# On macOS using Colima
+colima start --cpu 4 --memory 4 --disk 40
+
+# Build and start backend + frontend
+docker-compose up --build -d
+
+# Check status or tail logs
+docker-compose ps
+docker-compose logs -f backend frontend
+```
+
+- **Frontend PWA:** http://localhost:3000 (Login supports `admin@mehulboricha.com` or click **Fill Demo** for `demo` / `demo`)
+- **Backend OpenAPI Docs:** http://localhost:8000/docs
+- **Persistence:** SQLite database (`WAL` mode) and nightly backups reside in the `koshx_data` Docker volume (`/app/data/`).
+- **PostgreSQL Switch:** Set `KOSHX_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/koshx`.
+
+---
+
+### Option B: Local Development (Without Docker)
+
+#### Backend (Python 3.11+)
+```bash
+cd backend
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/alembic upgrade head
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
+
+#### Frontend (Node.js 20+)
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+---
+
+## Testing & Verification
+
+```bash
+# Backend static checks + full pytest suite (56 tests covering XIRR, FIFO, LTCG anniversary, LOCF, CAS edge cases, Tax, Multi-User Auth)
+cd backend && .venv/bin/ruff check app tests && .venv/bin/pytest -v
+
+# Frontend formatting/math tests, TypeScript check, and Next.js production build
+cd frontend && npm run test:format && npm run typecheck && npm run build
+```
+
+---
+
+## Architecture Overview
+
+```text
+koshx/
+├── backend/
+│   ├── alembic/              # Database schema migrations
+│   ├── app/
+│   │   ├── api/              # FastAPI routers (auth, admin_users, cas, portfolio, wealth, gold, tax, sync, system)
+│   │   ├── engine/           # Pure financial math (XIRR, FIFO, LOCF pricing, SGB, NPS, FD/Loan, Tax Rules)
+│   │   ├── models/           # SQLAlchemy 2.0 async models
+│   │   ├── services/         # CAS parser, Price Sync engine, Valuation Cache, Tax Center, Auth, Demo Seed
+│   │   └── main.py           # App lifespan, scheduler (APScheduler IST), auth guard middleware
+│   └── tests/                # Pytest suite (unit + integration)
+├── frontend/
+│   └── src/
+│       ├── app/              # Next.js App Router pages (Dashboard, MFs, Gold, NPS, FDs, Loans, Tax, Calculators, Users)
+│       ├── components/       # AppShell, Apache ECharts wrappers, Auth & Filter contexts, UI primitives
+│       └── lib/              # Indian INR/FY formatters, Calculator math, typed API client
+└── docker-compose.yml        # Backend + Frontend production services with persistent volume
+```

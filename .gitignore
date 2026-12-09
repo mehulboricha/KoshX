@@ -1,0 +1,29 @@
+# Python / Backend
+backend/.venv/
+backend/data/
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+.DS_Store
+
+# Personal Statements & Exports
+*.pdf
+*.xlsx
+*.xls
+*.csv

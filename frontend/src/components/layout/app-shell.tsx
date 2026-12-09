@@ -1,0 +1,273 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import {
+  Briefcase,
+  Calculator,
+  CalendarClock,
+  Coins,
+  CreditCard,
+  Database,
+  Eye,
+  EyeOff,
+  Landmark,
+  LayoutDashboard,
+  LogOut,
+  Moon,
+  ReceiptIndianRupee,
+  RefreshCw,
+  Scissors,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Target,
+  TrendingUp,
+  UserCheck,
+  Users,
+  Wallet,
+} from "lucide-react";
+import { useAuth } from "@/components/auth-context";
+import { useGlobalFilters } from "@/components/filter-context";
+import { useAppTheme } from "@/components/theme-provider";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { seedDemoData, triggerSyncAll, type JobStatusResponse } from "@/lib/api";
+import { getIndianFY } from "@/lib/format";
+import { cn } from "@/lib/utils";
+
+const NAV_ITEMS = [
+  { href: "/", label: "Dashboard", icon: LayoutDashboard },
+  { href: "/mutual-funds", label: "Mutual Funds", icon: TrendingUp },
+  { href: "/mutual-funds/harvesting", label: "LTCG Harvesting", icon: Scissors },
+  { href: "/gold", label: "Gold & SGB", icon: Coins },
+  { href: "/bank-accounts", label: "Bank Accounts", icon: Wallet },
+  { href: "/fixed-deposits", label: "Fixed Deposits & PPF", icon: Landmark },
+  { href: "/nps", label: "NPS", icon: Briefcase },
+  { href: "/loans", label: "Loans", icon: CreditCard },
+  { href: "/goals", label: "Goals", icon: Target },
+  { href: "/calculators", label: "Calculators", icon: Calculator },
+  { href: "/fy-snapshots", label: "FY-End Mar 31", icon: CalendarClock },
+  { href: "/nominees", label: "Nominee Matrix", icon: UserCheck },
+  { href: "/tax", label: "Tax Center", icon: ReceiptIndianRupee },
+  { href: "/settings", label: "Settings & Sync", icon: Settings },
+];
+
+export function AppShell({
+  children,
+  onDataMutated,
+}: {
+  children: React.ReactNode;
+  onDataMutated?: () => void;
+}) {
+  const pathname = usePathname();
+  const { authLoading, authenticated, user, impersonating, impersonator, signOut, exitImpersonation } = useAuth();
+  const { theme, toggleTheme, privacyMode, togglePrivacyMode } = useAppTheme();
+  const { holders, selectedHolderId, setSelectedHolderId, liquidOnly, setLiquidOnly, refreshHolders } =
+    useGlobalFilters();
+  const [syncing, setSyncing] = React.useState(false);
+  const [syncProgress, setSyncProgress] = React.useState<JobStatusResponse | null>(null);
+  const [seeding, setSeeding] = React.useState(false);
+
+  const navItems = React.useMemo(() => {
+    if (user?.role === "ADMIN") {
+      const idx = NAV_ITEMS.findIndex((i) => i.href === "/settings");
+      const copy = [...NAV_ITEMS];
+      copy.splice(idx >= 0 ? idx : copy.length, 0, { href: "/users", label: "Users", icon: Users });
+      return copy;
+    }
+    return NAV_ITEMS;
+  }, [user?.role]);
+
+  if (authLoading || !authenticated) {
+    return (
+      <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex items-center justify-center p-4">
+        <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
+          <ShieldCheck className="h-4 w-4 text-emerald-500 animate-pulse" />
+          Checking authentication...
+        </div>
+      </div>
+    );
+  }
+
+  const handleSync = async () => {
+    setSyncing(true);
+    setSyncProgress(null);
+    try {
+      await triggerSyncAll((job) => setSyncProgress(job));
+      onDataMutated?.();
+    } finally {
+      setSyncing(false);
+      setSyncProgress(null);
+    }
+  };
+
+  const handleSeed = async () => {
+    setSeeding(true);
+    try {
+      await seedDemoData();
+      await refreshHolders();
+      onDataMutated?.();
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col md:flex-row">
+      <aside className="w-full md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--card)] flex flex-col">
+        <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border)]">
+          <Link href="/" className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-sm font-semibold tracking-tight">KoshX</span>
+                <Badge variant="emerald">{getIndianFY()}</Badge>
+              </div>
+              <p className="text-[10px] text-[var(--muted-foreground)]">Family Wealth OS</p>
+            </div>
+          </Link>
+        </div>
+
+        <nav className="flex md:flex-col gap-1 overflow-x-auto p-2.5 flex-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active =
+              item.href === "/"
+                ? pathname === "/"
+                : item.href === "/mutual-funds"
+                  ? pathname === "/mutual-funds" ||
+                    (pathname.startsWith("/mutual-funds/") && !pathname.startsWith("/mutual-funds/harvesting"))
+                  : pathname.startsWith(item.href);
+
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                className={cn(
+                  "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-emerald-500/15 text-emerald-500"
+                    : "text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]",
+                )}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {item.label}
+                </span>
+              </Link>
+            );
+          })}
+        </nav>
+
+        {user && (
+          <div className="hidden md:flex flex-col gap-2 border-t border-[var(--border)] p-3 text-xs">
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="min-w-0">
+                <p className="font-medium truncate">{user.name}</p>
+                <p className="text-[11px] text-[var(--muted-foreground)] truncate font-mono-num">{user.email}</p>
+              </div>
+              <Badge variant={user.role === "ADMIN" ? "amber" : "outline"}>{user.role}</Badge>
+            </div>
+            <Button type="button" size="sm" variant="outline" className="w-full justify-start" onClick={signOut}>
+              <LogOut className="h-3.5 w-3.5" />
+              Sign Out
+            </Button>
+          </div>
+        )}
+      </aside>
+
+      <div className="flex-1 min-w-0 flex flex-col">
+        {impersonating && (
+          <div className="bg-amber-500/15 border-b border-amber-500/40 px-4 py-2 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-amber-300 font-medium">
+              Impersonating <span className="font-semibold text-white">{user?.name}</span> ({user?.email})
+            </span>
+            <Button size="sm" variant="outline" onClick={exitImpersonation} className="h-7 text-xs">
+              Return to Admin ({impersonator?.email})
+            </Button>
+          </div>
+        )}
+        <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--card)]/90 backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Filter by PAN Holder"
+                value={selectedHolderId ?? ""}
+                onChange={(e) => setSelectedHolderId(e.target.value ? Number(e.target.value) : null)}
+                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs outline-none focus:border-emerald-500"
+              >
+                <option value="">Consolidated Family ({holders.length} PAN)</option>
+                {holders.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name} ({h.pan})
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setLiquidOnly(!liquidOnly)}
+                className={cn(
+                  "h-8 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                  liquidOnly
+                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-500"
+                    : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                )}
+              >
+                {liquidOnly ? "Liquid Net Worth" : "Total Net Worth"}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {holders.length === 0 && (
+                <Button variant="secondary" size="sm" onClick={handleSeed} disabled={seeding}>
+                  <Database className="h-3.5 w-3.5" />
+                  {seeding ? "Seeding..." : "Seed Demo Family"}
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={handleSync} disabled={syncing}>
+                <RefreshCw className={cn("h-3.5 w-3.5", syncing && "animate-spin")} />
+                <span className="hidden sm:inline">
+                  {syncing ? `Syncing (${syncProgress?.percent ?? 0}%)...` : "Sync Prices"}
+                </span>
+              </Button>
+              <Button variant="outline" size="sm" onClick={togglePrivacyMode}>
+                {privacyMode ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">{privacyMode ? "Show ₹" : "Blur ₹"}</span>
+              </Button>
+              <Button variant="outline" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
+                {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </Button>
+              <Button variant="outline" size="icon" onClick={signOut} className="md:hidden" aria-label="Sign out">
+                <LogOut className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
+          {syncing && syncProgress && (
+            <div className="border-t border-[var(--border)] px-4 py-1.5 sm:px-6 bg-[var(--background)]/70">
+              <div className="flex items-center justify-between text-[11px] mb-1">
+                <span className="text-[var(--muted-foreground)] truncate pr-4">
+                  <span className="font-semibold text-emerald-500 mr-1.5">{syncProgress.stage}</span>
+                  {syncProgress.message}
+                </span>
+                <span className="font-mono-num shrink-0 font-semibold">{syncProgress.percent}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--muted)]">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-300"
+                  style={{ width: `${Math.max(4, syncProgress.percent)}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 space-y-6 max-w-7xl w-full mx-auto">{children}</main>
+      </div>
+    </div>
+  );
+}

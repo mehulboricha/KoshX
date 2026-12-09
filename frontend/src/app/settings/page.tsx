@@ -1,0 +1,665 @@
+"use client";
+
+import * as React from "react";
+import { Check, Copy, Download, KeyRound, Lock, Pencil, Plus, ShieldCheck, Smartphone, Unlock, Upload, X } from "lucide-react";
+import { useAuth } from "@/components/auth-context";
+import { useGlobalFilters } from "@/components/filter-context";
+import { AppShell } from "@/components/layout/app-shell";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  changePassword,
+  confirm2fa,
+  createHolder,
+  disable2fa,
+  fetchSyncStatus,
+  fetchTargetAllocation,
+  restoreJsonBackup,
+  setup2fa,
+  updateHolder,
+  updateTargetAllocation,
+  type Holder,
+  type SyncStatusResponse,
+} from "@/lib/api";
+
+export default function SettingsPage() {
+  const { user, refreshAuth } = useAuth();
+  const { holders, refreshHolders } = useGlobalFilters();
+  const [syncStatus, setSyncStatus] = React.useState<SyncStatusResponse | null>(null);
+  const [alloc, setAlloc] = React.useState({
+    equity_pct: 60,
+    debt_pct: 25,
+    gold_pct: 10,
+    cash_pct: 5,
+    monthly_expenses: 100000,
+  });
+  const [holderName, setHolderName] = React.useState("");
+  const [holderPan, setHolderPan] = React.useState("");
+  const [holderType, setHolderType] = React.useState<"INDIVIDUAL" | "SENIOR_CITIZEN" | "SUPER_SENIOR" | "HUF">("INDIVIDUAL");
+  const [regime, setRegime] = React.useState<"NEW" | "OLD">("NEW");
+
+  // Password change state
+  const [curPassword, setCurPassword] = React.useState("");
+  const [newPassword, setNewPassword] = React.useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = React.useState("");
+
+  // 2FA state
+  const [twoFaPassword, setTwoFaPassword] = React.useState("");
+  const [twoFaSetup, setTwoFaSetup] = React.useState<{ secret: string; otpauth_uri: string; qr_data_uri: string } | null>(null);
+  const [twoFaCode, setTwoFaCode] = React.useState("");
+  const [backupCodes, setBackupCodes] = React.useState<string[] | null>(null);
+  const [disablePw, setDisablePw] = React.useState("");
+  const [disableCode, setDisableCode] = React.useState("");
+
+  const restoreRef = React.useRef<HTMLInputElement | null>(null);
+  const [msg, setMsg] = React.useState<string | null>(null);
+  const [errMsg, setErrMsg] = React.useState<string | null>(null);
+  const [editingHolder, setEditingHolder] = React.useState<{
+    id: number;
+    name: string;
+    holder_type: NonNullable<Holder["holder_type"]>;
+    default_tax_regime: Holder["default_tax_regime"];
+  } | null>(null);
+
+  const load = React.useCallback(async () => {
+    try {
+      const [sync, tgt] = await Promise.all([
+        fetchSyncStatus(),
+        fetchTargetAllocation(),
+      ]);
+      setSyncStatus(sync);
+      setAlloc(tgt);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  React.useEffect(() => {
+    load();
+  }, [load]);
+
+  const handleAddHolder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (holderPan.length !== 10) return;
+    try {
+      await createHolder({
+        name: holderName.trim(),
+        pan: holderPan.toUpperCase(),
+        dob: null,
+        is_senior_citizen: holderType === "SENIOR_CITIZEN" || holderType === "SUPER_SENIOR",
+        holder_type: holderType,
+        default_tax_regime: regime,
+      });
+      setHolderName("");
+      setHolderPan("");
+      await refreshHolders();
+      setMsg(
+        holderName.trim()
+          ? "Family member added with custom name (prioritized over CAS)."
+          : "PAN added — CAS import will populate the investor name automatically.",
+      );
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to add holder");
+    }
+  };
+
+  const handleSaveHolderEdit = async () => {
+    if (!editingHolder) return;
+    try {
+      await updateHolder(editingHolder.id, {
+        name: editingHolder.name.trim(),
+        holder_type: editingHolder.holder_type,
+        is_senior_citizen:
+          editingHolder.holder_type === "SENIOR_CITIZEN" || editingHolder.holder_type === "SUPER_SENIOR",
+        default_tax_regime: editingHolder.default_tax_regime,
+      });
+      setEditingHolder(null);
+      await refreshHolders();
+      setMsg("Holder updated.");
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to update holder");
+    }
+  };
+
+  const handleSaveAlloc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await updateTargetAllocation(alloc);
+      setMsg("Target allocation saved.");
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Allocation must sum to 100%");
+    }
+  };
+
+  return (
+    <AppShell onDataMutated={load}>
+      {msg && <Badge variant="emerald">{msg}</Badge>}
+      {errMsg && <Badge variant="rose">{errMsg}</Badge>}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Family PAN Holders</CardTitle>
+            <CardDescription>Manage multi-PAN family members &amp; default tax regimes</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <form onSubmit={handleAddHolder} className="grid gap-2 sm:grid-cols-5">
+              <input
+                value={holderName}
+                onChange={(e) => setHolderName(e.target.value)}
+                placeholder="Custom Name (optional; CAS fills if blank)"
+                className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-xs sm:col-span-2"
+              />
+              <input
+                value={holderPan}
+                onChange={(e) => setHolderPan(e.target.value.toUpperCase())}
+                placeholder="PAN (10 chars)"
+                maxLength={10}
+                className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-mono-num uppercase"
+              />
+              <select
+                value={holderType}
+                onChange={(e) => setHolderType(e.target.value as typeof holderType)}
+                className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+              >
+                <option value="INDIVIDUAL">Individual</option>
+                <option value="SENIOR_CITIZEN">Senior (60+)</option>
+                <option value="SUPER_SENIOR">Super Senior (80+)</option>
+                <option value="HUF">HUF</option>
+              </select>
+              <div className="flex gap-1.5">
+                <select
+                  value={regime}
+                  onChange={(e) => setRegime(e.target.value as "NEW" | "OLD")}
+                  className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+                >
+                  <option value="NEW">NEW</option>
+                  <option value="OLD">OLD</option>
+                </select>
+                <Button type="submit" size="sm">
+                  <Plus className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </form>
+
+            <div className="divide-y divide-[var(--border)] text-xs">
+              {holders.map((h) =>
+                editingHolder?.id === h.id ? (
+                  <div key={h.id} className="flex flex-wrap items-center gap-2 py-2">
+                    <input
+                      value={editingHolder.name}
+                      onChange={(e) => setEditingHolder({ ...editingHolder, name: e.target.value })}
+                      placeholder="Custom Name (leave blank for CAS name)"
+                      className="h-8 flex-1 min-w-[160px] rounded border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs"
+                    />
+                    <select
+                      value={editingHolder.holder_type}
+                      onChange={(e) =>
+                        setEditingHolder({
+                          ...editingHolder,
+                          holder_type: e.target.value as NonNullable<Holder["holder_type"]>,
+                        })
+                      }
+                      className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+                    >
+                      <option value="INDIVIDUAL">Individual</option>
+                      <option value="SENIOR_CITIZEN">Senior (60+)</option>
+                      <option value="SUPER_SENIOR">Super Senior (80+)</option>
+                      <option value="HUF">HUF</option>
+                    </select>
+                    <select
+                      value={editingHolder.default_tax_regime}
+                      onChange={(e) =>
+                        setEditingHolder({
+                          ...editingHolder,
+                          default_tax_regime: e.target.value as "NEW" | "OLD",
+                        })
+                      }
+                      className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+                    >
+                      <option value="NEW">NEW</option>
+                      <option value="OLD">OLD</option>
+                    </select>
+                    <Button type="button" size="sm" variant="outline" onClick={handleSaveHolderEdit} aria-label="Save holder">
+                      <Check className="h-3.5 w-3.5 text-emerald-500" />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setEditingHolder(null)}
+                      aria-label="Cancel editing holder"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ) : (
+                  <div key={h.id} className="flex items-center justify-between gap-2 py-2">
+                    <div className="min-w-0">
+                      <span className="font-medium">{h.name}</span>
+                      <span className="ml-2 font-mono-num text-[var(--muted-foreground)]">{h.pan}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Badge variant={h.is_custom_name === false ? "amber" : "outline"}>
+                        {h.is_custom_name === false ? "CAS" : "Custom"}
+                      </Badge>
+                      <Badge variant="outline">{h.default_tax_regime}</Badge>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setEditingHolder({
+                            id: h.id,
+                            name: h.name,
+                            holder_type: h.holder_type ?? "INDIVIDUAL",
+                            default_tax_regime: h.default_tax_regime,
+                          })
+                        }
+                        aria-label={`Edit ${h.name}`}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ),
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Target Asset Allocation &amp; Runway</CardTitle>
+            <CardDescription>Drives the Dashboard Rebalancing &amp; Emergency Runway widgets</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSaveAlloc} className="grid grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span>Equity %</span>
+                <input
+                  type="number"
+                  value={alloc.equity_pct}
+                  onChange={(e) => setAlloc({ ...alloc, equity_pct: Number(e.target.value) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </label>
+              <label className="space-y-1">
+                <span>Debt %</span>
+                <input
+                  type="number"
+                  value={alloc.debt_pct}
+                  onChange={(e) => setAlloc({ ...alloc, debt_pct: Number(e.target.value) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </label>
+              <label className="space-y-1">
+                <span>Gold %</span>
+                <input
+                  type="number"
+                  value={alloc.gold_pct}
+                  onChange={(e) => setAlloc({ ...alloc, gold_pct: Number(e.target.value) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </label>
+              <label className="space-y-1">
+                <span>Cash %</span>
+                <input
+                  type="number"
+                  value={alloc.cash_pct}
+                  onChange={(e) => setAlloc({ ...alloc, cash_pct: Number(e.target.value) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </label>
+              <label className="col-span-2 space-y-1">
+                <span>Monthly Household Expenses (₹)</span>
+                <input
+                  type="number"
+                  value={alloc.monthly_expenses}
+                  onChange={(e) => setAlloc({ ...alloc, monthly_expenses: Number(e.target.value) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </label>
+              <div className="col-span-2">
+                <Button type="submit" size="sm">Save Target Allocation</Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-emerald-500" />
+              Change Password
+            </CardTitle>
+            <CardDescription>
+              Signed in as <span className="font-mono-num">{user?.email}</span>
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setMsg(null);
+                setErrMsg(null);
+                if (newPassword !== confirmNewPassword) {
+                  setErrMsg("New passwords do not match.");
+                  return;
+                }
+                try {
+                  const res = await changePassword({
+                    current_password: curPassword,
+                    new_password: newPassword,
+                  });
+                  setCurPassword("");
+                  setNewPassword("");
+                  setConfirmNewPassword("");
+                  setMsg(res.message);
+                } catch (err) {
+                  setErrMsg(err instanceof Error ? err.message : "Failed to change password");
+                }
+              }}
+              className="space-y-3 text-xs"
+            >
+              <input
+                type="password"
+                required
+                value={curPassword}
+                onChange={(e) => setCurPassword(e.target.value)}
+                placeholder="Current password"
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="New password (min 8 chars)"
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Confirm new password"
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </div>
+              <Button type="submit" size="sm">
+                <Lock className="h-3.5 w-3.5" />
+                Update Password
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <Smartphone className="h-4 w-4 text-emerald-500" />
+                Two-Factor Authentication (2FA)
+              </span>
+              <Badge variant={user?.totp_enabled ? "emerald" : "outline"}>
+                {user?.totp_enabled ? "2FA Enabled" : "2FA Disabled"}
+              </Badge>
+            </CardTitle>
+            <CardDescription>
+              Protect login with a 6-digit Google Authenticator TOTP code
+              {user?.totp_enabled ? ` • ${user.backup_codes_remaining} backup codes remaining` : ""}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            {backupCodes && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-amber-400">
+                    Save These 8 Single-Use Backup Codes
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(backupCodes.join("\n"));
+                      setMsg("Backup codes copied to clipboard.");
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Copy
+                  </Button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono-num text-[11px]">
+                  {backupCodes.map((c) => (
+                    <div key={c} className="rounded bg-[var(--background)] px-2 py-1 text-center border border-[var(--border)]">
+                      {c}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {!user?.totp_enabled && !twoFaSetup && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setMsg(null);
+                  setErrMsg(null);
+                  try {
+                    const res = await setup2fa(twoFaPassword);
+                    setTwoFaSetup(res);
+                    setTwoFaPassword("");
+                  } catch (err) {
+                    setErrMsg(err instanceof Error ? err.message : "Failed to initialize 2FA");
+                  }
+                }}
+                className="flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="password"
+                  required
+                  value={twoFaPassword}
+                  onChange={(e) => setTwoFaPassword(e.target.value)}
+                  placeholder="Confirm account password to begin"
+                  className="h-9 flex-1 min-w-[180px] rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+                <Button type="submit" size="sm">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  Set Up Authenticator
+                </Button>
+              </form>
+            )}
+
+            {twoFaSetup && (
+              <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 p-3">
+                <div className="flex flex-col sm:flex-row gap-4 items-center">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={twoFaSetup.qr_data_uri}
+                    alt="Scan with Google Authenticator"
+                    className="h-36 w-36 rounded-lg border border-[var(--border)] bg-white p-1 shrink-0"
+                  />
+                  <div className="space-y-2 min-w-0 flex-1">
+                    <p className="font-medium">1. Scan this QR code in Google Authenticator</p>
+                    <p className="text-[11px] text-[var(--muted-foreground)]">
+                      Or enter setup key manually:{" "}
+                      <span className="font-mono-num text-[var(--foreground)] select-all">{twoFaSetup.secret}</span>
+                    </p>
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setMsg(null);
+                        setErrMsg(null);
+                        try {
+                          const res = await confirm2fa(twoFaCode);
+                          setTwoFaSetup(null);
+                          setTwoFaCode("");
+                          setBackupCodes(res.backup_codes);
+                          await refreshAuth();
+                          setMsg("Two-factor authentication is now enabled.");
+                        } catch (err) {
+                          setErrMsg(err instanceof Error ? err.message : "Invalid verification code");
+                        }
+                      }}
+                      className="flex flex-wrap items-center gap-2 pt-1"
+                    >
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        value={twoFaCode}
+                        onChange={(e) => setTwoFaCode(e.target.value)}
+                        placeholder="Enter 6-digit code"
+                        className="h-9 w-36 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-center font-mono-num tracking-widest"
+                      />
+                      <Button type="submit" size="sm">Verify &amp; Activate</Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setTwoFaSetup(null);
+                          setTwoFaCode("");
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </form>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {user?.totp_enabled && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setMsg(null);
+                  setErrMsg(null);
+                  try {
+                    await disable2fa({ password: disablePw, code: disableCode });
+                    setDisablePw("");
+                    setDisableCode("");
+                    setBackupCodes(null);
+                    await refreshAuth();
+                    setMsg("Two-factor authentication disabled.");
+                  } catch (err) {
+                    setErrMsg(err instanceof Error ? err.message : "Failed to disable 2FA");
+                  }
+                }}
+                className="flex flex-wrap items-center gap-2 pt-1"
+              >
+                <input
+                  type="password"
+                  required
+                  value={disablePw}
+                  onChange={(e) => setDisablePw(e.target.value)}
+                  placeholder="Account password"
+                  className="h-8 flex-1 min-w-[140px] rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
+                <input
+                  type="text"
+                  required
+                  value={disableCode}
+                  onChange={(e) => setDisableCode(e.target.value)}
+                  placeholder="6-digit OTP or backup code"
+                  className="h-8 w-44 rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
+                <Button type="submit" size="sm" variant="outline">
+                  <Unlock className="h-3.5 w-3.5" />
+                  Disable 2FA
+                </Button>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className={user?.role === "ADMIN" ? "grid gap-4 lg:grid-cols-2" : undefined}>
+        <Card>
+          <CardHeader>
+            <CardTitle>Personal Data Export</CardTitle>
+            <CardDescription>Download a portable JSON export of your own PANs, holdings, tax &amp; goals</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <a href="/api/system/export/my-data" download="koshx-my-data.json">
+              <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />Download My Data (JSON)</Button>
+            </a>
+          </CardContent>
+        </Card>
+
+        {user?.role === "ADMIN" && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Admin System Backup &amp; Restore</CardTitle>
+              <CardDescription>Full multi-user SQLite snapshot, complete JSON archive, and restore</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-center gap-2">
+              <a href="/api/system/backup/sqlite" download="koshx-backup.db">
+                <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />SQLite .db Backup</Button>
+              </a>
+              <a href="/api/system/backup/json" download="koshx-backup.json">
+                <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />Full JSON Backup</Button>
+              </a>
+              <input
+                ref={restoreRef}
+                type="file"
+                accept=".json"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  await restoreJsonBackup(file);
+                  await refreshHolders();
+                  await load();
+                  setMsg("JSON backup restored.");
+                }}
+              />
+              <Button size="sm" onClick={() => restoreRef.current?.click()}>
+                <Upload className="h-3.5 w-3.5" />Restore JSON
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Price Sync Engine Logs</CardTitle>
+          <CardDescription>
+            {syncStatus?.schedule ?? "Daily at 23:00 IST (Asia/Kolkata)"} &bull; Shared NAVs &amp; market prices across all users (30-min cooldown between manual syncs)
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="space-y-2 text-xs">
+            {(syncStatus?.sources ?? []).length > 0 ? (
+              (syncStatus?.sources ?? []).map((s) => (
+                <div key={s.source} className="flex items-center justify-between gap-2 rounded border border-[var(--border)] px-3 py-2">
+                  <div className="min-w-0">
+                    <span className="font-medium">{s.source}</span>
+                    {s.error_message && <p className="text-[11px] text-rose-500 truncate">{s.error_message}</p>}
+                  </div>
+                  <span className="text-[var(--muted-foreground)] shrink-0">
+                    Updated {s.assets_updated} assets / {s.prices_inserted} prices
+                  </span>
+                  <Badge variant={s.status === "SUCCESS" ? "emerald" : s.status === "PARTIAL" ? "amber" : "rose"}>
+                    {s.status}
+                  </Badge>
+                </div>
+              ))
+            ) : (
+              <p className="text-[var(--muted-foreground)]">No price syncs recorded yet. Click &ldquo;Sync Prices&rdquo; in the top bar.</p>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    </AppShell>
+  );
+}

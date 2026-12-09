@@ -1,0 +1,22 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import assert_holder_owned, get_current_user
+from app.database import get_db
+from app.models import User
+from app.services.portfolio import compute_gold_summary
+
+router = APIRouter(prefix="/gold", tags=["gold"])
+
+
+@router.get("/summary")
+async def get_gold_summary(
+    holder_id: int | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    if holder_id is not None:
+        await assert_holder_owned(db, holder_id, current_user.id)
+    return await compute_gold_summary(db, holder_id=holder_id, user_id=current_user.id)

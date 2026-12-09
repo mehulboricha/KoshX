@@ -1,0 +1,38 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    container_name: koshx-backend
+    restart: unless-stopped
+    environment:
+      KOSHX_DATABASE_URL: ${KOSHX_DATABASE_URL:-sqlite+aiosqlite:////app/data/koshx.db}
+      KOSHX_TIMEZONE: Asia/Kolkata
+      KOSHX_CORS_ORIGINS: '["http://localhost:3000","http://127.0.0.1:3000"]'
+    volumes:
+      - koshx_data:/app/data
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        KOSHX_BACKEND_URL: http://backend:8000
+    container_name: koshx-frontend
+    restart: unless-stopped
+    environment:
+      KOSHX_BACKEND_URL: http://backend:8000
+      NEXT_PUBLIC_API_URL: /api
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+
+volumes:
+  koshx_data:
