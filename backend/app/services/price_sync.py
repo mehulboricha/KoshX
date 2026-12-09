@@ -295,13 +295,28 @@ async def upsert_price_points(
     to_insert: list[dict[str, Any]] = []
     to_update: list[tuple[int, Decimal]] = []
     earliest_changed_dt: date | None = None
+    removed_demo = 0
+    if source != "DEMO":
+        demo_dates = [dt for dt, (_id, _p, src) in existing_by_date.items() if src == "DEMO" and dt not in deduped]
+        if demo_dates:
+            res_del = await db.execute(
+                delete(PriceHistory).where(
+                    PriceHistory.asset_id == asset_id,
+                    PriceHistory.source == "DEMO",
+                    PriceHistory.date.in_(demo_dates),
+                )
+            )
+            removed_demo = int(res_del.rowcount or 0)
+            min_demo_dt = min(demo_dates)
+            if earliest_changed_dt is None or min_demo_dt < earliest_changed_dt:
+                earliest_changed_dt = min_demo_dt
 
     for dt, price in deduped.items():
         if dt in existing_by_date:
             row_id, old_price, old_source = existing_by_date[dt]
             if preserve_sources and old_source in preserve_sources:
                 continue
-            if old_price != price:
+            if old_price != price or (source != "DEMO" and old_source == "DEMO"):
                 to_update.append((row_id, price))
                 if earliest_changed_dt is None or dt < earliest_changed_dt:
                     earliest_changed_dt = dt
@@ -328,7 +343,7 @@ async def upsert_price_points(
         )
 
     changed = len(to_insert) + len(to_update)
-    if changed > 0 and earliest_changed_dt is not None:
+    if (changed > 0 or removed_demo > 0) and earliest_changed_dt is not None:
         await db.execute(
             delete(DailyValuationCache).where(
                 DailyValuationCache.asset_id == asset_id,

@@ -692,8 +692,8 @@ async def compute_fy_end_snapshots(db: AsyncSession, user_id: int | None = None)
             fresh_cap_out = float(round(fresh_capital, 2))
             market_gains = float(round(diff - fresh_capital, 2))
 
-        # Index benchmark returns for this FY: prev March 31 LOCF -> eval_dt LOCF
-        prev_mar31 = date(fy_start.year - 1, 3, 31)
+        # Index benchmark returns for this FY: previous FY's March 31 LOCF -> eval_dt LOCF
+        prev_mar31 = date(fy_start.year, 3, 31)
 
         def _bench_stats(
             series_obj: Any,

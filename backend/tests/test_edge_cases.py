@@ -1323,8 +1323,8 @@ async def test_simple_nps_xirr_projection_delete_and_fy_benchmarks(db_session: A
         )
         sx = (await client.post("/api/assets", json={"asset_class": "BENCHMARK", "symbol_or_amfi_code": "^BSESN", "name": "BSE Sensex"})).json()
         nf = (await client.post("/api/assets", json={"asset_class": "BENCHMARK", "symbol_or_amfi_code": "^NSEI", "name": "Nifty 50"})).json()
-        await client.post(f"/api/assets/{sx['id']}/prices", json=[{"date": "2024-03-31", "price": 73651}, {"date": "2025-03-31", "price": 77414}, {"date": "2026-03-31", "price": 73134}, {"date": today_ist().isoformat(), "price": 84328}])
-        await client.post(f"/api/assets/{nf['id']}/prices", json=[{"date": "2024-03-31", "price": 22326}, {"date": "2025-03-31", "price": 23519}, {"date": "2026-03-31", "price": 22500}, {"date": today_ist().isoformat(), "price": 25800}])
+        await client.post(f"/api/assets/{sx['id']}/prices", json=[{"date": "2023-03-31", "price": 58991}, {"date": "2024-03-31", "price": 73651}, {"date": "2025-03-31", "price": 77414}, {"date": "2026-03-31", "price": 73134}, {"date": today_ist().isoformat(), "price": 84328}])
+        await client.post(f"/api/assets/{nf['id']}/prices", json=[{"date": "2023-03-31", "price": 17359}, {"date": "2024-03-31", "price": 22326}, {"date": "2025-03-31", "price": 23519}, {"date": "2026-03-31", "price": 22500}, {"date": today_ist().isoformat(), "price": 25800}])
 
         nps_sum = (await client.get(f"/api/nps/summary?holder_id={h['id']}")).json()
         assert len(nps_sum["accounts"]) == 1
@@ -1342,14 +1342,28 @@ async def test_simple_nps_xirr_projection_delete_and_fy_benchmarks(db_session: A
         snaps = (await client.get("/api/fy-snapshots")).json()["snapshots"]
         fy25 = next(s for s in snaps if s["fy"] == "FY 2024-25")
         assert fy25["india_inflation_pct"] == 4.6
+        assert fy25["sensex_open"] == 73651.0
+        assert fy25["sensex_close"] == 77414.0
         assert fy25["sensex_gain_pct"] == pytest.approx(5.11, abs=0.05)
         assert fy25["nifty50_gain_pct"] == pytest.approx(5.34, abs=0.05)
         row_labels = {r["label"]: r for r in fy25["breakdown_rows"]}
         assert row_labels["SBI"]["total"] == 50000.0
         assert row_labels["NPS"]["total"] == 186624.0
 
+        fy26 = next(s for s in snaps if s["fy"] == "FY 2025-26")
+        assert fy26["sensex_open"] == 77414.0
+        assert fy26["sensex_close"] == 73134.0
+        assert fy26["sensex_gain_pct"] == pytest.approx(-5.53, abs=0.05)
+        assert fy26["nifty50_open"] == 23519.0
+        assert fy26["nifty50_close"] == 22500.0
+
         fy_cur = next(s for s in snaps if s["fy"] == "FY 2026-27")
         assert fy_cur["india_inflation_pct"] == 4.2
+        assert fy_cur["sensex_open"] == 73134.0
+        assert fy_cur["sensex_close"] == 84328.0
+        assert fy_cur["sensex_gain_pct"] == pytest.approx(15.31, abs=0.05)
+        assert fy_cur["nifty50_open"] == 22500.0
+        assert fy_cur["nifty50_close"] == 25800.0
 
         # Delete contribution & valuation cleanly
         assert (await client.delete(f"/api/nps/contributions/{c2['id']}")).status_code == 204

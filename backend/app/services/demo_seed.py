@@ -200,16 +200,29 @@ async def seed_demo_family_data(db: AsyncSession, user_id: int = 1) -> dict:
     )
 
     demo_assets = [nifty, sensex, nifty500, ibja, ppfas, hdfc_mid, icici_liq, tcs_eq, gold_etf, nps_e, nps_g]
+    demo_asset_ids = [a.id for a in demo_assets]
+    real_px_assets = set(
+        (
+            await db.execute(
+                select(PriceHistory.asset_id)
+                .where(
+                    PriceHistory.asset_id.in_(demo_asset_ids),
+                    PriceHistory.source != "DEMO",
+                )
+                .distinct()
+            )
+        ).scalars().all()
+    )
     existing_px_rows = (
         await db.execute(
             select(PriceHistory.asset_id, PriceHistory.date).where(
-                PriceHistory.asset_id.in_([a.id for a in demo_assets])
+                PriceHistory.asset_id.in_(demo_asset_ids)
             )
         )
     ).all()
     existing_px_set = {(int(r[0]), r[1]) for r in existing_px_rows}
 
-    # Generate 24 months of clean price curves for LOCF & charting
+    # Generate 24 months of clean price curves only for assets lacking real market prices
     start_px = today - timedelta(days=760)
     d = start_px
     step = 0
@@ -231,7 +244,7 @@ async def seed_demo_family_data(db: AsyncSession, user_id: int = 1) -> dict:
                 (nps_g.id, Decimal(str(round(33.5 * (1.085 ** t), 4)))),
             ]
             for aid, px in points:
-                if (aid, d) not in existing_px_set:
+                if aid not in real_px_assets and (aid, d) not in existing_px_set:
                     db.add(PriceHistory(asset_id=aid, date=d, price=px, source="DEMO"))
             step += 1
         d += timedelta(days=1)
