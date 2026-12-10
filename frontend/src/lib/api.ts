@@ -65,13 +65,19 @@ export interface CasTypeRule {
 export interface DashboardSummary {
   kpis: {
     total_net_worth: number;
+    net_worth_1d_change?: number;
+    net_worth_1d_change_pct?: number | null;
     total_assets: number;
     total_liabilities: number;
     invested_value: number;
     current_value: number;
+    current_value_1d_change?: number;
+    current_value_1d_change_pct?: number | null;
     unrealized_gain: number;
     current_xirr_pct: number | null;
+    current_xirr_1d_change_pct?: number | null;
     all_time_xirr_pct: number | null;
+    all_time_xirr_1d_change_pct?: number | null;
     all_time_absolute_return: number;
     emergency_fund_runway_months: number;
   };
@@ -121,6 +127,17 @@ export interface DashboardSummary {
     invested: number;
     net_worth: number;
   }>;
+  timeline_stats?: {
+    timeframe: string;
+    start_date: string | null;
+    end_date: string | null;
+    start_net_worth: number;
+    end_net_worth: number;
+    net_worth_change: number;
+    net_worth_change_pct: number | null;
+    window_xirr_pct: number | null;
+    days: number;
+  };
 }
 
 export interface MfHolding {
@@ -149,6 +166,34 @@ export interface MfHolding {
   debt_pct: number;
   gold_pct: number;
   is_exited: boolean;
+}
+
+export interface MfSchemeGroup {
+  asset_id: number;
+  asset_class?: string;
+  amfi_code: string;
+  scheme_name: string;
+  amc: string | null;
+  is_exited: boolean;
+  folio_count: number;
+  holder_count: number;
+  last_txn_date: string;
+  units: number;
+  latest_nav: number;
+  latest_nav_date: string | null;
+  invested_amount: number;
+  current_value: number;
+  unrealized_gain: number;
+  realized_gain: number;
+  absolute_return_pct: number;
+  xirr_pct: number | null;
+  all_time_xirr_pct: number | null;
+  is_short_duration?: boolean;
+  portfolio_weight_pct?: number;
+  equity_pct: number;
+  debt_pct: number;
+  gold_pct: number;
+  folios: MfHolding[];
 }
 
 export interface MfDeepDive {
@@ -207,6 +252,10 @@ export interface MfDeepDive {
     amount: number;
     units: number;
     nav: number;
+  }>;
+  cash_flows?: Array<{
+    date: string;
+    amount: number;
   }>;
   pme: {
     benchmark_symbol: string;
@@ -268,13 +317,26 @@ export interface LtcgHarvestingData {
 }
 
 export interface GoldSummary {
+  timeframe?: string;
   ibja_999_price: number;
   ibja_999_date: string | null;
   ibja_history_start?: string | null;
   ibja_history_count?: number;
   ibja_history_series?: Array<{ date: string; price: number }>;
+  ibja_window_return_pct?: number | null;
+  ibja_window_cagr_pct?: number | null;
+  gold_portfolio_series?: Array<{ date: string; invested: number; current_value: number }>;
   total_24k_grams: number;
+  total_invested_inr?: number;
   total_value_inr: number;
+  total_gain_inr?: number;
+  total_return_pct?: number | null;
+  combined_xirr_pct?: number | null;
+  sgb_xirr_pct?: number | null;
+  physical_xirr_pct?: number | null;
+  etf_xirr_pct?: number | null;
+  portfolio_window_xirr_pct?: number | null;
+  portfolio_window_return_pct?: number | null;
   sgb_tranches: Array<{
     tx_id: number;
     holder_id?: number;
@@ -415,7 +477,7 @@ export const fetchMfHoldings = (holderId?: number | null, includeExited = true, 
     include_equity: String(includeEquity),
   });
   if (holderId) q.set("holder_id", String(holderId));
-  return apiFetch<{ holdings: MfHolding[] }>(`/mutual-funds/holdings?${q.toString()}`);
+  return apiFetch<{ holdings: MfHolding[]; scheme_groups?: MfSchemeGroup[] }>(`/mutual-funds/holdings?${q.toString()}`);
 };
 
 export const fetchMfDeepDive = (assetId: number, holderId?: number | null, benchmark = "^NSEI") => {
@@ -430,9 +492,10 @@ export const fetchLtcgHarvesting = (holderId?: number | null) => {
   return apiFetch<LtcgHarvestingData>(`/mutual-funds/ltcg-harvesting?${q.toString()}`);
 };
 
-export const fetchGoldSummary = (holderId?: number | null) => {
+export const fetchGoldSummary = (holderId?: number | null, timeframe = "ALL") => {
   const q = new URLSearchParams();
   if (holderId) q.set("holder_id", String(holderId));
+  if (timeframe) q.set("timeframe", timeframe);
   return apiFetch<GoldSummary>(`/gold/summary?${q.toString()}`);
 };
 
@@ -873,13 +936,16 @@ export interface NomineesResponse {
 }
 
 export interface PanTimelineResponse {
+  timeframe?: string;
   holders: Array<{ id: number; name: string; pan: string }>;
   series: Array<{
     date: string;
     consolidated: number;
     invested: number;
     holders: Record<string, number>;
+    holders_mkt?: Record<string, number>;
   }>;
+  holder_cash_flows?: Record<string, Array<{ date: string; amount: number }>>;
 }
 
 export interface FySnapshotsResponse {
@@ -990,7 +1056,11 @@ export const updateNominee = (body: {
   nominee_name: string;
 }) => apiFetch("/nominees", { method: "PATCH", body: JSON.stringify(body) });
 
-export const fetchPanTimeline = () => apiFetch<PanTimelineResponse>("/portfolio/pan-timeline");
+export const fetchPanTimeline = (timeframe = "ALL") => {
+  const q = new URLSearchParams();
+  if (timeframe) q.set("timeframe", timeframe);
+  return apiFetch<PanTimelineResponse>(`/portfolio/pan-timeline?${q.toString()}`);
+};
 export const fetchFySnapshots = () => apiFetch<FySnapshotsResponse>("/fy-snapshots");
 
 // --- Phase 4 Types & Endpoints ---
@@ -1335,3 +1405,443 @@ export const restoreJsonBackup = (file: File) => {
     body: fd,
   });
 };
+
+// --- Mutual Fund Research & Quant Screener ---
+export interface MfCatalogScheme {
+  scheme_code: string;
+  isin_growth: string | null;
+  scheme_name: string;
+  full_scheme_name?: string | null;
+  amc: string | null;
+  broad_category: string | null;
+  sebi_category: string | null;
+  plan: "DIRECT" | "REGULAR" | string;
+  option: "GROWTH" | "IDCW" | string;
+  option_label?: string | null;
+  latest_nav: number | null;
+  nav_date: string | null;
+  kuvera_code: string | null;
+  return_1y: number | null;
+  return_3y: number | null;
+  return_5y: number | null;
+  return_inception: number | null;
+  volatility: number | null;
+  expense_ratio: number | null;
+  aum_cr: number | null;
+  fund_manager: string | null;
+  fund_rating: number | null;
+  crisil_rating: string | null;
+  inception_date: string | null;
+  portfolio_turnover: number | null;
+  quant_score: number | null;
+  quant_stale?: boolean;
+  quant_computed_at?: string | null;
+  has_holdings: boolean;
+  is_held: boolean;
+  is_watched: boolean;
+}
+
+export interface MfResearchFilters {
+  catalog_count: number;
+  last_synced_at: string | null;
+  amcs: string[];
+  broad_categories: string[];
+  sebi_categories: string[];
+  watchlist_count: number;
+}
+
+export interface MfRollingSummary {
+  window_years: number;
+  observations: number;
+  min_pct?: number;
+  max_pct?: number;
+  mean_pct?: number;
+  median_pct?: number;
+  pct_positive?: number;
+  pct_above_8?: number;
+  pct_above_12?: number;
+  pct_beat_benchmark?: number | null;
+  series: Array<{ date: string; fund_pct: number; benchmark_pct: number | null }>;
+}
+
+export interface MfRiskMetrics {
+  months_sampled: number;
+  lookback_years?: number;
+  volatility_pct?: number;
+  downside_deviation_pct?: number;
+  sharpe_ratio?: number | null;
+  sortino_ratio?: number | null;
+  beta?: number | null;
+  alpha_pct?: number | null;
+  r_squared_pct?: number | null;
+  tracking_error_pct?: number | null;
+  information_ratio?: number | null;
+  up_capture_pct?: number | null;
+  down_capture_pct?: number | null;
+  max_drawdown_pct?: number | null;
+  peak_date?: string | null;
+  trough_date?: string | null;
+  recovery_days?: number | null;
+}
+
+export interface MfHoldingsAnalytics {
+  has_holdings: boolean;
+  total_stocks: number;
+  top10_concentration_pct?: number;
+  top_holdings: Array<{
+    name: string;
+    isin?: string | null;
+    sector?: string;
+    weight_pct: number;
+    pe?: number | null;
+    market_cap?: string | null;
+  }>;
+  sectors: Array<{ sector: string; weight_pct: number }>;
+  market_cap_split: Record<string, number>;
+  weighted_pe: number | null;
+  as_of_date?: string;
+  source?: string;
+}
+
+export interface IdcwPayoutEvent {
+  date: string;
+  pre_nav: number;
+  cum_nav: number;
+  ex_nav: number;
+  payout_per_unit: number;
+  payout_pct_nav: number;
+}
+
+export interface IdcwFyBreakdownRow {
+  fy: string;
+  is_ytd: boolean;
+  opening_nav: number;
+  closing_nav: number;
+  payout_count: number;
+  total_payout_per_unit: number;
+  annual_payout_yield_pct: number;
+  nav_change_pct: number;
+  total_return_pct: number;
+  payout_source: string;
+}
+
+export interface IdcwTaxComparisonRow {
+  slab_pct: number;
+  idcw_gross_cash: number;
+  idcw_tax_paid: number;
+  idcw_net_cash: number;
+  idcw_end_corpus: number;
+  idcw_post_tax_xirr_pct: number | null;
+  swp_tax_paid: number;
+  swp_net_cash: number;
+  swp_end_corpus: number;
+  swp_post_tax_xirr_pct: number | null;
+  tax_saved_with_swp: number;
+  annual_tax_saved_per_10l: number;
+  post_tax_yield_pct: number;
+}
+
+export interface IdcwAnalysis {
+  available: boolean;
+  reason?: string;
+  detection_method?: string;
+  as_of_date?: string;
+  latest_nav?: number;
+  frequency?: {
+    label: string;
+    expected_per_year: number;
+    median_interval_days: number | null;
+    avg_interval_days: number | null;
+    payouts_12m: number;
+    payouts_3y: number;
+    consistency_3y_pct: number;
+  };
+  last_payout?: (IdcwPayoutEvent & { days_since: number }) | null;
+  payout_stats?: {
+    total_events_detected: number;
+    avg_payout_pct_nav: number | null;
+    min_payout_pct_nav: number | null;
+    max_payout_pct_nav: number | null;
+    avg_payout_per_unit: number | null;
+    payout_stability: string;
+    ttm_payout_per_unit: number;
+    ttm_payout_yield_pct: number;
+    ttm_yield_on_current_nav_pct: number;
+    avg_annual_yield_3y_pct: number | null;
+    avg_annual_yield_5y_pct: number | null;
+  };
+  return_attribution?: {
+    window: string;
+    raw_nav_trailing: Record<string, number | null>;
+    total_return_trailing: Record<string, number | null>;
+    growth_twin_trailing: Record<string, number | null>;
+    nav_price_cagr_pct: number | null;
+    total_return_cagr_pct: number | null;
+    implied_yield_drag_pct: number | null;
+    nav_sustainability: string;
+  };
+  fy_breakdown?: IdcwFyBreakdownRow[];
+  recent_payouts?: IdcwPayoutEvent[];
+  tax_comparison?: {
+    available: boolean;
+    sample_amount?: number;
+    window_start?: string;
+    window_end?: string;
+    window_years?: number;
+    tax_regime_note?: string;
+    is_equity_taxed?: boolean;
+    slabs?: IdcwTaxComparisonRow[];
+  };
+  suitability?: {
+    verdict: string;
+    label: string;
+    summary: string;
+    reasons: Array<{ tone: "positive" | "warning" | "negative" | "info" | string; text: string }>;
+  };
+}
+
+export interface MfFactsheetResponse {
+  scheme: MfCatalogScheme;
+  benchmark_name: string;
+  is_total_return_adjusted?: boolean;
+  meta: {
+    full_scheme_name?: string | null;
+    investment_objective?: string | null;
+    lump_min?: number | null;
+    sip_min?: number | null;
+    lock_in_period?: number | null;
+    jan_31_nav?: number | null;
+    detail_info?: string | null;
+    expense_ratio_date?: string | null;
+    peers: Array<{
+      name: string;
+      short_name?: string;
+      code?: string;
+      "1y"?: number;
+      "3y"?: number;
+      "5y"?: number;
+      volatility?: number;
+      expense_ratio?: number;
+      aum?: number;
+      info_ratio?: number;
+    }>;
+    nav_history_days: number;
+    nav_start_date: string | null;
+    nav_end_date: string | null;
+  };
+  counterpart_plan: {
+    scheme_code: string;
+    scheme_name: string;
+    plan: string;
+    latest_nav: number | null;
+    return_1y: number | null;
+    return_3y: number | null;
+    return_5y: number | null;
+    expense_ratio: number | null;
+    annual_drag_pct: number | null;
+  } | null;
+  growth_counterpart?: {
+    scheme_code: string;
+    scheme_name: string;
+    latest_nav: number | null;
+    return_1y: number | null;
+    return_3y: number | null;
+    return_5y: number | null;
+  } | null;
+  idcw_analysis?: IdcwAnalysis | null;
+  trailing_returns: Record<string, number | null>;
+  benchmark_trailing: Record<string, number | null>;
+  fy_returns: Array<{
+    fy: string;
+    is_ytd: boolean;
+    fund_return_pct: number;
+    benchmark_return_pct: number | null;
+    alpha_pct: number | null;
+  }>;
+  risk_metrics: MfRiskMetrics;
+  rolling_returns: Record<"1Y" | "3Y" | "5Y", MfRollingSummary>;
+  quant_score: {
+    total: number;
+    consistency: number;
+    risk_adjusted: number;
+    downside_protection: number;
+    cost_efficiency: number;
+    track_record: number;
+  };
+  signals: Array<{ level: "GOOD" | "WARN" | "CAUTION" | string; title: string; detail: string }>;
+  chart_series: Array<{ date: string; fund_10k: number; bench_10k: number | null }>;
+  holdings: MfHoldingsAnalytics;
+  held_portfolio_fit: Array<{
+    scheme_code: string;
+    scheme_name: string;
+    correlation: number | null;
+    stock_overlap_pct: number | null;
+    common_stocks_count: number;
+  }>;
+}
+
+export interface MfBacktestResponse {
+  scheme_code: string;
+  scheme_name: string;
+  mode: string;
+  effective_start: string;
+  effective_end: string;
+  invested: number;
+  current_value: number;
+  profit: number;
+  absolute_return_pct: number;
+  xirr_pct: number | null;
+  units: number;
+  latest_nav: number;
+  curve: Array<{ date: string; invested: number; value: number }>;
+}
+
+export interface MfCompareResponse {
+  schemes: Array<
+    MfCatalogScheme & {
+      trailing_returns: Record<string, number | null>;
+      risk_metrics: MfRiskMetrics;
+      rolling_3y_summary: Omit<MfRollingSummary, "series">;
+      quant_score_detail: MfFactsheetResponse["quant_score"];
+      holdings_summary: MfHoldingsAnalytics;
+    }
+  >;
+  rebased_series: Array<Record<string, string | number>>;
+  rolling_3y_series: Array<Record<string, string | number | null>>;
+  correlation: { keys: string[]; matrix: Array<Array<number | null>> };
+  stock_overlap_matrix: Array<Array<number | null>>;
+}
+
+export interface MfPortfolioOverlapResponse {
+  schemes: Array<{ scheme_code: string; scheme_name: string }>;
+  correlation: { keys: string[]; matrix: Array<Array<number | null>> };
+  stock_overlap_matrix: Array<Array<number | null>>;
+}
+
+export const fetchMfResearchFilters = (broadCategory = "") =>
+  apiFetch<MfResearchFilters>(
+    `/mf-research/filters${broadCategory ? `?broad_category=${encodeURIComponent(broadCategory)}` : ""}`,
+  );
+
+export const syncMfResearchCatalog = (force = false) =>
+  apiFetch<{ status: string; catalog_count?: number; inserted?: number; updated?: number; matched_kuvera?: number; message?: string }>(
+    `/mf-research/catalog/sync?force=${force}`,
+    { method: "POST" },
+  );
+
+export const fetchMfScreener = (params: Record<string, string | number | boolean | null | undefined>) => {
+  const sp = new URLSearchParams();
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== "" && v !== false) {
+      sp.set(k, String(v));
+    }
+  });
+  return apiFetch<{ total: number; scored_count?: number; items: MfCatalogScheme[]; refresh_interval_days?: number }>(
+    `/mf-research/screener?${sp.toString()}`,
+  );
+};
+
+export const enqueueMfScreenerEnrich = (schemeCodes: string[]) =>
+  apiFetch<{ queued: string[]; pending_codes: string[]; refresh_interval_days: number }>(
+    "/mf-research/screener/enrich",
+    {
+      method: "POST",
+      body: JSON.stringify({ scheme_codes: schemeCodes }),
+    },
+  );
+
+export const enqueueFilteredMfEnrich = (body: {
+  q?: string;
+  broad_category?: string;
+  sebi_category?: string;
+  amc?: string;
+  plan?: string;
+  option?: string;
+  watchlist_only?: boolean;
+  held_only?: boolean;
+  holder_id?: number | null;
+  max_items?: number;
+}) =>
+  apiFetch<{
+    queued: string[];
+    pending_codes: string[];
+    total_matching: number;
+    target_codes: string[];
+    refresh_interval_days: number;
+  }>("/mf-research/screener/enrich-filtered", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const fetchMfScreenerEnrichStatus = (codes: string[], holderId?: number | null) => {
+  const qs = new URLSearchParams({ codes: codes.join(",") });
+  if (holderId !== undefined && holderId !== null) qs.set("holder_id", String(holderId));
+  return apiFetch<{ pending_codes: string[]; items: MfCatalogScheme[]; refresh_interval_days: number }>(
+    `/mf-research/screener/enrich-status?${qs.toString()}`,
+  );
+};
+
+export const fetchMfFactsheet = (schemeCode: string, refresh = false, holderId?: number | null) => {
+  const qs = new URLSearchParams({ refresh: String(refresh) });
+  if (holderId !== undefined && holderId !== null) qs.set("holder_id", String(holderId));
+  return apiFetch<MfFactsheetResponse>(`/mf-research/schemes/${encodeURIComponent(schemeCode)}?${qs.toString()}`);
+};
+
+export const runMfBacktest = (
+  schemeCode: string,
+  body: { mode: "SIP" | "LUMPSUM"; amount: number; start_date: string; end_date?: string; step_up_pct?: number },
+) =>
+  apiFetch<MfBacktestResponse>(`/mf-research/schemes/${encodeURIComponent(schemeCode)}/backtest`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const importMfHoldings = (
+  schemeCode: string,
+  body: { raw_text: string; as_of_date?: string; source?: string },
+) =>
+  apiFetch<MfHoldingsAnalytics>(`/mf-research/schemes/${encodeURIComponent(schemeCode)}/holdings`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const compareMfSchemes = (schemeCodes: string[]) =>
+  apiFetch<MfCompareResponse>("/mf-research/compare", {
+    method: "POST",
+    body: JSON.stringify({ scheme_codes: schemeCodes }),
+  });
+
+export const fetchHeldPortfolioOverlap = (holderId?: number | null) =>
+  apiFetch<MfPortfolioOverlapResponse>(
+    `/mf-research/portfolio-overlap${holderId !== undefined && holderId !== null ? `?holder_id=${holderId}` : ""}`,
+  );
+
+export const addMfWatchlist = (schemeCode: string) =>
+  apiFetch<{ watched: boolean }>(`/mf-research/watchlist/${encodeURIComponent(schemeCode)}`, { method: "POST" });
+
+export const removeMfWatchlist = (schemeCode: string) =>
+  apiFetch<{ watched: boolean }>(`/mf-research/watchlist/${encodeURIComponent(schemeCode)}`, { method: "DELETE" });
+
+export interface UserUiPreferences {
+  selectedHolderId?: number | null;
+  liquidOnly?: boolean;
+  dashboard_timeframe?: string;
+  dashboard_cost_overlay?: boolean;
+  dashboard_legend?: Record<string, boolean>;
+  pan_timeframe?: string;
+  pan_cost_overlay?: boolean;
+  pan_legend?: Record<string, boolean>;
+  gold_timeframe?: string;
+  gold_chart_mode?: "IBJA" | "PORTFOLIO";
+  mf_deep_timeframe?: string;
+  [key: string]: unknown;
+}
+
+export const fetchUserPreferences = () =>
+  apiFetch<{ preferences: UserUiPreferences }>("/system/preferences");
+
+export const saveUserPreferences = (preferences: Partial<UserUiPreferences>) =>
+  apiFetch<{ preferences: UserUiPreferences }>("/system/preferences", {
+    method: "PUT",
+    body: JSON.stringify({ preferences }),
+  });

@@ -160,3 +160,172 @@ async def test_demo_seed_and_gold_summary(db_session: AsyncSession) -> None:
         assert len(gold["physical_gold"]) == 1
         assert len(gold["gold_etfs"]) == 1
         assert gold["total_24k_grams"] > 0
+
+
+@pytest.mark.asyncio
+async def test_mf_holdings_scheme_groups_multi_holder(db_session: AsyncSession) -> None:
+    from decimal import Decimal
+
+    from app.models import Asset, Holder, PriceHistory, Transaction
+
+    user = User(email="groups@koshx.local", name="Group Test", password_hash="x", role="USER", is_active=True)
+    db_session.add(user)
+    await db_session.flush()
+
+    h1 = Holder(user_id=user.id, name="Member One", pan="AAAAB1111C", default_tax_regime="NEW")
+    h2 = Holder(user_id=user.id, name="Member Two", pan="AAAAB2222D", default_tax_regime="NEW")
+    db_session.add_all([h1, h2])
+    await db_session.flush()
+
+    asset = Asset(
+        asset_class="MF",
+        symbol_or_amfi_code="122639",
+        name="Parag Parikh Flexi Cap Fund - Direct Plan Growth",
+        equity_pct=Decimal("100"),
+        debt_pct=Decimal("0"),
+        gold_pct=Decimal("0"),
+    )
+    db_session.add(asset)
+    await db_session.flush()
+
+    db_session.add(PriceHistory(asset_id=asset.id, date=today_ist(), price=Decimal("100")))
+    buy_dt = today_ist() - timedelta(days=365)
+    db_session.add_all([
+        Transaction(
+            holder_id=h1.id,
+            asset_id=asset.id,
+            folio_or_ref="FOL-1",
+            date=buy_dt,
+            type="BUY",
+            units=Decimal("100"),
+            nav_or_price=Decimal("80"),
+            amount=Decimal("8000"),
+        ),
+        Transaction(
+            holder_id=h2.id,
+            asset_id=asset.id,
+            folio_or_ref="FOL-2",
+            date=buy_dt,
+            type="BUY",
+            units=Decimal("50"),
+            nav_or_price=Decimal("80"),
+            amount=Decimal("4000"),
+        ),
+        Transaction(
+            holder_id=h1.id,
+            asset_id=asset.id,
+            folio_or_ref="FOL-3",
+            date=buy_dt,
+            type="BUY",
+            units=Decimal("50"),
+            nav_or_price=Decimal("80"),
+            amount=Decimal("4000"),
+        ),
+    ])
+    await db_session.commit()
+
+    app = create_app()
+
+    async def _override_db():
+        yield db_session
+
+    async def _override_user():
+        return user
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_current_user] = _override_user
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        res = (await client.get("/api/mutual-funds/holdings")).json()
+        assert len(res["holdings"]) == 3
+        assert len(res["scheme_groups"]) == 1
+        grp = res["scheme_groups"][0]
+        assert grp["folio_count"] == 3
+        assert grp["holder_count"] == 2
+        assert grp["units"] == 200.0
+        assert grp["invested_amount"] == 16000.0
+        assert grp["current_value"] == 20000.0
+        assert grp["unrealized_gain"] == 4000.0
+        assert grp["portfolio_weight_pct"] == 100.0
+        assert grp["xirr_pct"] is not None and 24.0 <= grp["xirr_pct"] <= 26.0
+        assert len(grp["folios"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_preferences_window_xirr_and_gold_timeframes(db_session: AsyncSession) -> None:
+    user1 = await db_session.get(User, 1)
+    user2 = User(email="prefs2@koshx.local", name="Prefs Two", password_hash="x", role="USER", is_active=True)
+    db_session.add(user2)
+    await db_session.commit()
+    await db_session.refresh(user2)
+
+    active_user = user1
+    app = create_app()
+
+    async def _override_db():
+        yield db_session
+
+    async def _override_user():
+        return active_user
+
+    app.dependency_overrides[get_db] = _override_db
+    app.dependency_overrides[get_current_user] = _override_user
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        # Seed demo data for user1
+        seed = await client.post("/api/demo/seed")
+        assert seed.status_code == 200
+
+        # 1. Per-user UI preferences GET / PUT partial merge & user isolation
+        init_prefs = (await client.get("/api/system/preferences")).json()
+        assert init_prefs["preferences"] == {}
+
+        r1 = (await client.put("/api/system/preferences", json={"preferences": {"dashboard_timeframe": "1Y", "gold_chart_mode": "PORTFOLIO"}})).json()
+        assert r1["preferences"]["dashboard_timeframe"] == "1Y"
+        assert r1["preferences"]["gold_chart_mode"] == "PORTFOLIO"
+
+        r2 = (await client.put("/api/system/preferences", json={"preferences": {"pan_timeframe": "3Y"}})).json()
+        assert r2["preferences"]["dashboard_timeframe"] == "1Y"
+        assert r2["preferences"]["pan_timeframe"] == "3Y"
+
+        active_user = user2
+        u2_prefs = (await client.get("/api/system/preferences")).json()
+        assert u2_prefs["preferences"] == {}
+
+        # Switch back to user1 for analytics endpoints
+        active_user = user1
+
+        # 2. Dashboard summary timeline_stats, timeframe filtering & 1D KPI changes
+        summary = (await client.get("/api/portfolio/summary?timeframe=1Y")).json()
+        assert "timeline_stats" in summary
+        ts = summary["timeline_stats"]
+        assert ts["timeframe"] == "1Y"
+        assert ts["days"] > 0
+        kpis = summary["kpis"]
+        assert "net_worth_1d_change" in kpis
+        assert "current_value_1d_change" in kpis
+        assert kpis["current_xirr_1d_change_pct"] is not None
+        assert kpis["all_time_xirr_1d_change_pct"] is not None
+
+        # 3. PAN timeline with timeframe, holders_mkt, and holder_cash_flows
+        pan_tl = (await client.get("/api/portfolio/pan-timeline?timeframe=1Y")).json()
+        assert pan_tl["timeframe"] == "1Y"
+        assert len(pan_tl["series"]) >= 1
+        assert "holders_mkt" in pan_tl["series"][0]
+        assert "holder_cash_flows" in pan_tl
+        assert len(pan_tl["holder_cash_flows"]) >= 1
+
+        # 4. Gold & SGB summary with timeframe, portfolio curve & XIRR metrics
+        gold = (await client.get("/api/gold/summary?timeframe=1Y")).json()
+        assert gold["timeframe"] == "1Y"
+        assert gold["total_invested_inr"] > 0
+        assert gold["combined_xirr_pct"] is not None
+        assert gold["sgb_xirr_pct"] is not None
+        assert len(gold["gold_portfolio_series"]) >= 2
+
+        # 5. MF deep-dive includes cash_flows for client window XIRR
+        holdings = (await client.get("/api/mutual-funds/holdings")).json()["holdings"]
+        mf_asset_id = holdings[0]["asset_id"]
+        dd = (await client.get(f"/api/mutual-funds/{mf_asset_id}/deep-dive")).json()
+        assert "cash_flows" in dd
+        assert len(dd["cash_flows"]) >= 1

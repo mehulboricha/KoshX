@@ -48,6 +48,23 @@ from app.services.price_sync import (
 )
 
 
+def _timeframe_cutoff(as_of: date, timeframe: str) -> date | None:
+    tf = (timeframe or "ALL").upper()
+    if tf == "1M":
+        return as_of - relativedelta(months=1)
+    if tf == "3M":
+        return as_of - relativedelta(months=3)
+    if tf == "6M":
+        return as_of - relativedelta(months=6)
+    if tf == "1Y":
+        return as_of - relativedelta(years=1)
+    if tf == "3Y":
+        return as_of - relativedelta(years=3)
+    if tf == "5Y":
+        return as_of - relativedelta(years=5)
+    return None
+
+
 async def _load_price_series_map(
     db: AsyncSession,
     asset_ids: set[int],
@@ -133,14 +150,14 @@ def _get_asset_price_locf(
     return None, Decimal("0")
 
 
-async def compute_mf_holdings(
+async def _compute_mf_holdings_internal(
     db: AsyncSession,
     holder_id: int | None = None,
     eval_date: date | None = None,
     include_exited: bool = True,
     include_equity: bool = False,
     user_id: int | None = None,
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     as_of = eval_date or today_ist()
     classes = ["MF", "EQUITY"] if include_equity else ["MF"]
     stmt = (
@@ -180,6 +197,7 @@ async def compute_mf_holdings(
     price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
     holdings: list[dict[str, Any]] = []
+    group_acc: dict[tuple[int, bool], dict[str, Any]] = {}
 
     for key, txs in buckets.items():
         holder, asset, last_txn_date = meta_map[key]
@@ -203,21 +221,21 @@ async def compute_mf_holdings(
 
         # Current XIRR for open lots only
         current_xirr = None
+        open_lot_flows: list[CashFlow] = []
         if not is_exited and market_val > 0:
-            open_flows = [
+            open_lot_flows = [
                 CashFlow(date=lot.purchase_date, amount=-float(lot.cost_basis))
                 for lot in fifo.open_lots
                 if lot.cost_basis > 0
             ]
-            open_flows.append(CashFlow(date=as_of, amount=float(market_val)))
-            current_xirr = calculate_xirr(open_flows)
+            current_xirr = calculate_xirr([*open_lot_flows, CashFlow(date=as_of, amount=float(market_val))])
 
         abs_ret_pct = float(round((unrealized / invested) * 100, 2)) if invested > 0 else 0.0
         min_hold_days = min(((as_of - lot.purchase_date).days for lot in fifo.open_lots), default=0)
         max_hold_days = max(((as_of - lot.purchase_date).days for lot in fifo.open_lots), default=0)
         is_short_dur = not is_exited and max_hold_days < 365
 
-        holdings.append({
+        row_dict = {
             "holder_id": holder.id,
             "holder_name": holder.name,
             "holder_pan": holder.pan,
@@ -244,10 +262,151 @@ async def compute_mf_holdings(
             "debt_pct": float(asset.debt_pct),
             "gold_pct": float(asset.gold_pct),
             "is_exited": is_exited,
-        })
+        }
+        holdings.append(row_dict)
+
+        gkey = (asset.id, is_exited)
+        grp = group_acc.get(gkey)
+        if grp is None:
+            grp = {
+                "asset_id": asset.id,
+                "asset_class": asset.asset_class,
+                "amfi_code": asset.symbol_or_amfi_code,
+                "scheme_name": asset.name,
+                "amc": asset.amc_or_issuer,
+                "is_exited": is_exited,
+                "holder_ids": set(),
+                "last_txn_date": last_txn_date,
+                "units": Decimal("0"),
+                "latest_nav": float(round(latest_nav, 4)),
+                "latest_nav_date": nav_date.isoformat() if nav_date else None,
+                "invested": Decimal("0"),
+                "current_value": Decimal("0"),
+                "unrealized": Decimal("0"),
+                "realized": Decimal("0"),
+                "max_hold_days": 0,
+                "equity_pct": float(asset.equity_pct),
+                "debt_pct": float(asset.debt_pct),
+                "gold_pct": float(asset.gold_pct),
+                "open_flows": [],
+                "all_flows": [],
+                "folios": [],
+            }
+            group_acc[gkey] = grp
+
+        grp["holder_ids"].add(holder.id)
+        if last_txn_date > grp["last_txn_date"]:
+            grp["last_txn_date"] = last_txn_date
+        grp["units"] += units
+        grp["invested"] += invested
+        grp["current_value"] += market_val
+        grp["unrealized"] += unrealized
+        grp["realized"] += realized
+        if max_hold_days > grp["max_hold_days"]:
+            grp["max_hold_days"] = max_hold_days
+        grp["open_flows"].extend(open_lot_flows)
+        grp["all_flows"].extend(fifo.cash_flows)
+        grp["folios"].append(row_dict)
 
     holdings.sort(key=lambda h: (h["is_exited"], -h["current_value"]))
+
+    total_active_val = sum(
+        (g["current_value"] for (_, exited), g in group_acc.items() if not exited),
+        Decimal("0"),
+    )
+    scheme_groups: list[dict[str, Any]] = []
+    for g in group_acc.values():
+        mval = g["current_value"]
+        inv = g["invested"]
+        unrl = g["unrealized"]
+        exited = g["is_exited"]
+
+        grp_open_xirr = None
+        if not exited and mval > 0 and g["open_flows"]:
+            grp_open_xirr = calculate_xirr([*g["open_flows"], CashFlow(date=as_of, amount=float(mval))])
+
+        grp_all_flows = list(g["all_flows"])
+        if mval > 0:
+            grp_all_flows.append(CashFlow(date=as_of, amount=float(mval)))
+        grp_all_xirr = calculate_xirr(grp_all_flows)
+
+        folios_sorted = sorted(
+            g["folios"],
+            key=lambda f: (-f["current_value"], -abs(f["realized_gain"]), f["holder_name"]),
+        )
+        weight_pct = (
+            float(round((mval / total_active_val) * 100, 2))
+            if (not exited and total_active_val > 0)
+            else 0.0
+        )
+        scheme_groups.append({
+            "asset_id": g["asset_id"],
+            "asset_class": g["asset_class"],
+            "amfi_code": g["amfi_code"],
+            "scheme_name": g["scheme_name"],
+            "amc": g["amc"],
+            "is_exited": exited,
+            "folio_count": len(folios_sorted),
+            "holder_count": len(g["holder_ids"]),
+            "last_txn_date": g["last_txn_date"].isoformat(),
+            "units": float(round(g["units"], 4)),
+            "latest_nav": g["latest_nav"],
+            "latest_nav_date": g["latest_nav_date"],
+            "invested_amount": float(round(inv, 2)),
+            "current_value": float(round(mval, 2)),
+            "unrealized_gain": float(round(unrl, 2)),
+            "realized_gain": float(round(g["realized"], 2)),
+            "absolute_return_pct": float(round((unrl / inv) * 100, 2)) if inv > 0 else 0.0,
+            "xirr_pct": round(grp_open_xirr * 100, 2) if grp_open_xirr is not None else None,
+            "all_time_xirr_pct": round(grp_all_xirr * 100, 2) if grp_all_xirr is not None else None,
+            "is_short_duration": not exited and g["max_hold_days"] < 365,
+            "portfolio_weight_pct": weight_pct,
+            "equity_pct": g["equity_pct"],
+            "debt_pct": g["debt_pct"],
+            "gold_pct": g["gold_pct"],
+            "folios": folios_sorted,
+        })
+
+    scheme_groups.sort(key=lambda g: (g["is_exited"], -g["current_value"], -abs(g["realized_gain"])))
+    return holdings, scheme_groups
+
+
+async def compute_mf_holdings(
+    db: AsyncSession,
+    holder_id: int | None = None,
+    eval_date: date | None = None,
+    include_exited: bool = True,
+    include_equity: bool = False,
+    user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    holdings, _ = await _compute_mf_holdings_internal(
+        db,
+        holder_id=holder_id,
+        eval_date=eval_date,
+        include_exited=include_exited,
+        include_equity=include_equity,
+        user_id=user_id,
+    )
     return holdings
+
+
+async def compute_mf_holdings_with_groups(
+    db: AsyncSession,
+    holder_id: int | None = None,
+    eval_date: date | None = None,
+    include_exited: bool = True,
+    include_equity: bool = False,
+    user_id: int | None = None,
+) -> dict[str, Any]:
+    holdings, scheme_groups = await _compute_mf_holdings_internal(
+        db,
+        holder_id=holder_id,
+        eval_date=eval_date,
+        include_exited=include_exited,
+        include_equity=include_equity,
+        user_id=user_id,
+    )
+    return {"holdings": holdings, "scheme_groups": scheme_groups}
 
 
 async def compute_mf_deep_dive(
@@ -531,6 +690,7 @@ async def compute_mf_deep_dive(
         "series": series,
         "nav_benchmark_series": nav_benchmark_series,
         "markers": markers,
+        "cash_flows": [{"date": cf.date.isoformat(), "amount": round(cf.amount, 2)} for cf in all_cash_flows],
         "pme": pme_data,
     }
 
@@ -693,6 +853,7 @@ async def compute_gold_summary(
     db: AsyncSession,
     holder_id: int | None = None,
     eval_date: date | None = None,
+    timeframe: str = "ALL",
     user_id: int | None = None,
 ) -> dict[str, Any]:
     as_of = eval_date or today_ist()
@@ -748,6 +909,11 @@ async def compute_gold_summary(
             etf_buckets[key].append(ltx)
             etf_meta[key] = (holder, asset)
 
+    all_gold_raw_flows: list[CashFlow] = []
+    sgb_raw_flows: list[CashFlow] = []
+    phys_raw_flows: list[CashFlow] = []
+    etf_raw_flows: list[CashFlow] = []
+
     for key, txs in sgb_buckets.items():
         holder, asset = sgb_meta[key]
         meta = asset.metadata_json or {}
@@ -773,6 +939,9 @@ async def compute_gold_summary(
                 first_interest=first_int,
             )
             val = evaluate_sgb_tranche(tranche, gold_px, as_of)
+            sgb_raw_flows.append(CashFlow(date=lot.purchase_date, amount=-float(val.invested_amount)))
+            for ev in val.interest_events:
+                sgb_raw_flows.append(CashFlow(date=ev.date, amount=float(ev.amount)))
             sgb_items.append({
                 "tx_id": lot.tx_id,
                 "holder_id": holder.id,
@@ -817,6 +986,7 @@ async def compute_gold_summary(
         total_outlay = fifo_phys.total_cost_basis
         making = sum((tx.charges for tx in txs if tx.tx_type.upper() in {"BUY", "PURCHASE", "OPENING_BALANCE"}), Decimal("0"))
         phys_flows = list(fifo_phys.cash_flows)
+        phys_raw_flows.extend(fifo_phys.cash_flows)
         if melt_value > 0:
             phys_flows.append(CashFlow(date=as_of, amount=float(melt_value)))
         phys_xirr = calculate_xirr(phys_flows)
@@ -852,6 +1022,7 @@ async def compute_gold_summary(
         _, px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
         mkt = fifo.total_units * px
         flows = list(fifo.cash_flows)
+        etf_raw_flows.extend(fifo.cash_flows)
         if mkt > 0:
             flows.append(CashFlow(date=as_of, amount=float(mkt)))
         xirr = calculate_xirr(flows)
@@ -880,38 +1051,166 @@ async def compute_gold_summary(
             "xirr_pct": round(xirr * 100, 2) if xirr is not None else None,
         })
 
+    all_gold_raw_flows = [*sgb_raw_flows, *phys_raw_flows, *etf_raw_flows]
+
+    sgb_val_sum = sum(Decimal(str(x["current_value"])) for x in sgb_items)
+    phys_val_sum = sum(Decimal(str(x["melt_value"])) for x in physical_items)
+    etf_val_sum = sum(Decimal(str(x["current_value"])) for x in etf_items)
+
     total_grams = (
         sum(Decimal(str(x["grams"])) for x in sgb_items)
         + sum(Decimal(str(x["equivalent_24k_grams"])) for x in physical_items)
         + sum(Decimal(str(x["estimated_grams"])) for x in etf_items)
     )
-    total_inr = (
-        sum(Decimal(str(x["current_value"])) for x in sgb_items)
-        + sum(Decimal(str(x["melt_value"])) for x in physical_items)
-        + sum(Decimal(str(x["current_value"])) for x in etf_items)
+    total_inr = sgb_val_sum + phys_val_sum + etf_val_sum
+    total_invested_inr = (
+        sum(Decimal(str(x["invested_amount"])) for x in sgb_items)
+        + sum(Decimal(str(x["total_outlay"])) for x in physical_items)
+        + sum(Decimal(str(x["invested_amount"])) for x in etf_items)
     )
+    total_gain_inr = total_inr - total_invested_inr
+    total_return_pct = float(round((total_gain_inr / total_invested_inr) * 100, 2)) if total_invested_inr > 0 else 0.0
+
+    combined_gold_xirr = (
+        calculate_xirr([*all_gold_raw_flows, CashFlow(date=as_of, amount=float(total_inr))])
+        if (all_gold_raw_flows and total_inr > 0)
+        else None
+    )
+    sgb_seg_xirr = (
+        calculate_xirr([*sgb_raw_flows, CashFlow(date=as_of, amount=float(sgb_val_sum))])
+        if (sgb_raw_flows and sgb_val_sum > 0)
+        else None
+    )
+    phys_seg_xirr = (
+        calculate_xirr([*phys_raw_flows, CashFlow(date=as_of, amount=float(phys_val_sum))])
+        if (phys_raw_flows and phys_val_sum > 0)
+        else None
+    )
+    etf_seg_xirr = (
+        calculate_xirr([*etf_raw_flows, CashFlow(date=as_of, amount=float(etf_val_sum))])
+        if (etf_raw_flows and etf_val_sum > 0)
+        else None
+    )
+
+    tf_cutoff = _timeframe_cutoff(as_of, timeframe)
     ibja_dates = ibja_series._dates
     ibja_prices = ibja_series._prices
-    if len(ibja_dates) > 180:
-        step = max(1, len(ibja_dates) // 180)
-        idxs = list(range(0, len(ibja_dates), step))
-        if idxs[-1] != len(ibja_dates) - 1:
-            idxs.append(len(ibja_dates) - 1)
+    if tf_cutoff and ibja_dates:
+        filtered_ibja = [(d, p) for d, p in zip(ibja_dates, ibja_prices, strict=False) if d >= tf_cutoff]
+        if not filtered_ibja:
+            filtered_ibja = [(ibja_dates[-1], ibja_prices[-1])]
     else:
-        idxs = list(range(len(ibja_dates)))
+        filtered_ibja = list(zip(ibja_dates, ibja_prices, strict=False))
+
+    if len(filtered_ibja) > 180:
+        step = max(1, len(filtered_ibja) // 180)
+        idxs = list(range(0, len(filtered_ibja), step))
+        if idxs[-1] != len(filtered_ibja) - 1:
+            idxs.append(len(filtered_ibja) - 1)
+    else:
+        idxs = list(range(len(filtered_ibja)))
     ibja_hist_series = [
-        {"date": ibja_dates[i].isoformat(), "price": float(round(ibja_prices[i], 2))}
+        {"date": filtered_ibja[i][0].isoformat(), "price": float(round(filtered_ibja[i][1], 2))}
         for i in idxs
     ]
+    ibja_win_ret_pct = None
+    ibja_win_cagr_pct = None
+    if len(filtered_ibja) >= 2 and filtered_ibja[0][1] > 0:
+        d_st, p_st = filtered_ibja[0]
+        d_en, p_en = filtered_ibja[-1]
+        ibja_win_ret_pct = round(float(((p_en - p_st) / p_st) * Decimal("100")), 2)
+        yrs = (d_en - d_st).days / 365.25
+        if yrs >= 0.95:
+            ibja_win_cagr_pct = round((((float(p_en / p_st)) ** (1.0 / yrs)) - 1.0) * 100.0, 2)
+
+    # Gold Portfolio Value vs. Invested Cost timeline & Window XIRR
+    gold_tx_dates: list[date] = []
+    for bucket_map in (sgb_buckets, phys_buckets, etf_buckets):
+        for txs in bucket_map.values():
+            gold_tx_dates.extend(tx.date for tx in txs)
+    gold_portfolio_series: list[dict[str, Any]] = []
+    portfolio_win_xirr_pct = round(combined_gold_xirr * 100, 2) if combined_gold_xirr is not None else None
+    portfolio_win_return_pct = total_return_pct
+    if gold_tx_dates:
+        g_earliest = min(gold_tx_dates)
+        g_start = max(g_earliest, tf_cutoff) if tf_cutoff else g_earliest
+        step_d = 7 if (as_of - g_start).days <= 400 else 30
+        g_dates: list[date] = []
+        d_cur = g_start
+        while d_cur < as_of:
+            g_dates.append(d_cur)
+            d_cur += timedelta(days=step_d)
+        g_dates.append(as_of)
+
+        sgb_tls = [(sgb_meta[k][1], compute_fifo_timeline(txs, g_dates)) for k, txs in sgb_buckets.items()]
+        phys_tls = [(phys_meta[k][1], compute_fifo_timeline(txs, g_dates)) for k, txs in phys_buckets.items()]
+        etf_tls = [(etf_meta[k][1], compute_fifo_timeline(txs, g_dates)) for k, txs in etf_buckets.items()]
+
+        for dt in g_dates:
+            val_sum = Decimal("0")
+            cost_sum = Decimal("0")
+            for asset, tl in sgb_tls:
+                u, c = tl[dt]
+                if u > Decimal("1e-5"):
+                    _, px = _get_asset_price_locf(asset, dt, price_map, ibja_series)
+                    val_sum += u * (px if px > 0 else (ibja_series.get_price_locf(dt).price if ibja_series.get_price_locf(dt) else Decimal("0")))
+                    cost_sum += c
+            for asset, tl in phys_tls:
+                u, c = tl[dt]
+                if u > Decimal("1e-5"):
+                    purity_k = int((asset.metadata_json or {}).get("purity_karat", 22))
+                    _, px = _get_asset_price_locf(asset, dt, price_map, ibja_series)
+                    ib_dt = ibja_series.get_price_locf(dt)
+                    g_px = px if px > 0 else (ib_dt.price if ib_dt else Decimal("0"))
+                    val_sum += u * (Decimal(str(purity_k)) / Decimal("24")) * g_px
+                    cost_sum += c
+            for asset, tl in etf_tls:
+                u, c = tl[dt]
+                if u > Decimal("1e-5"):
+                    _, px = _get_asset_price_locf(asset, dt, price_map, ibja_series)
+                    val_sum += u * px
+                    cost_sum += c
+            gold_portfolio_series.append({
+                "date": dt.isoformat(),
+                "invested": float(round(cost_sum, 2)),
+                "current_value": float(round(val_sum, 2)),
+            })
+
+        if tf_cutoff and gold_portfolio_series:
+            g0_val = Decimal(str(gold_portfolio_series[0]["current_value"]))
+            g0_dt = date.fromisoformat(gold_portfolio_series[0]["date"])
+            win_flows = ([CashFlow(date=g0_dt, amount=-float(g0_val))] if g0_val > 0 else [])
+            for cf in all_gold_raw_flows:
+                if g0_dt < cf.date <= as_of:
+                    win_flows.append(cf)
+            if total_inr > 0:
+                win_flows.append(CashFlow(date=as_of, amount=float(total_inr)))
+            wx = calculate_xirr(win_flows)
+            portfolio_win_xirr_pct = round(wx * 100, 2) if wx is not None else None
+            if g0_val > 0:
+                portfolio_win_return_pct = float(round(((total_inr - g0_val) / g0_val) * Decimal("100"), 2))
 
     return {
+        "timeframe": timeframe,
         "ibja_999_price": float(round(ibja_999, 2)),
         "ibja_999_date": ibja_pt.date.isoformat() if ibja_pt else None,
         "ibja_history_start": ibja_dates[0].isoformat() if ibja_dates else None,
         "ibja_history_count": len(ibja_dates),
         "ibja_history_series": ibja_hist_series,
+        "ibja_window_return_pct": ibja_win_ret_pct,
+        "ibja_window_cagr_pct": ibja_win_cagr_pct,
+        "gold_portfolio_series": gold_portfolio_series,
         "total_24k_grams": float(round(total_grams, 3)),
+        "total_invested_inr": float(round(total_invested_inr, 2)),
         "total_value_inr": float(round(total_inr, 2)),
+        "total_gain_inr": float(round(total_gain_inr, 2)),
+        "total_return_pct": total_return_pct,
+        "combined_xirr_pct": round(combined_gold_xirr * 100, 2) if combined_gold_xirr is not None else None,
+        "sgb_xirr_pct": round(sgb_seg_xirr * 100, 2) if sgb_seg_xirr is not None else None,
+        "physical_xirr_pct": round(phys_seg_xirr * 100, 2) if phys_seg_xirr is not None else None,
+        "etf_xirr_pct": round(etf_seg_xirr * 100, 2) if etf_seg_xirr is not None else None,
+        "portfolio_window_xirr_pct": portfolio_win_xirr_pct,
+        "portfolio_window_return_pct": portfolio_win_return_pct,
         "sgb_tranches": sgb_items,
         "physical_gold": physical_items,
         "gold_etfs": etf_items,
@@ -1074,6 +1373,7 @@ async def compute_dashboard_summary(
     cat_loans = Decimal("0")
     all_portfolio_flows: list[CashFlow] = []
     cur_portfolio_flows: list[CashFlow] = []
+    folio_fifo_cache: dict[tuple[int, int, str], Any] = {}
 
     for h in holders:
         h_invested = Decimal("0")
@@ -1091,6 +1391,7 @@ async def compute_dashboard_summary(
 
         for (_aid, _folio), (asset, txs) in holder_buckets[h.id].items():
             fifo = run_fifo(txs, as_of_date=as_of, ltcg_months=12)
+            folio_fifo_cache[(h.id, _aid, _folio)] = fifo
             h_all_flows.extend(fifo.cash_flows)
             h_realized += sum((r.gain for r in fifo.realized_lots), Decimal("0"))
             units = fifo.total_units
@@ -1240,6 +1541,7 @@ async def compute_dashboard_summary(
         tot_gold_val += h_gold
         tot_cash_val += h_cash
 
+    raw_all_portfolio_flows = list(all_portfolio_flows)
     mkt_for_xirr = tot_current - tot_cash_val - cat_ppf
     if mkt_for_xirr > 0:
         all_portfolio_flows.append(CashFlow(date=as_of, amount=float(mkt_for_xirr)))
@@ -1247,6 +1549,147 @@ async def compute_dashboard_summary(
 
     cons_cur_xirr = calculate_xirr(cur_portfolio_flows)
     cons_all_xirr = calculate_xirr(all_portfolio_flows)
+
+    # 1-Day (previous trading day) change for Total Net Worth, Current Value, and Portfolio XIRR
+    prev_cal_dt = as_of - timedelta(days=1)
+    active_pt_dates: list[date] = []
+    for h in holders:
+        for (_aid, _folio), (asset, _txs) in holder_buckets[h.id].items():
+            fifo = folio_fifo_cache.get((h.id, _aid, _folio))
+            if fifo and fifo.total_units > Decimal("1e-5"):
+                pt_dt, _ = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
+                if pt_dt is not None:
+                    active_pt_dates.append(pt_dt)
+    max_mkt_date = max(active_pt_dates) if active_pt_dates else None
+    active_mkt_cutoff = (max_mkt_date - timedelta(days=7)) if max_mkt_date else None
+
+    mkt_1d_delta = Decimal("0")
+    prev_mkt_dates: list[date] = []
+    for h in holders:
+        for (_aid, _folio), (asset, _txs) in holder_buckets[h.id].items():
+            fifo = folio_fifo_cache.get((h.id, _aid, _folio))
+            if not fifo or fifo.total_units <= Decimal("1e-5"):
+                continue
+            pt_dt, pt_px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
+            if pt_dt is None or active_mkt_cutoff is None or pt_dt < active_mkt_cutoff:
+                continue
+            prev_dt, prev_px = _get_asset_price_locf(asset, pt_dt - timedelta(days=1), price_map, ibja_series)
+            if prev_dt is None:
+                continue
+            prev_mkt_dates.append(prev_dt)
+            if asset.asset_class == "PHYSICAL_GOLD":
+                purity_k = int((asset.metadata_json or {}).get("purity_karat", 22))
+                scale = Decimal(str(purity_k)) / Decimal("24")
+                pt_px = pt_px * scale
+                prev_px = prev_px * scale
+            eligible_units = sum(
+                (lot.remaining_units for lot in fifo.open_lots if lot.purchase_date < pt_dt),
+                Decimal("0"),
+            )
+            mkt_1d_delta += eligible_units * (pt_px - prev_px)
+
+    fd_1d_delta = Decimal("0")
+    for fd in fds:
+        if fd.holder_id in {h.id for h in holders} and not fd.is_closed and fd.start_date <= prev_cal_dt:
+            val_now = evaluate_fd(
+                fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, as_of,
+                compounding_freq=fd.compounding_freq, payout_type=fd.payout_type,
+                fd_type=fd.fd_type, monthly_installment=fd.monthly_installment,
+                periodic_payout=fd.periodic_payout,
+            )
+            val_prev = evaluate_fd(
+                fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, prev_cal_dt,
+                compounding_freq=fd.compounding_freq, payout_type=fd.payout_type,
+                fd_type=fd.fd_type, monthly_installment=fd.monthly_installment,
+                periodic_payout=fd.periodic_payout,
+            )
+            fd_1d_delta += val_now.current_value - val_prev.current_value
+
+    nps_1d_delta = Decimal("0")
+    if not liquid_only:
+        for h in holders:
+            for flows_list, vals_list in nps_simple_by_holder.get(h.id, {}).values():
+                has_prev_flow = any(fl.date <= prev_cal_dt for fl in flows_list) or any(v.as_of_date <= prev_cal_dt for v in vals_list)
+                if has_prev_flow:
+                    now_nps = evaluate_nps_simple(flows_list, vals_list, as_of)
+                    prev_nps = evaluate_nps_simple(
+                        [fl for fl in flows_list if fl.date <= prev_cal_dt],
+                        [v for v in vals_list if v.as_of_date <= prev_cal_dt],
+                        prev_cal_dt,
+                    )
+                    nps_1d_delta += now_nps.projected_value - prev_nps.projected_value
+
+    cur_1d_change = mkt_1d_delta + fd_1d_delta + nps_1d_delta
+    nw_1d_change = cur_1d_change
+    prev_cur_base = tot_current - cur_1d_change
+    tot_nw_now = tot_assets - tot_liabilities
+    prev_nw_base = tot_nw_now - nw_1d_change
+    cur_1d_change_pct = (
+        float(round((cur_1d_change / prev_cur_base) * Decimal("100"), 2))
+        if prev_cur_base > 0
+        else None
+    )
+    nw_1d_change_pct = (
+        float(round((nw_1d_change / prev_nw_base) * Decimal("100"), 2))
+        if prev_nw_base > 0
+        else None
+    )
+
+    # Previous trading day Portfolio XIRR (Current & All-Time)
+    prev_xirr_date = max(prev_mkt_dates) if prev_mkt_dates else prev_cal_dt
+    prev_all_flows: list[CashFlow] = []
+    prev_cur_flows: list[CashFlow] = []
+    prev_mkt_for_xirr = Decimal("0")
+    for h in holders:
+        for (_aid, _folio), (asset, txs) in holder_buckets[h.id].items():
+            txs_prev = [t for t in txs if t.date <= prev_xirr_date]
+            if not txs_prev:
+                continue
+            if len(txs_prev) == len(txs):
+                fifo_prev = folio_fifo_cache[(h.id, _aid, _folio)]
+            else:
+                fifo_prev = run_fifo(txs_prev, as_of_date=prev_xirr_date, ltcg_months=12)
+            prev_all_flows.extend(fifo_prev.cash_flows)
+            for lot in fifo_prev.open_lots:
+                if lot.cost_basis > 0:
+                    prev_cur_flows.append(CashFlow(date=lot.purchase_date, amount=-float(lot.cost_basis)))
+            if fifo_prev.total_units > Decimal("1e-5"):
+                pt_dt, pt_px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
+                if pt_dt is not None and active_mkt_cutoff is not None and pt_dt >= active_mkt_cutoff:
+                    p_dt, p_px = _get_asset_price_locf(asset, pt_dt - timedelta(days=1), price_map, ibja_series)
+                    use_px = p_px if p_dt is not None else pt_px
+                else:
+                    _, use_px = _get_asset_price_locf(asset, prev_xirr_date, price_map, ibja_series)
+                if asset.asset_class == "PHYSICAL_GOLD":
+                    purity_k = int((asset.metadata_json or {}).get("purity_karat", 22))
+                    use_px = use_px * (Decimal(str(purity_k)) / Decimal("24"))
+                prev_mkt_for_xirr += fifo_prev.total_units * use_px
+        if not liquid_only:
+            for flows_list, vals_list in nps_simple_by_holder.get(h.id, {}).values():
+                nps_p_flows = [fl for fl in flows_list if fl.date <= prev_xirr_date]
+                nps_p_vals = [v for v in vals_list if v.as_of_date <= prev_xirr_date]
+                if nps_p_flows or nps_p_vals:
+                    nps_res_prev = evaluate_nps_simple(nps_p_flows, nps_p_vals, prev_xirr_date)
+                    prev_mkt_for_xirr += nps_res_prev.projected_value
+                    for fl in nps_p_flows:
+                        prev_all_flows.append(CashFlow(date=fl.date, amount=-float(fl.amount)))
+                        prev_cur_flows.append(CashFlow(date=fl.date, amount=-float(fl.amount)))
+
+    if prev_mkt_for_xirr > 0:
+        prev_all_flows.append(CashFlow(date=prev_xirr_date, amount=float(prev_mkt_for_xirr)))
+        prev_cur_flows.append(CashFlow(date=prev_xirr_date, amount=float(prev_mkt_for_xirr)))
+    prev_cur_xirr = calculate_xirr(prev_cur_flows)
+    prev_all_xirr = calculate_xirr(prev_all_flows)
+    cur_xirr_1d_change_pct = (
+        round((cons_cur_xirr - prev_cur_xirr) * 100, 2)
+        if (cons_cur_xirr is not None and prev_cur_xirr is not None)
+        else None
+    )
+    all_xirr_1d_change_pct = (
+        round((cons_all_xirr - prev_all_xirr) * 100, 2)
+        if (cons_all_xirr is not None and prev_all_xirr is not None)
+        else None
+    )
 
     # Rebalancing suggestions
     total_alloc_base = tot_equity_val + tot_debt_val + tot_gold_val + tot_cash_val
@@ -1280,6 +1723,7 @@ async def compute_dashboard_summary(
     cand_dates.extend(nv.as_of_date for nv in nps_vals if nv.holder_id in holder_id_set)
     cand_dates.extend(ln.start_date for ln in loans if ln.holder_id in holder_id_set)
 
+    win_start_mkt: Decimal | None = None
     if cand_dates:
         earliest = min(cand_dates)
         if timeframe == "1M":
@@ -1309,7 +1753,7 @@ async def compute_dashboard_summary(
                 for (_aid, _folio), (asset, txs) in holder_buckets[h.id].items()
             ]
 
-        for dt in sample_dts:
+        for idx_dt, dt in enumerate(sample_dts):
             eq_mf = Decimal("0")
             debt_mf = Decimal("0")
             nps_v = Decimal("0")
@@ -1403,6 +1847,8 @@ async def compute_dashboard_summary(
                             )
                             liab_v += sim.outstanding_on_eval_date
 
+            if idx_dt == 0:
+                win_start_mkt = eq_mf + debt_mf + nps_v + gold_v
             fixed_cash_v = bank_cash_v + fd_ppf_v
             total_nw = eq_mf + debt_mf + nps_v + gold_v + fixed_cash_v - liab_v
             timeline.append({
@@ -1417,6 +1863,36 @@ async def compute_dashboard_summary(
                 "invested": float(round(inv_v, 2)),
                 "net_worth": float(round(total_nw, 2)),
             })
+
+    timeline_stats: dict[str, Any] = {
+        "timeframe": timeframe,
+        "start_date": timeline[0]["date"] if timeline else None,
+        "end_date": timeline[-1]["date"] if timeline else None,
+        "start_net_worth": timeline[0]["net_worth"] if timeline else 0.0,
+        "end_net_worth": timeline[-1]["net_worth"] if timeline else 0.0,
+        "net_worth_change": round(timeline[-1]["net_worth"] - timeline[0]["net_worth"], 2) if timeline else 0.0,
+        "net_worth_change_pct": (
+            round(((timeline[-1]["net_worth"] - timeline[0]["net_worth"]) / timeline[0]["net_worth"]) * 100, 2)
+            if (timeline and timeline[0]["net_worth"] > 0)
+            else None
+        ),
+        "window_xirr_pct": round(cons_all_xirr * 100, 2) if cons_all_xirr is not None else None,
+        "days": (
+            (date.fromisoformat(timeline[-1]["date"]) - date.fromisoformat(timeline[0]["date"])).days
+            if len(timeline) >= 2
+            else 0
+        ),
+    }
+    if timeline and timeframe != "ALL":
+        w_start_dt = date.fromisoformat(timeline[0]["date"])
+        w_flows = [CashFlow(date=w_start_dt, amount=-float(win_start_mkt))] if (win_start_mkt and win_start_mkt > 0) else []
+        for cf in raw_all_portfolio_flows:
+            if w_start_dt < cf.date <= as_of:
+                w_flows.append(cf)
+        if mkt_for_xirr > 0:
+            w_flows.append(CashFlow(date=as_of, amount=float(mkt_for_xirr)))
+        w_xirr = calculate_xirr(w_flows)
+        timeline_stats["window_xirr_pct"] = round(w_xirr * 100, 2) if w_xirr is not None else None
 
     monthly_exp = Decimal(str(target_alloc.get("monthly_expenses", 100000)))
     liquid_cushion = tot_cash_val + max(Decimal("0"), tot_debt_val - cat_ppf)
@@ -1437,13 +1913,19 @@ async def compute_dashboard_summary(
     return {
         "kpis": {
             "total_net_worth": float(round(tot_assets - tot_liabilities, 2)),
+            "net_worth_1d_change": float(round(nw_1d_change, 2)),
+            "net_worth_1d_change_pct": nw_1d_change_pct,
             "total_assets": float(round(tot_assets, 2)),
             "total_liabilities": float(round(tot_liabilities, 2)),
             "invested_value": float(round(tot_invested, 2)),
             "current_value": float(round(tot_current, 2)),
+            "current_value_1d_change": float(round(cur_1d_change, 2)),
+            "current_value_1d_change_pct": cur_1d_change_pct,
             "unrealized_gain": float(round(tot_current - tot_invested, 2)),
             "current_xirr_pct": round(cons_cur_xirr * 100, 2) if cons_cur_xirr is not None else None,
+            "current_xirr_1d_change_pct": cur_xirr_1d_change_pct,
             "all_time_xirr_pct": round(cons_all_xirr * 100, 2) if cons_all_xirr is not None else None,
+            "all_time_xirr_1d_change_pct": all_xirr_1d_change_pct,
             "all_time_absolute_return": float(round((tot_current - tot_invested) + tot_realized, 2)),
             "emergency_fund_runway_months": runway,
         },
@@ -1451,4 +1933,5 @@ async def compute_dashboard_summary(
         "allocation": rebalance,
         "category_breakdown": category_breakdown,
         "timeline": timeline,
+        "timeline_stats": timeline_stats,
     }

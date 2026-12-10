@@ -92,8 +92,9 @@ def parse_amfi_nav_txt(
             continue
         if target_codes is not None and code not in target_codes:
             continue
-        nav = _parse_decimal(parts[4])
-        dt = _parse_flexible_date(parts[5])
+        # Supports both legacy 6-column AMFI format and 8-column Plan/Option format
+        nav = _parse_decimal(parts[-2])
+        dt = _parse_flexible_date(parts[-1])
         if nav is not None and dt is not None:
             results[code] = (dt, nav)
     return results

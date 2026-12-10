@@ -27,7 +27,10 @@ import {
   type JobStatusResponse,
 } from "@/lib/api";
 import { formatDateIN, formatINR, formatINRCompact, formatPercent } from "@/lib/format";
+import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
+
+const GOLD_TIMEFRAMES = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"] as const;
 
 function addYearsISO(iso: string, years: number): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
@@ -89,6 +92,9 @@ interface EditGoldTarget {
 export default function GoldPage() {
   const { holders, selectedHolderId } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
+  const { prefs, updatePrefs } = useUserPreferences();
+  const goldTimeframe = typeof prefs.gold_timeframe === "string" ? prefs.gold_timeframe : "ALL";
+  const goldChartMode: "IBJA" | "PORTFOLIO" = prefs.gold_chart_mode === "PORTFOLIO" ? "PORTFOLIO" : "IBJA";
   const [data, setData] = React.useState<GoldSummary | null>(null);
   const [csvMsg, setCsvMsg] = React.useState<string | null>(null);
   const [formErr, setFormErr] = React.useState<string | null>(null);
@@ -124,11 +130,11 @@ export default function GoldPage() {
 
   const load = React.useCallback(async () => {
     try {
-      setData(await fetchGoldSummary(selectedHolderId));
+      setData(await fetchGoldSummary(selectedHolderId, goldTimeframe));
     } catch {
       // ignore
     }
-  }, [selectedHolderId]);
+  }, [selectedHolderId, goldTimeframe]);
 
   React.useEffect(() => {
     load();
@@ -477,6 +483,64 @@ export default function GoldPage() {
   );
 
   const goldHistOption = React.useMemo(() => {
+    if (goldChartMode === "PORTFOLIO") {
+      const pts = data?.gold_portfolio_series ?? [];
+      const fmtVal = (v: number) => (privacyMode ? "•••••" : formatINR(v));
+      return {
+        tooltip: {
+          trigger: "axis" as const,
+          formatter: (params: unknown) => {
+            const items = Array.isArray(params) ? params : [];
+            if (!items.length) return "";
+            const idx = (items[0] as { dataIndex?: number }).dataIndex ?? 0;
+            const pt = pts[idx];
+            if (!pt) return "";
+            const gain = pt.current_value - pt.invested;
+            const pct = pt.invested > 0 ? ` (${gain >= 0 ? "+" : ""}${((gain / pt.invested) * 100).toFixed(1)}%)` : "";
+            return [
+              `<div style="font-weight:600;margin-bottom:4px">${formatDateIN(pt.date)}</div>`,
+              `<div><span style="color:#f59e0b">●</span> Gold Value: <b>${fmtVal(pt.current_value)}</b></div>`,
+              `<div><span style="color:#94a3b8">●</span> Invested Cost: <b>${fmtVal(pt.invested)}</b></div>`,
+              `<div>Net Gain: <b style="color:${gain >= 0 ? "#10b981" : "#f43f5e"}">${privacyMode ? "•••••" : `${formatINR(gain, { showSign: true })}${pct}`}</b></div>`,
+            ].join("");
+          },
+        },
+        legend: { top: 0, textStyle: { fontSize: 11 } },
+        grid: { left: 56, right: 16, top: 34, bottom: 28 },
+        xAxis: {
+          type: "category" as const,
+          data: pts.map((p) => p.date),
+          axisLabel: { fontSize: 10, formatter: (v: string) => formatDateIN(v) },
+        },
+        yAxis: {
+          type: "value" as const,
+          scale: true,
+          axisLabel: { fontSize: 10, formatter: (v: number) => (privacyMode ? "•••" : formatINRCompact(v)) },
+        },
+        series: [
+          {
+            name: "Gold Value",
+            type: "line" as const,
+            showSymbol: false,
+            smooth: true,
+            lineStyle: { width: 2.2, color: "#f59e0b" },
+            itemStyle: { color: "#f59e0b" },
+            areaStyle: { opacity: 0.2, color: "#f59e0b" },
+            data: pts.map((p) => p.current_value),
+          },
+          {
+            name: "Invested Cost",
+            type: "line" as const,
+            showSymbol: false,
+            smooth: true,
+            lineStyle: { type: "dashed" as const, width: 1.8, color: "#94a3b8" },
+            itemStyle: { color: "#94a3b8" },
+            data: pts.map((p) => p.invested),
+          },
+        ],
+      };
+    }
+
     const pts = data?.ibja_history_series ?? [];
     return {
       tooltip: {
@@ -512,7 +576,7 @@ export default function GoldPage() {
         },
       ],
     };
-  }, [data?.ibja_history_series]);
+  }, [data?.ibja_history_series, data?.gold_portfolio_series, goldChartMode, privacyMode]);
 
   const goldMixOption = React.useMemo(() => {
     const sgbVal = (data?.sgb_tranches ?? []).reduce((s, r) => s + r.current_value, 0);
@@ -546,7 +610,7 @@ export default function GoldPage() {
 
   return (
     <AppShell onDataMutated={load}>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Gold Holding (24K Eq.)</CardDescription>
@@ -557,12 +621,39 @@ export default function GoldPage() {
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription>Total Gold Valuation</CardDescription>
+            <CardDescription>Total Gold Valuation vs. Cost</CardDescription>
             <CardTitle className={cn("font-mono-num text-2xl text-amber-500", blur)}>
               {formatINR(data?.total_value_inr ?? 0)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-[var(--muted-foreground)]">Valued via IBJA 999 &amp; Yahoo Finance LOCF</CardContent>
+          <CardContent className={cn("text-xs text-[var(--muted-foreground)] flex flex-wrap gap-2", blur)}>
+            <span>Cost: {formatINRCompact(data?.total_invested_inr ?? 0)}</span>
+            {typeof data?.total_gain_inr === "number" && (
+              <span className={data.total_gain_inr >= 0 ? "text-emerald-500 font-medium" : "text-rose-500 font-medium"}>
+                {formatINRCompact(data.total_gain_inr)}
+                {data.total_return_pct != null ? ` (${formatPercent(data.total_return_pct)})` : ""}
+              </span>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-1">
+            <CardDescription>Combined Gold Portfolio XIRR</CardDescription>
+            <CardTitle
+              className={cn(
+                "font-mono-num text-2xl",
+                (data?.combined_xirr_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
+              )}
+            >
+              {data?.combined_xirr_pct != null ? formatPercent(data.combined_xirr_pct) : "N/A"}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="text-[11px] text-[var(--muted-foreground)] flex flex-wrap gap-x-2.5 gap-y-0.5">
+            <span>SGB: {data?.sgb_xirr_pct != null ? formatPercent(data.sgb_xirr_pct) : "—"}</span>
+            <span>Phys: {data?.physical_xirr_pct != null ? formatPercent(data.physical_xirr_pct) : "—"}</span>
+            <span>ETF: {data?.etf_xirr_pct != null ? formatPercent(data.etf_xirr_pct) : "—"}</span>
+          </CardContent>
         </Card>
 
         <Card>
@@ -607,16 +698,98 @@ export default function GoldPage() {
       {((data?.ibja_history_series ?? []).length > 1 || (data?.total_value_inr ?? 0) > 0) && (
         <div className="grid gap-4 lg:grid-cols-3">
           <Card className="lg:col-span-2">
-            <CardHeader>
-              <CardTitle>IBJA 999 Historical Gold Price (₹ / gram)</CardTitle>
-              <CardDescription>Daily historical 24K benchmark curve used for LOCF valuation &amp; XIRR</CardDescription>
+            <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+              <div>
+                <CardTitle>
+                  {goldChartMode === "PORTFOLIO"
+                    ? "My Gold Value vs. Invested Cost"
+                    : "IBJA 999 Historical Gold Price (₹ / gram)"}
+                </CardTitle>
+                <CardDescription>
+                  {goldChartMode === "PORTFOLIO"
+                    ? "Historical market value vs FIFO invested cost across SGB, Physical & Gold ETFs"
+                    : "Daily historical 24K benchmark curve used for LOCF valuation & XIRR"}
+                </CardDescription>
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  {goldChartMode === "IBJA" ? (
+                    <>
+                      {data?.ibja_window_return_pct != null && (
+                        <Badge variant={data.ibja_window_return_pct >= 0 ? "emerald" : "rose"}>
+                          {goldTimeframe} Return: {formatPercent(data.ibja_window_return_pct)}
+                        </Badge>
+                      )}
+                      {data?.ibja_window_cagr_pct != null && (
+                        <Badge variant={data.ibja_window_cagr_pct >= 0 ? "emerald" : "rose"}>
+                          {goldTimeframe} CAGR: {formatPercent(data.ibja_window_cagr_pct)}
+                        </Badge>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {data?.portfolio_window_return_pct != null && (
+                        <Badge variant={data.portfolio_window_return_pct >= 0 ? "emerald" : "rose"}>
+                          {goldTimeframe} Value Change: {formatPercent(data.portfolio_window_return_pct)}
+                        </Badge>
+                      )}
+                      <Badge
+                        variant={
+                          data?.portfolio_window_xirr_pct != null && data.portfolio_window_xirr_pct >= 0
+                            ? "emerald"
+                            : data?.portfolio_window_xirr_pct != null
+                              ? "rose"
+                              : "outline"
+                        }
+                      >
+                        {goldTimeframe} XIRR:{" "}
+                        {data?.portfolio_window_xirr_pct != null
+                          ? formatPercent(data.portfolio_window_xirr_pct)
+                          : "N/A"}
+                      </Badge>
+                    </>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-col items-end gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <Button
+                    size="sm"
+                    variant={goldChartMode === "IBJA" ? "secondary" : "outline"}
+                    onClick={() => updatePrefs({ gold_chart_mode: "IBJA" })}
+                  >
+                    IBJA 999 Rate
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant={goldChartMode === "PORTFOLIO" ? "secondary" : "outline"}
+                    onClick={() => updatePrefs({ gold_chart_mode: "PORTFOLIO" })}
+                  >
+                    My Portfolio
+                  </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {GOLD_TIMEFRAMES.map((tf) => (
+                    <Button
+                      key={tf}
+                      size="sm"
+                      variant={goldTimeframe === tf ? "default" : "outline"}
+                      onClick={() => updatePrefs({ gold_timeframe: tf })}
+                    >
+                      {tf}
+                    </Button>
+                  ))}
+                </div>
+              </div>
             </CardHeader>
             <CardContent>
-              {(data?.ibja_history_series ?? []).length > 1 ? (
+              {(goldChartMode === "PORTFOLIO"
+                ? (data?.gold_portfolio_series ?? []).length > 1
+                : (data?.ibja_history_series ?? []).length > 1) ? (
                 <EChartBox option={goldHistOption} height={240} />
               ) : (
                 <p className="text-xs text-[var(--muted-foreground)] py-12 text-center">
-                  Click &ldquo;Sync Gold&rdquo; above to backfill historical IBJA 999 prices ({formatINRCompact(data?.ibja_999_price ?? 0)}/g live).
+                  {goldChartMode === "PORTFOLIO"
+                    ? "Not enough portfolio history points in this timeframe yet. Add holdings or switch to ALL."
+                    : `Click “Sync Gold” above to backfill historical IBJA 999 prices (${formatINRCompact(data?.ibja_999_price ?? 0)}/g live).`}
                 </p>
               )}
             </CardContent>

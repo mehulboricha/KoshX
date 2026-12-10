@@ -9,7 +9,7 @@ from app.models import User
 from app.services.portfolio import (
     compute_ltcg_harvesting,
     compute_mf_deep_dive,
-    compute_mf_holdings,
+    compute_mf_holdings_with_groups,
 )
 
 router = APIRouter(prefix="/mutual-funds", tags=["mutual-funds"])
@@ -25,14 +25,13 @@ async def get_mf_holdings(
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    rows = await compute_mf_holdings(
+    return await compute_mf_holdings_with_groups(
         db,
         holder_id=holder_id,
         include_exited=include_exited,
         include_equity=include_equity,
         user_id=current_user.id,
     )
-    return {"holdings": rows}
 
 
 @router.get("/ltcg-harvesting")

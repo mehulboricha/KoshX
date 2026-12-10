@@ -22,6 +22,8 @@ import {
   type PanTimelineResponse,
 } from "@/lib/api";
 import { formatDateIN, formatINR, formatINRCompact, formatPercent } from "@/lib/format";
+import { calculateXirr } from "@/lib/calculators";
+import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
 
 const TIMEFRAMES = ["1M", "6M", "1Y", "3Y", "5Y", "ALL"] as const;
@@ -29,32 +31,65 @@ const TIMEFRAMES = ["1M", "6M", "1Y", "3Y", "5Y", "ALL"] as const;
 export default function DashboardPage() {
   const { selectedHolderId, liquidOnly, refreshHolders } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
-  const [timeframe, setTimeframe] = React.useState<string>("ALL");
-  const [showInvestedOverlay, setShowInvestedOverlay] = React.useState(true);
+  const { prefs, updatePrefs } = useUserPreferences();
+
+  const timeframe = typeof prefs.dashboard_timeframe === "string" ? prefs.dashboard_timeframe : "ALL";
+  const showInvestedOverlay =
+    typeof prefs.dashboard_cost_overlay === "boolean" ? prefs.dashboard_cost_overlay : true;
+  const dashboardLegend = React.useMemo(
+    () =>
+      prefs.dashboard_legend && typeof prefs.dashboard_legend === "object"
+        ? (prefs.dashboard_legend as Record<string, boolean>)
+        : undefined,
+    [prefs.dashboard_legend],
+  );
+  const panTimeframe = typeof prefs.pan_timeframe === "string" ? prefs.pan_timeframe : "ALL";
+  const panLegend = React.useMemo(
+    () =>
+      prefs.pan_legend && typeof prefs.pan_legend === "object"
+        ? (prefs.pan_legend as Record<string, boolean>)
+        : undefined,
+    [prefs.pan_legend],
+  );
+
   const [data, setData] = React.useState<DashboardSummary | null>(null);
   const [panTimeline, setPanTimeline] = React.useState<PanTimelineResponse | null>(null);
   const [actionCenter, setActionCenter] = React.useState<ActionCenterResponse | null>(null);
   const [editingHolderId, setEditingHolderId] = React.useState<number | null>(null);
   const [editingHolderName, setEditingHolderName] = React.useState("");
 
-  const load = React.useCallback(async () => {
+  const loadDashboard = React.useCallback(async () => {
     try {
-      const [sum, panTl, ac] = await Promise.all([
+      const [sum, ac] = await Promise.all([
         fetchDashboardSummary({ holderId: selectedHolderId, liquidOnly, timeframe }),
-        fetchPanTimeline(),
         fetchActionCenter(selectedHolderId),
       ]);
       setData(sum);
-      setPanTimeline(panTl);
       setActionCenter(ac);
     } catch {
       // ignore if offline
     }
   }, [selectedHolderId, liquidOnly, timeframe]);
 
+  const loadPan = React.useCallback(async () => {
+    try {
+      setPanTimeline(await fetchPanTimeline(panTimeframe));
+    } catch {
+      // ignore if offline
+    }
+  }, [panTimeframe]);
+
+  const load = React.useCallback(async () => {
+    await Promise.all([loadDashboard(), loadPan()]);
+  }, [loadDashboard, loadPan]);
+
   React.useEffect(() => {
-    load();
-  }, [load]);
+    loadDashboard();
+  }, [loadDashboard]);
+
+  React.useEffect(() => {
+    loadPan();
+  }, [loadPan]);
 
   const blur = privacyMode ? "privacy-blur" : "";
   const k = data?.kpis;
@@ -154,7 +189,7 @@ export default function DashboardPage() {
           return lines.join("");
         },
       },
-      legend: { top: 0, textStyle: { fontSize: 11 } },
+      legend: { top: 0, textStyle: { fontSize: 11 }, ...(dashboardLegend ? { selected: dashboardLegend } : {}) },
       grid: { left: 56, right: 16, top: 36, bottom: 28 },
       xAxis: {
         type: "category" as const,
@@ -170,7 +205,7 @@ export default function DashboardPage() {
       },
       series,
     };
-  }, [data?.timeline, showInvestedOverlay, privacyMode]);
+  }, [data?.timeline, showInvestedOverlay, privacyMode, dashboardLegend]);
 
   const allocOption = React.useMemo(() => {
     const items = data?.allocation ?? [];
@@ -201,7 +236,7 @@ export default function DashboardPage() {
   const panOption = React.useMemo(() => {
     const pts = panTimeline?.series ?? [];
     const hList = panTimeline?.holders ?? [];
-    const palette = ["#10b981", "#3b82f6", "#f59e0b", "#ec4899"];
+    const palette = ["#10b981", "#3b82f6", "#f59e0b", "#ec4899", "#06b6d4", "#8b5cf6"];
     const fmtVal = (v: number) => (privacyMode ? "•••••" : formatINR(v));
     const series: NonNullable<React.ComponentProps<typeof EChartBox>["option"]["series"]> = hList.map((h, idx) => ({
       name: `${h.name} (${h.pan})`,
@@ -251,7 +286,7 @@ export default function DashboardPage() {
           ].join("");
         },
       },
-      legend: { top: 0, textStyle: { fontSize: 11 } },
+      legend: { top: 0, textStyle: { fontSize: 11 }, ...(panLegend ? { selected: panLegend } : {}) },
       grid: { left: 56, right: 16, top: 36, bottom: 28 },
       xAxis: {
         type: "category" as const,
@@ -264,7 +299,69 @@ export default function DashboardPage() {
       },
       series,
     };
-  }, [panTimeline, privacyMode]);
+  }, [panTimeline, privacyMode, panLegend]);
+
+  const panSelectionStats = React.useMemo(() => {
+    const pts = panTimeline?.series ?? [];
+    const hList = panTimeline?.holders ?? [];
+    if (!pts.length || !hList.length) return null;
+
+    const activeHolders = hList.filter((h) => !panLegend || panLegend[`${h.name} (${h.pan})`] !== false);
+    if (!activeHolders.length) {
+      return {
+        selectedCount: 0,
+        totalCount: hList.length,
+        endNw: 0,
+        changeNw: 0,
+        changePct: null as number | null,
+        windowXirrPct: null as number | null,
+      };
+    }
+
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    let startNw = 0;
+    let endNw = 0;
+    let startMkt = 0;
+    let endMkt = 0;
+    const flows: Array<{ date: string; amount: number }> = [];
+
+    for (const h of activeHolders) {
+      const key = String(h.id);
+      startNw += first.holders[key] ?? 0;
+      endNw += last.holders[key] ?? 0;
+      startMkt += first.holders_mkt?.[key] ?? 0;
+      endMkt += last.holders_mkt?.[key] ?? 0;
+      const hFlows = panTimeline?.holder_cash_flows?.[key] ?? [];
+      for (const cf of hFlows) {
+        if (panTimeframe === "ALL") {
+          if (cf.date <= last.date) flows.push(cf);
+        } else if (cf.date > first.date && cf.date <= last.date) {
+          flows.push(cf);
+        }
+      }
+    }
+
+    if (panTimeframe !== "ALL" && startMkt > 0) {
+      flows.unshift({ date: first.date, amount: -startMkt });
+    }
+    if (endMkt > 0) {
+      flows.push({ date: last.date, amount: endMkt });
+    }
+
+    const changeNw = endNw - startNw;
+    const changePct = startNw > 0 ? (changeNw / startNw) * 100 : null;
+    const windowXirrPct = calculateXirr(flows);
+
+    return {
+      selectedCount: activeHolders.length,
+      totalCount: hList.length,
+      endNw,
+      changeNw,
+      changePct,
+      windowXirrPct,
+    };
+  }, [panTimeline, panLegend, panTimeframe]);
 
   type FamilyRow = DashboardSummary["family_summary"][number];
   const familyCols = React.useMemo<ColumnDef<FamilyRow, unknown>[]>(
@@ -449,24 +546,43 @@ export default function DashboardPage() {
               {formatINR(k?.current_value ?? 0)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="flex items-center justify-between text-xs">
-            <span className={cn("text-[var(--muted-foreground)] font-mono-num", blur)}>
-              Cost: {formatINRCompact(k?.invested_value ?? 0)}
-            </span>
-            <span
-              className={cn(
-                "font-mono-num inline-flex items-center gap-1",
-                (k?.unrealized_gain ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
-                blur,
-              )}
-            >
-              {(k?.unrealized_gain ?? 0) >= 0 ? (
-                <TrendingUp className="h-3.5 w-3.5" />
-              ) : (
-                <TrendingDown className="h-3.5 w-3.5" />
-              )}
-              {formatINRCompact(k?.unrealized_gain ?? 0, true)}
-            </span>
+          <CardContent className="space-y-1.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className={cn("text-[var(--muted-foreground)] font-mono-num", blur)}>
+                Cost: {formatINRCompact(k?.invested_value ?? 0)}
+              </span>
+              <span
+                className={cn(
+                  "font-mono-num inline-flex items-center gap-1",
+                  (k?.unrealized_gain ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
+                  blur,
+                )}
+              >
+                {(k?.unrealized_gain ?? 0) >= 0 ? (
+                  <TrendingUp className="h-3.5 w-3.5" />
+                ) : (
+                  <TrendingDown className="h-3.5 w-3.5" />
+                )}
+                {formatINRCompact(k?.unrealized_gain ?? 0, true)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between border-t border-[var(--border)]/60 pt-1 text-[var(--muted-foreground)]">
+              <span>1D Change</span>
+              <span
+                className={cn(
+                  "font-mono-num font-medium",
+                  (k?.current_value_1d_change ?? 0) > 0
+                    ? "text-emerald-500"
+                    : (k?.current_value_1d_change ?? 0) < 0
+                      ? "text-rose-500"
+                      : "text-[var(--muted-foreground)]",
+                  blur,
+                )}
+              >
+                {formatINRCompact(k?.current_value_1d_change ?? 0, true)}
+                {k?.current_value_1d_change_pct != null ? ` (${formatPercent(k.current_value_1d_change_pct)})` : ""}
+              </span>
+            </div>
           </CardContent>
         </Card>
 
@@ -477,11 +593,29 @@ export default function DashboardPage() {
               {formatPercent(k?.current_xirr_pct)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-            <span>All-Time XIRR: {formatPercent(k?.all_time_xirr_pct)}</span>
-            <span className={cn("font-mono-num", blur)}>
-              Abs: {formatINRCompact(k?.all_time_absolute_return ?? 0, true)}
-            </span>
+          <CardContent className="space-y-1.5 text-xs text-[var(--muted-foreground)]">
+            <div className="flex items-center justify-between">
+              <span>All-Time XIRR: {formatPercent(k?.all_time_xirr_pct)}</span>
+              <span className={cn("font-mono-num", blur)}>
+                Abs: {formatINRCompact(k?.all_time_absolute_return ?? 0, true)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between border-t border-[var(--border)]/60 pt-1">
+              <span>1D Change</span>
+              <span
+                className={cn(
+                  "font-mono-num font-medium",
+                  (k?.current_xirr_1d_change_pct ?? 0) > 0
+                    ? "text-emerald-500"
+                    : (k?.current_xirr_1d_change_pct ?? 0) < 0
+                      ? "text-rose-500"
+                      : "text-[var(--muted-foreground)]",
+                )}
+              >
+                {k?.current_xirr_1d_change_pct != null ? `Cur: ${formatPercent(k.current_xirr_1d_change_pct)}` : "—"}
+                {k?.all_time_xirr_1d_change_pct != null ? ` • All: ${formatPercent(k.all_time_xirr_1d_change_pct)}` : ""}
+              </span>
+            </div>
           </CardContent>
         </Card>
 
@@ -538,16 +672,47 @@ export default function DashboardPage() {
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
             <div>
               <CardTitle>Net Worth Timeline</CardTitle>
               <CardDescription>Stacked by asset class using LOCF historical valuation</CardDescription>
+              {data?.timeline_stats && (data.timeline?.length ?? 0) >= 2 && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant="outline" className={cn("font-mono", blur)}>
+                    {timeframe} Change:{" "}
+                    <span
+                      className={
+                        data.timeline_stats.net_worth_change >= 0 ? "text-emerald-500 ml-1" : "text-rose-500 ml-1"
+                      }
+                    >
+                      {formatINRCompact(data.timeline_stats.net_worth_change)}
+                      {data.timeline_stats.net_worth_change_pct !== null
+                        ? ` (${data.timeline_stats.net_worth_change_pct >= 0 ? "+" : ""}${data.timeline_stats.net_worth_change_pct.toFixed(2)}%)`
+                        : ""}
+                    </span>
+                  </Badge>
+                  <Badge
+                    variant={
+                      data.timeline_stats.window_xirr_pct !== null && data.timeline_stats.window_xirr_pct >= 0
+                        ? "emerald"
+                        : data.timeline_stats.window_xirr_pct !== null
+                          ? "rose"
+                          : "outline"
+                    }
+                  >
+                    {timeframe} XIRR:{" "}
+                    {data.timeline_stats.window_xirr_pct !== null
+                      ? formatPercent(data.timeline_stats.window_xirr_pct)
+                      : "N/A"}
+                  </Badge>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 variant={showInvestedOverlay ? "secondary" : "outline"}
                 size="sm"
-                onClick={() => setShowInvestedOverlay(!showInvestedOverlay)}
+                onClick={() => updatePrefs({ dashboard_cost_overlay: !showInvestedOverlay })}
               >
                 Cost Overlay
               </Button>
@@ -556,7 +721,7 @@ export default function DashboardPage() {
                   key={tf}
                   variant={timeframe === tf ? "default" : "outline"}
                   size="sm"
-                  onClick={() => setTimeframe(tf)}
+                  onClick={() => updatePrefs({ dashboard_timeframe: tf })}
                 >
                   {tf}
                 </Button>
@@ -564,7 +729,11 @@ export default function DashboardPage() {
             </div>
           </CardHeader>
           <CardContent>
-            <EChartBox option={timelineOption} height={300} />
+            <EChartBox
+              option={timelineOption}
+              height={300}
+              onLegendSelectChanged={(selected) => updatePrefs({ dashboard_legend: selected })}
+            />
           </CardContent>
         </Card>
 
@@ -602,14 +771,69 @@ export default function DashboardPage() {
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle>PAN-Based Net Worth Timeline</CardTitle>
-          <CardDescription>
-            Per-holder net worth including Market Assets, Bank Accounts, FDs, PPF, and minus Loans
-          </CardDescription>
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>PAN-Based Net Worth Timeline</CardTitle>
+            <CardDescription>
+              Per-holder net worth including Market Assets, Bank Accounts, FDs, PPF, NPS, and minus Loans
+            </CardDescription>
+            {panSelectionStats && panSelectionStats.selectedCount > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                <Badge variant="outline" className={cn("font-mono", blur)}>
+                  Selected ({panSelectionStats.selectedCount}/{panSelectionStats.totalCount} PAN):{" "}
+                  <span className="ml-1 font-semibold text-[var(--foreground)]">
+                    {formatINRCompact(panSelectionStats.endNw)}
+                  </span>
+                </Badge>
+                <Badge variant="outline" className={cn("font-mono", blur)}>
+                  {panTimeframe} Change:{" "}
+                  <span
+                    className={
+                      panSelectionStats.changeNw >= 0 ? "text-emerald-500 ml-1" : "text-rose-500 ml-1"
+                    }
+                  >
+                    {formatINRCompact(panSelectionStats.changeNw)}
+                    {panSelectionStats.changePct !== null
+                      ? ` (${panSelectionStats.changePct >= 0 ? "+" : ""}${panSelectionStats.changePct.toFixed(2)}%)`
+                      : ""}
+                  </span>
+                </Badge>
+                <Badge
+                  variant={
+                    panSelectionStats.windowXirrPct !== null && panSelectionStats.windowXirrPct >= 0
+                      ? "emerald"
+                      : panSelectionStats.windowXirrPct !== null
+                        ? "rose"
+                        : "outline"
+                  }
+                >
+                  {panTimeframe} Combined XIRR:{" "}
+                  {panSelectionStats.windowXirrPct !== null
+                    ? formatPercent(panSelectionStats.windowXirrPct)
+                    : "N/A"}
+                </Badge>
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {TIMEFRAMES.map((tf) => (
+              <Button
+                key={tf}
+                variant={panTimeframe === tf ? "default" : "outline"}
+                size="sm"
+                onClick={() => updatePrefs({ pan_timeframe: tf })}
+              >
+                {tf}
+              </Button>
+            ))}
+          </div>
         </CardHeader>
         <CardContent>
-          <EChartBox option={panOption} height={260} />
+          <EChartBox
+            option={panOption}
+            height={260}
+            onLegendSelectChanged={(selected) => updatePrefs({ pan_legend: selected })}
+          />
         </CardContent>
       </Card>
 

@@ -7,6 +7,7 @@ import {
   Coins,
   CreditCard,
   Download,
+  Home,
   Landmark,
   Repeat,
   Scale,
@@ -24,13 +25,15 @@ import {
   calculateLumpsum,
   calculateSip,
   calculateSwp,
+  compareBuyVsRent,
   compareSwpVsLoan,
   type SwpLoanTaxMode,
 } from "@/lib/calculators";
 import { formatINR, formatINRCompact, formatPercent } from "@/lib/format";
+import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
-type TabId = "lumpsum" | "sip" | "swp" | "idcw" | "loan" | "swp-vs-loan";
+type TabId = "lumpsum" | "sip" | "swp" | "idcw" | "loan" | "swp-vs-loan" | "buy-vs-rent";
 
 const TABS: { id: TabId; label: string; icon: React.ElementType; tag?: string }[] = [
   { id: "lumpsum", label: "Lumpsum", icon: Landmark },
@@ -39,6 +42,7 @@ const TABS: { id: TabId; label: string; icon: React.ElementType; tag?: string }[
   { id: "idcw", label: "IDCW vs Growth", icon: Coins },
   { id: "loan", label: "Loan EMI", icon: CreditCard },
   { id: "swp-vs-loan", label: "SWP vs Loan", icon: Scale, tag: "Strategy" },
+  { id: "buy-vs-rent", label: "Home vs Rent", icon: Home, tag: "Strategy" },
 ];
 
 function downloadCsv(filename: string, headers: string[], rows: (string | number)[][]) {
@@ -135,8 +139,16 @@ function MetricCard({
   );
 }
 
-export default function CalculatorsPage() {
-  const [tab, setTab] = React.useState<TabId>("swp-vs-loan");
+function CalculatorsInner() {
+  const [tab, setTab] = useUrlParam<TabId>("tab", "swp-vs-loan", [
+    "lumpsum",
+    "sip",
+    "swp",
+    "idcw",
+    "loan",
+    "swp-vs-loan",
+    "buy-vs-rent",
+  ]);
 
   // 1. Lumpsum state
   const [lsPrincipal, setLsPrincipal] = React.useState(500000);
@@ -186,6 +198,26 @@ export default function CalculatorsPage() {
   const [cmpProcFee, setCmpProcFee] = React.useState(0);
   const [cmpTaxMode, setCmpTaxMode] = React.useState<SwpLoanTaxMode>("PRE_TAX");
   const [cmpSlabPct, setCmpSlabPct] = React.useState(30);
+
+  // 7. Buy Home (Loan) vs Rent + Invest state
+  const [brPropertyPrice, setBrPropertyPrice] = React.useState(10000000);
+  const [brDownPct, setBrDownPct] = React.useState(20);
+  const [brStampPct, setBrStampPct] = React.useState(7);
+  const [brInterior, setBrInterior] = React.useState(500000);
+  const [brLoanRate, setBrLoanRate] = React.useState(8.5);
+  const [brLoanYears, setBrLoanYears] = React.useState(20);
+  const [brAppreciation, setBrAppreciation] = React.useState(6.5);
+  const [brRent, setBrRent] = React.useState(30000);
+  const [brRentEsc, setBrRentEsc] = React.useState(6);
+  const [brDepositMonths, setBrDepositMonths] = React.useState(6);
+  const [brMaint, setBrMaint] = React.useState(5000);
+  const [brInvReturn, setBrInvReturn] = React.useState(12);
+  const [brHorizonYears, setBrHorizonYears] = React.useState(20);
+  const [brInflation, setBrInflation] = React.useState(6);
+  const [brExitTax, setBrExitTax] = React.useState(true);
+  const [brSec24b, setBrSec24b] = React.useState(false);
+  const [brSlabPct, setBrSlabPct] = React.useState(30);
+  const [brChartMode, setBrChartMode] = React.useState<"WEALTH" | "OUTFLOW">("WEALTH");
 
   // Computed outputs
   const lsRes = React.useMemo(
@@ -274,6 +306,48 @@ export default function CalculatorsPage() {
       cmpProcFee,
       cmpTaxMode,
       cmpSlabPct,
+    ],
+  );
+
+  const brRes = React.useMemo(
+    () =>
+      compareBuyVsRent({
+        propertyPrice: brPropertyPrice,
+        downPaymentPct: brDownPct,
+        stampDutyPct: brStampPct,
+        interiorAndClosingCost: brInterior,
+        loanRatePct: brLoanRate,
+        loanTenureYears: brLoanYears,
+        propertyAppreciationPct: brAppreciation,
+        monthlyRent: brRent,
+        rentEscalationPct: brRentEsc,
+        securityDepositMonths: brDepositMonths,
+        monthlyMaintenance: brMaint,
+        investmentReturnPct: brInvReturn,
+        horizonYears: brHorizonYears,
+        inflationPct: brInflation,
+        includeExitTaxAndBrokerage: brExitTax,
+        useOldRegimeSec24b: brSec24b,
+        marginalTaxSlabPct: brSlabPct,
+      }),
+    [
+      brPropertyPrice,
+      brDownPct,
+      brStampPct,
+      brInterior,
+      brLoanRate,
+      brLoanYears,
+      brAppreciation,
+      brRent,
+      brRentEsc,
+      brDepositMonths,
+      brMaint,
+      brInvReturn,
+      brHorizonYears,
+      brInflation,
+      brExitTax,
+      brSec24b,
+      brSlabPct,
     ],
   );
 
@@ -510,6 +584,81 @@ export default function CalculatorsPage() {
       ],
     };
   }, [cmpRes]);
+
+  const brChartOption = React.useMemo<echarts.EChartsOption>(() => {
+    const labels = brRes.schedule.map((r) => `Yr ${r.year}`);
+    if (brChartMode === "OUTFLOW") {
+      return {
+        tooltip: { trigger: "axis" },
+        legend: { bottom: 0, textStyle: { fontSize: 11 } },
+        grid: { left: 64, right: 18, top: 20, bottom: 42 },
+        xAxis: { type: "category", data: labels },
+        yAxis: {
+          type: "value",
+          axisLabel: { formatter: (v: number) => formatINRCompact(v) },
+        },
+        series: [
+          {
+            name: "Buy Monthly Outflow (Net EMI + Maint)",
+            type: "line",
+            smooth: true,
+            areaStyle: { opacity: 0.14 },
+            data: brRes.schedule.map((r) => Math.round(r.monthlyBuyOutflowEnd)),
+            itemStyle: { color: "#10b981" },
+            symbol: "none",
+          },
+          {
+            name: "Monthly Rent (Escalating)",
+            type: "line",
+            smooth: true,
+            areaStyle: { opacity: 0.14 },
+            data: brRes.schedule.map((r) => Math.round(r.monthlyRentOutflowEnd)),
+            itemStyle: { color: "#f59e0b" },
+            symbol: "none",
+          },
+        ],
+      };
+    }
+    return {
+      tooltip: { trigger: "axis" },
+      legend: { bottom: 0, textStyle: { fontSize: 11 } },
+      grid: { left: 64, right: 18, top: 20, bottom: 42 },
+      xAxis: { type: "category", data: labels },
+      yAxis: {
+        type: "value",
+        axisLabel: { formatter: (v: number) => formatINRCompact(v) },
+      },
+      series: [
+        {
+          name: "Buy Home Net Worth",
+          type: "line",
+          smooth: true,
+          areaStyle: { opacity: 0.15 },
+          data: brRes.schedule.map((r) => Math.round(r.buyerEvalWealth)),
+          itemStyle: { color: "#10b981" },
+          symbol: "none",
+        },
+        {
+          name: "Rent + Invest Net Worth",
+          type: "line",
+          smooth: true,
+          areaStyle: { opacity: 0.15 },
+          data: brRes.schedule.map((r) => Math.round(r.renterEvalWealth)),
+          itemStyle: { color: "#f59e0b" },
+          symbol: "none",
+        },
+        {
+          name: "Buy Advantage (Buy − Rent)",
+          type: "line",
+          smooth: true,
+          lineStyle: { type: "dashed" },
+          data: brRes.schedule.map((r) => Math.round(r.netAdvantageBuy)),
+          itemStyle: { color: "#38bdf8" },
+          symbol: "none",
+        },
+      ],
+    };
+  }, [brRes, brChartMode]);
 
   return (
     <AppShell>
@@ -1417,6 +1566,422 @@ export default function CalculatorsPage() {
           </Card>
         </div>
       )}
+
+      {/* 7. HOME (VIA LOAN) vs RENT COMPARATOR */}
+      {tab === "buy-vs-rent" && (
+        <div className="space-y-5">
+          <Card
+            className={cn(
+              "border",
+              brRes.winner === "BUY"
+                ? "border-emerald-500/40 bg-emerald-500/5"
+                : brRes.winner === "RENT"
+                  ? "border-amber-500/40 bg-amber-500/5"
+                  : "border-[var(--border)]",
+            )}
+          >
+            <CardContent className="p-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={brRes.winner === "BUY" ? "emerald" : brRes.winner === "RENT" ? "amber" : "default"}>
+                    {brRes.winner === "BUY"
+                      ? "Financial Winner: Buy Home via Loan"
+                      : brRes.winner === "RENT"
+                        ? "Financial Winner: Rent + Invest Surplus"
+                        : "Financial Tie"}
+                  </Badge>
+                  <span className="text-xs text-[var(--muted-foreground)] font-mono-num">
+                    Break-Even Home Appreciation: {brRes.breakEvenAppreciationPct.toFixed(2)}% p.a.
+                  </span>
+                  <span className="text-xs text-[var(--muted-foreground)] font-mono-num">
+                    • Gross Rental Yield: {brRes.grossRentalYieldPct.toFixed(2)}%
+                  </span>
+                </div>
+                <p className="text-sm font-medium">
+                  {brRes.winner === "BUY"
+                    ? `Buying beats renting by ${formatINRCompact(brRes.netAdvantageBuy)} after ${brHorizonYears} yrs${brRes.crossoverYear ? ` (crosses ahead in Year ${brRes.crossoverYear})` : ""}.`
+                    : `Renting + investing the upfront & monthly EMI gap builds ${formatINRCompact(Math.abs(brRes.netAdvantageBuy))} more wealth over ${brHorizonYears} yrs unless property appreciates above ${brRes.breakEvenAppreciationPct.toFixed(2)}% p.a.`}
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[11px] text-[var(--muted-foreground)]">
+                  Buy Net Advantage ({brExitTax ? "Post-Tax Exit" : "Gross"})
+                </p>
+                <p
+                  className={cn(
+                    "text-2xl font-bold font-mono-num tabular-nums",
+                    brRes.netAdvantageBuy >= 0 ? "text-emerald-500" : "text-amber-500",
+                  )}
+                >
+                  {formatINRCompact(brRes.netAdvantageBuy)}
+                </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <Card className="lg:col-span-4">
+              <CardHeader className="pb-2">
+                <CardTitle>Home, Loan & Rent Assumptions</CardTitle>
+                <CardDescription>Symmetric Day-0 & monthly budget cash-flow model</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <p className="text-[10px] uppercase tracking-wider font-semibold text-[var(--muted-foreground)]">
+                  Property & Home Loan
+                </p>
+                <NumField
+                  label="Property Price"
+                  value={brPropertyPrice}
+                  onChange={setBrPropertyPrice}
+                  suffix="₹"
+                  hint={formatINRCompact(brPropertyPrice)}
+                />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <NumField
+                    label="Down Payment"
+                    value={brDownPct}
+                    onChange={setBrDownPct}
+                    max={100}
+                    suffix="%"
+                    hint={formatINRCompact(brRes.downPayment)}
+                  />
+                  <NumField
+                    label="Stamp Duty & Reg"
+                    value={brStampPct}
+                    onChange={setBrStampPct}
+                    max={25}
+                    step={0.5}
+                    suffix="%"
+                    hint={formatINRCompact(brRes.stampDutyCost)}
+                  />
+                </div>
+                <NumField
+                  label="Interiors, Brokerage & Loan Fees"
+                  value={brInterior}
+                  onChange={setBrInterior}
+                  suffix="₹"
+                />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <NumField label="Home Loan Rate" value={brLoanRate} onChange={setBrLoanRate} step={0.1} suffix="%" />
+                  <NumField label="Loan Tenure" value={brLoanYears} onChange={setBrLoanYears} min={1} max={35} suffix="Yrs" />
+                </div>
+                <NumField
+                  label="Expected Home Appreciation (p.a.)"
+                  value={brAppreciation}
+                  onChange={setBrAppreciation}
+                  step={0.25}
+                  suffix="%"
+                />
+
+                <div className="border-t border-[var(--border)] pt-2.5 space-y-3">
+                  <p className="text-[10px] uppercase tracking-wider font-semibold text-[var(--muted-foreground)]">
+                    Rent & Ongoing Costs
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <NumField
+                      label="Monthly Rent"
+                      value={brRent}
+                      onChange={setBrRent}
+                      suffix="₹"
+                      hint={`${brRes.grossRentalYieldPct.toFixed(1)}% yield`}
+                    />
+                    <NumField label="Rent Escalation/yr" value={brRentEsc} onChange={setBrRentEsc} step={0.5} suffix="%" />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <NumField label="Maint + Prop Tax/mo" value={brMaint} onChange={setBrMaint} suffix="₹" />
+                    <NumField label="Security Deposit" value={brDepositMonths} onChange={setBrDepositMonths} max={24} suffix="Mo" />
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--border)] pt-2.5 space-y-3">
+                  <p className="text-[10px] uppercase tracking-wider font-semibold text-[var(--muted-foreground)]">
+                    Investment, Horizon & Tax
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <NumField label="SIP/Inv Return" value={brInvReturn} onChange={setBrInvReturn} step={0.25} suffix="%" />
+                    <NumField label="Horizon" value={brHorizonYears} onChange={setBrHorizonYears} min={3} max={35} suffix="Yrs" />
+                    <NumField label="Inflation" value={brInflation} onChange={setBrInflation} step={0.5} suffix="%" />
+                  </div>
+
+                  <label className="flex items-center justify-between gap-2 text-xs cursor-pointer pt-1">
+                    <span className="text-[var(--muted-foreground)]">Include Exit Brokerage (1%) &amp; 12.5% LTCG</span>
+                    <input
+                      type="checkbox"
+                      checked={brExitTax}
+                      onChange={(e) => setBrExitTax(e.target.checked)}
+                      className="h-4 w-4 accent-emerald-500"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                    <span className="text-[var(--muted-foreground)]">Old Regime Sec 24(b) Interest Benefit (₹2L/yr)</span>
+                    <input
+                      type="checkbox"
+                      checked={brSec24b}
+                      onChange={(e) => setBrSec24b(e.target.checked)}
+                      className="h-4 w-4 accent-emerald-500"
+                    />
+                  </label>
+                  {brSec24b && (
+                    <NumField label="Income Tax Slab (+ 4% cess)" value={brSlabPct} onChange={setBrSlabPct} max={45} suffix="%" />
+                  )}
+                </div>
+              </CardContent>
+            </Card>
+
+            <div className="lg:col-span-8 space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <Card className={brRes.winner === "BUY" ? "border-emerald-500/40" : undefined}>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="flex items-center justify-between">
+                      <span>Option A: Buy Home via Loan</span>
+                      <Badge variant="emerald">EMI {formatINR(Math.round(brRes.monthlyEmi))}/mo</Badge>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Upfront Cash (Down + Stamp + Setup)</span>
+                      <span className="font-mono-num">{formatINRCompact(brRes.upfrontBuyCash)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Home Loan Taken</span>
+                      <span className="font-mono-num">{formatINRCompact(brRes.loanPrincipal)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Total Interest + Maintenance Paid</span>
+                      <span className="font-mono-num text-rose-500">
+                        -{formatINRCompact(brRes.totalInterestPaid + brRes.totalMaintenancePaid)}
+                      </span>
+                    </div>
+                    {brSec24b && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--muted-foreground)]">Sec 24(b) Tax Saved</span>
+                        <span className="font-mono-num text-emerald-500">+{formatINRCompact(brRes.totalSec24bTaxSaved)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Home Value @ Yr {brHorizonYears}</span>
+                      <span className="font-mono-num font-medium">{formatINRCompact(brRes.finalHomeValue)}</span>
+                    </div>
+                    {brRes.finalBuyerSideCorpus > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--muted-foreground)]">Invested Post-EMI / Rent Surplus</span>
+                        <span className="font-mono-num text-emerald-500">+{formatINRCompact(brRes.finalBuyerSideCorpus)}</span>
+                      </div>
+                    )}
+                    {brRes.finalLoanRemaining > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-[var(--muted-foreground)]">Remaining Loan Balance</span>
+                        <span className="font-mono-num text-rose-500">-{formatINRCompact(brRes.finalLoanRemaining)}</span>
+                      </div>
+                    )}
+                    <div className="border-t border-[var(--border)] pt-2 flex justify-between font-semibold">
+                      <span>{brExitTax ? "Post-Tax Realizable Net Worth" : "Gross Net Worth"}</span>
+                      <span className="font-mono-num text-emerald-500">{formatINRCompact(brRes.buyerEvalWealth)}</span>
+                    </div>
+                    {brInflation > 0 && (
+                      <p className="text-[11px] text-[var(--muted-foreground)]">
+                        Today&apos;s purchasing power (@ {brInflation}% CPI):{" "}
+                        <span className="font-mono-num text-[var(--foreground)] font-medium">
+                          {formatINRCompact(brRes.buyerRealWealth)}
+                        </span>
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+
+                <Card className={brRes.winner === "RENT" ? "border-amber-500/40" : undefined}>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="flex items-center justify-between">
+                      <span>Option B: Rent + Invest Surplus</span>
+                      <Badge variant="amber">Rent {formatINR(Math.round(brRent))}/mo →</Badge>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Day-0 Invested Corpus (excl. Deposit)</span>
+                      <span className="font-mono-num">{formatINRCompact(brRes.renterInitialCorpus)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Refundable Security Deposit</span>
+                      <span className="font-mono-num">{formatINRCompact(brRes.securityDeposit)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Total Rent Paid ({brHorizonYears} Yrs)</span>
+                      <span className="font-mono-num text-rose-500">-{formatINRCompact(brRes.totalRentPaid)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Gross Equity / Portfolio Corpus</span>
+                      <span className="font-mono-num font-medium">{formatINRCompact(brRes.finalRenterCorpus)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[var(--muted-foreground)]">Gross Net Worth (+ Deposit)</span>
+                      <span className="font-mono-num">{formatINRCompact(brRes.renterGrossNetWorth)}</span>
+                    </div>
+                    <div className="border-t border-[var(--border)] pt-2 flex justify-between font-semibold">
+                      <span>{brExitTax ? "Post-Tax Realizable Net Worth" : "Gross Net Worth"}</span>
+                      <span className="font-mono-num text-amber-500">{formatINRCompact(brRes.renterEvalWealth)}</span>
+                    </div>
+                    {brInflation > 0 && (
+                      <p className="text-[11px] text-[var(--muted-foreground)]">
+                        Today&apos;s purchasing power (@ {brInflation}% CPI):{" "}
+                        <span className="font-mono-num text-[var(--foreground)] font-medium">
+                          {formatINRCompact(brRes.renterRealWealth)}
+                        </span>
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+              </div>
+
+              <Card>
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle>
+                      {brChartMode === "WEALTH"
+                        ? "Net Worth Trajectory: Buying vs. Renting + Investing"
+                        : "Monthly Outflow Comparison: Net Buy Outflow vs. Rent"}
+                    </CardTitle>
+                    <CardDescription>
+                      {brChartMode === "WEALTH"
+                        ? "Tracks net realizable equity vs investment corpus with symmetric monthly cash budgets"
+                        : "See when escalating rent overtakes fixed EMI or drops after loan payoff"}
+                    </CardDescription>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setBrChartMode("WEALTH")}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 font-medium cursor-pointer",
+                        brChartMode === "WEALTH"
+                          ? "bg-emerald-500/15 text-emerald-400"
+                          : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                      )}
+                    >
+                      Net Worth
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBrChartMode("OUTFLOW")}
+                      className={cn(
+                        "rounded-md px-2.5 py-1 font-medium cursor-pointer",
+                        brChartMode === "OUTFLOW"
+                          ? "bg-amber-500/15 text-amber-400"
+                          : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
+                      )}
+                    >
+                      Monthly Outflow
+                    </button>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  <EChartBox option={brChartOption} height={310} />
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2">
+              <div>
+                <CardTitle>Year-by-Year Buy vs. Rent Ledger ({brRes.schedule.length} Years)</CardTitle>
+                <CardDescription>
+                  Includes post-loan / post-crossover surplus SIP into Buyer Side Corpus for apples-to-apples parity
+                </CardDescription>
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  downloadCsv(
+                    "koshx-buy-vs-rent.csv",
+                    [
+                      "Year",
+                      "Home Value",
+                      "Loan Left",
+                      "Annual EMI",
+                      "Annual Maint",
+                      "Annual Rent",
+                      "Buyer Side Corpus",
+                      "Renter Corpus",
+                      "Buy Net Worth",
+                      "Rent Net Worth",
+                      "Buy Advantage",
+                    ],
+                    brRes.schedule.map((r) => [
+                      r.year,
+                      Math.round(r.homeValue),
+                      Math.round(r.loanRemaining),
+                      Math.round(r.annualEmiPaid),
+                      Math.round(r.annualMaintPaid),
+                      Math.round(r.annualRentPaid),
+                      Math.round(r.buyerSideCorpus),
+                      Math.round(r.renterCorpus),
+                      Math.round(r.buyerEvalWealth),
+                      Math.round(r.renterEvalWealth),
+                      Math.round(r.netAdvantageBuy),
+                    ]),
+                  )
+                }
+              >
+                <Download className="h-3.5 w-3.5" />
+                Export CSV
+              </Button>
+            </CardHeader>
+            <CardContent className="p-0 overflow-x-auto max-h-[420px]">
+              <table className="w-full text-xs">
+                <thead className="sticky top-0 bg-[var(--card)] border-y border-[var(--border)] text-[var(--muted-foreground)]">
+                  <tr>
+                    <th className="px-3 py-2.5 text-left font-medium">Yr</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Home Value</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Loan Left</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Annual Rent</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Buyer Side Inv</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Renter Portfolio</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Buy Net Worth</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Rent Net Worth</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Advantage (Buy − Rent)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)] font-mono-num tabular-nums">
+                  {brRes.schedule.map((r) => (
+                    <tr key={r.year} className="hover:bg-[var(--muted)]/30">
+                      <td className="px-3 py-2">{r.year}</td>
+                      <td className="px-3 py-2 text-right">{formatINRCompact(r.homeValue)}</td>
+                      <td className="px-3 py-2 text-right text-rose-500">{formatINRCompact(r.loanRemaining)}</td>
+                      <td className="px-3 py-2 text-right text-amber-500">{formatINRCompact(r.annualRentPaid)}</td>
+                      <td className="px-3 py-2 text-right">{formatINRCompact(r.buyerSideCorpus)}</td>
+                      <td className="px-3 py-2 text-right">{formatINRCompact(r.renterCorpus)}</td>
+                      <td className="px-3 py-2 text-right font-medium text-emerald-500">
+                        {formatINRCompact(r.buyerEvalWealth)}
+                      </td>
+                      <td className="px-3 py-2 text-right font-medium text-amber-500">
+                        {formatINRCompact(r.renterEvalWealth)}
+                      </td>
+                      <td
+                        className={cn(
+                          "px-3 py-2 text-right font-semibold",
+                          r.netAdvantageBuy >= 0 ? "text-emerald-500" : "text-amber-500",
+                        )}
+                      >
+                        {formatINRCompact(r.netAdvantageBuy)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </CardContent>
+          </Card>
+        </div>
+      )}
     </AppShell>
+  );
+}
+
+export default function CalculatorsPage() {
+  return (
+    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Calculators...</div></AppShell>}>
+      <CalculatorsInner />
+    </React.Suspense>
   );
 }

@@ -8,6 +8,7 @@ import {
   Calculator,
   CalendarClock,
   Coins,
+  Compass,
   CreditCard,
   Database,
   Eye,
@@ -40,6 +41,7 @@ import { cn } from "@/lib/utils";
 const NAV_ITEMS = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/mutual-funds", label: "Mutual Funds", icon: TrendingUp },
+  { href: "/mutual-funds/explore", label: "MF Research", icon: Compass },
   { href: "/mutual-funds/harvesting", label: "LTCG Harvesting", icon: Scissors },
   { href: "/gold", label: "Gold & SGB", icon: Coins },
   { href: "/bank-accounts", label: "Bank Accounts", icon: Wallet },
@@ -266,7 +268,7 @@ export function AppShell({
           )}
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 space-y-6 max-w-7xl w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 space-y-6 max-w-[1440px] 2xl:max-w-[1840px] w-full mx-auto">{children}</main>
       </div>
     </div>
   );

@@ -3,7 +3,20 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { type ColumnDef } from "@tanstack/react-table";
-import { Pencil, Plus, Search, Trash2, Upload } from "lucide-react";
+import {
+  ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Layers,
+  List,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
 import { useAppTheme } from "@/components/theme-provider";
@@ -29,19 +42,33 @@ import {
   type CasImportResult,
   type JobStatusResponse,
   type MfHolding,
+  type MfSchemeGroup,
   type TransactionItem,
 } from "@/lib/api";
 import { formatDateIN, formatINR, formatPercent } from "@/lib/format";
+import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
-export default function MutualFundsPage() {
+function MutualFundsInner() {
   const router = useRouter();
   const { selectedHolderId, holders, refreshHolders } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
   const [holdings, setHoldings] = React.useState<MfHolding[]>([]);
+  const [schemeGroups, setSchemeGroups] = React.useState<MfSchemeGroup[]>([]);
   const [assets, setAssets] = React.useState<AssetItem[]>([]);
   const [txs, setTxs] = React.useState<TransactionItem[]>([]);
-  const [viewMode, setViewMode] = React.useState<"active" | "exited" | "ledger">("active");
+  const [viewMode, setViewMode] = useUrlParam<"active" | "exited" | "ledger">("view", "active", [
+    "active",
+    "exited",
+    "ledger",
+  ]);
+  const [groupByScheme, setGroupByScheme] = React.useState(true);
+  const [expandedAssets, setExpandedAssets] = React.useState<Set<string>>(() => new Set());
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [sortKey, setSortKey] = React.useState<
+    "scheme_name" | "last_txn_date" | "units" | "latest_nav" | "invested_amount" | "unrealized_gain" | "current_value" | "xirr_pct"
+  >("current_value");
+  const [sortAsc, setSortAsc] = React.useState(false);
   const [pdfPassword, setPdfPassword] = React.useState("");
   const [importResult, setImportResult] = React.useState<{ text: string; warnings: string[] } | null>(null);
   const [importProgress, setImportProgress] = React.useState<JobStatusResponse<CasImportResult> | null>(null);
@@ -85,6 +112,7 @@ export default function MutualFundsPage() {
     const errors: string[] = [];
     if (hRes.status === "fulfilled") {
       setHoldings(hRes.value.holdings);
+      setSchemeGroups(hRes.value.scheme_groups ?? []);
     } else {
       errors.push(
         hRes.reason instanceof Error ? hRes.reason.message : "Failed to load MF holdings",
@@ -137,6 +165,115 @@ export default function MutualFundsPage() {
     () => holdings.filter((h) => (viewMode === "exited" ? h.is_exited : !h.is_exited)),
     [holdings, viewMode],
   );
+
+  const activeGroups = React.useMemo(
+    () => schemeGroups.filter((g) => !g.is_exited),
+    [schemeGroups],
+  );
+  const exitedGroups = React.useMemo(
+    () => schemeGroups.filter((g) => g.is_exited),
+    [schemeGroups],
+  );
+
+  const visibleGroups = React.useMemo(() => {
+    const base = viewMode === "exited" ? exitedGroups : activeGroups;
+    const q = searchQuery.trim().toLowerCase();
+    const matched = q
+      ? base.filter(
+          (g) =>
+            g.scheme_name.toLowerCase().includes(q) ||
+            (g.amc ?? "").toLowerCase().includes(q) ||
+            g.amfi_code.toLowerCase().includes(q) ||
+            g.folios.some(
+              (f) =>
+                f.holder_name.toLowerCase().includes(q) ||
+                f.holder_pan.toLowerCase().includes(q) ||
+                f.folio.toLowerCase().includes(q),
+            ),
+        )
+      : base;
+
+    const dir = sortAsc ? 1 : -1;
+    return [...matched].sort((a, b) => {
+      if (sortKey === "scheme_name") return a.scheme_name.localeCompare(b.scheme_name) * dir;
+      if (sortKey === "last_txn_date") return a.last_txn_date.localeCompare(b.last_txn_date) * dir;
+      if (sortKey === "unrealized_gain") {
+        const av = viewMode === "exited" ? a.realized_gain : a.unrealized_gain;
+        const bv = viewMode === "exited" ? b.realized_gain : b.unrealized_gain;
+        return (av - bv) * dir;
+      }
+      if (sortKey === "xirr_pct") {
+        const ax = (viewMode === "exited" ? a.all_time_xirr_pct : a.xirr_pct) ?? -9999;
+        const bx = (viewMode === "exited" ? b.all_time_xirr_pct : b.xirr_pct) ?? -9999;
+        return (ax - bx) * dir;
+      }
+      return ((a[sortKey] as number) - (b[sortKey] as number)) * dir;
+    });
+  }, [activeGroups, exitedGroups, searchQuery, sortAsc, sortKey, viewMode]);
+
+  const toggleSort = (key: typeof sortKey) => {
+    if (sortKey === key) setSortAsc((prev) => !prev);
+    else {
+      setSortKey(key);
+      setSortAsc(key === "scheme_name");
+    }
+  };
+
+  const toggleGroupExpand = (groupKey: string) => {
+    setExpandedAssets((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
+
+  const multiFolioKeys = React.useMemo(
+    () => visibleGroups.filter((g) => g.folio_count > 1).map((g) => `${g.asset_id}-${g.is_exited ? "ex" : "ac"}`),
+    [visibleGroups],
+  );
+  const allExpanded = multiFolioKeys.length > 0 && multiFolioKeys.every((k) => expandedAssets.has(k));
+
+  const exportGroupedCsv = () => {
+    if (!visibleGroups.length) return;
+    const headers = [
+      "Scheme",
+      "AMFI Code",
+      "AMC",
+      "Folios",
+      "Holders",
+      "Last Txn",
+      "Units",
+      "Latest NAV",
+      "Invested Amount",
+      viewMode === "exited" ? "Realized Gain" : "Unrealized Gain",
+      "Current Value",
+      "XIRR %",
+    ];
+    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = visibleGroups.map((g) => [
+      g.scheme_name,
+      g.amfi_code,
+      g.amc ?? "",
+      g.folio_count,
+      g.holder_count,
+      g.last_txn_date,
+      g.units,
+      g.latest_nav,
+      g.invested_amount,
+      viewMode === "exited" ? g.realized_gain : g.unrealized_gain,
+      g.current_value,
+      (viewMode === "exited" ? g.all_time_xirr_pct : g.xirr_pct) ?? "",
+    ]);
+    const csv = [headers.join(","), ...rows.map((r) => r.map(esc).join(","))].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = viewMode === "exited" ? "koshx-mf-schemes-exited.csv" : "koshx-mf-schemes-active.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleCasUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -550,12 +687,16 @@ export default function MutualFundsPage() {
             <CardTitle>Mutual Fund Holdings &amp; Unified Ledger</CardTitle>
             <CardDescription>Click any scheme row to open Invested Amount vs. Market Value, NAV vs. Benchmark &amp; PME deep-dive</CardDescription>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button size="sm" variant={viewMode === "active" ? "default" : "outline"} onClick={() => setViewMode("active")}>
-              Active ({holdings.filter((h) => !h.is_exited).length})
+              Active ({activeGroups.length || holdings.filter((h) => !h.is_exited).length}
+              {activeGroups.length > 0 && holdings.filter((h) => !h.is_exited).length > activeGroups.length
+                ? ` funds • ${holdings.filter((h) => !h.is_exited).length} folios`
+                : ""}
+              )
             </Button>
             <Button size="sm" variant={viewMode === "exited" ? "default" : "outline"} onClick={() => setViewMode("exited")}>
-              Exited ({holdings.filter((h) => h.is_exited).length})
+              Exited ({exitedGroups.length || holdings.filter((h) => h.is_exited).length})
             </Button>
             <Button size="sm" variant={viewMode === "ledger" ? "default" : "outline"} onClick={() => setViewMode("ledger")}>
               Transaction Ledger ({txs.length})
@@ -650,17 +791,354 @@ export default function MutualFundsPage() {
               searchPlaceholder="Search transactions by asset, holder, or type..."
               exportFilename="koshx-transactions.csv"
             />
+          ) : !groupByScheme || schemeGroups.length === 0 ? (
+            <div className="space-y-3">
+              {schemeGroups.length > 0 && (
+                <div className="flex items-center justify-end">
+                  <div className="inline-flex rounded-lg border border-[var(--border)] p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setGroupByScheme(true)}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md px-2.5 py-1 cursor-pointer",
+                        groupByScheme ? "bg-emerald-500/15 text-emerald-400 font-medium" : "text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <Layers className="h-3.5 w-3.5" /> Grouped by Fund
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGroupByScheme(false)}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md px-2.5 py-1 cursor-pointer",
+                        !groupByScheme ? "bg-emerald-500/15 text-emerald-400 font-medium" : "text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <List className="h-3.5 w-3.5" /> Flat Folios
+                    </button>
+                  </div>
+                </div>
+              )}
+              <DataTable
+                data={filtered}
+                columns={columns}
+                searchPlaceholder="Search scheme, AMC, folio, or PAN..."
+                exportFilename={viewMode === "exited" ? "koshx-mf-exited.csv" : "koshx-mf-active.csv"}
+                onRowClick={(row) => router.push(`/mutual-funds/${row.asset_id}`)}
+              />
+            </div>
           ) : (
-            <DataTable
-              data={filtered}
-              columns={columns}
-              searchPlaceholder="Search scheme, AMC, folio, or PAN..."
-              exportFilename={viewMode === "exited" ? "koshx-mf-exited.csv" : "koshx-mf-active.csv"}
-              onRowClick={(row) => router.push(`/mutual-funds/${row.asset_id}`)}
-            />
+            <div className="space-y-3">
+              {/* Grouped Table Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="relative w-full max-w-xs">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--muted-foreground)]" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search scheme, AMC, folio, or family member..."
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-9 pr-3 text-xs outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {multiFolioKeys.length > 0 && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        if (allExpanded) setExpandedAssets(new Set());
+                        else setExpandedAssets(new Set(multiFolioKeys));
+                      }}
+                    >
+                      {allExpanded ? "Collapse All" : `Expand All (${multiFolioKeys.length})`}
+                    </Button>
+                  )}
+                  <div className="inline-flex rounded-lg border border-[var(--border)] p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setGroupByScheme(true)}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md px-2.5 py-1 cursor-pointer",
+                        groupByScheme ? "bg-emerald-500/15 text-emerald-400 font-medium" : "text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <Layers className="h-3.5 w-3.5" /> Grouped by Fund
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setGroupByScheme(false)}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md px-2.5 py-1 cursor-pointer",
+                        !groupByScheme ? "bg-emerald-500/15 text-emerald-400 font-medium" : "text-[var(--muted-foreground)]",
+                      )}
+                    >
+                      <List className="h-3.5 w-3.5" /> Flat Folios
+                    </button>
+                  </div>
+                  <Button variant="outline" size="sm" onClick={exportGroupedCsv}>
+                    <Download className="h-3.5 w-3.5" />
+                    Export CSV
+                  </Button>
+                </div>
+              </div>
+
+              {/* Grouped Accordion Table */}
+              <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="bg-[var(--muted)]/60 text-[var(--muted-foreground)]">
+                    <tr className="border-b border-[var(--border)]">
+                      {(
+                        [
+                          ["scheme_name", "Scheme / Family Folios", "text-left"],
+                          ["last_txn_date", "Last Txn", "text-left"],
+                          ["units", "Units", "text-right"],
+                          ["latest_nav", "Latest NAV", "text-right"],
+                          ["invested_amount", "Invested Amount", "text-right"],
+                          ["unrealized_gain", viewMode === "exited" ? "Realized Gain" : "Unrealized Gain", "text-right"],
+                          ["current_value", "Current Value", "text-right"],
+                          ["xirr_pct", viewMode === "exited" ? "All-Time XIRR" : "Return / XIRR", "text-right"],
+                        ] as const
+                      ).map(([k, label, align]) => (
+                        <th key={k} className={cn("whitespace-nowrap px-3 py-2.5 font-medium", align)}>
+                          <button
+                            type="button"
+                            onClick={() => toggleSort(k)}
+                            className="inline-flex items-center gap-1 hover:text-[var(--foreground)] cursor-pointer"
+                          >
+                            {label}
+                            <ArrowUpDown className={cn("h-3 w-3", sortKey === k ? "text-emerald-400 opacity-100" : "opacity-50")} />
+                          </button>
+                        </th>
+                      ))}
+                      <th className="whitespace-nowrap px-3 py-2.5 font-medium text-right">Eq / Debt %</th>
+                      <th className="whitespace-nowrap px-3 py-2.5 font-medium text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border)]">
+                    {visibleGroups.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} className="px-4 py-8 text-center text-[var(--muted-foreground)]">
+                          No matching schemes found.
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleGroups.map((grp) => {
+                        const gKey = `${grp.asset_id}-${grp.is_exited ? "ex" : "ac"}`;
+                        const qLower = searchQuery.trim().toLowerCase();
+                        const matchedChildDuringSearch =
+                          Boolean(qLower) &&
+                          !grp.scheme_name.toLowerCase().includes(qLower) &&
+                          grp.folios.some(
+                            (f) =>
+                              f.holder_name.toLowerCase().includes(qLower) ||
+                              f.holder_pan.toLowerCase().includes(qLower) ||
+                              f.folio.toLowerCase().includes(qLower),
+                          );
+                        const hasMultiple = grp.folio_count > 1;
+                        const isExpanded = hasMultiple && (expandedAssets.has(gKey) || matchedChildDuringSearch);
+                        const gainVal = viewMode === "exited" ? grp.realized_gain : grp.unrealized_gain;
+                        const xirrVal = viewMode === "exited" ? grp.all_time_xirr_pct : grp.xirr_pct;
+
+                        return (
+                          <React.Fragment key={gKey}>
+                            <tr
+                              onClick={() => {
+                                if (hasMultiple) toggleGroupExpand(gKey);
+                                else router.push(`/mutual-funds/${grp.asset_id}`);
+                              }}
+                              className="hover:bg-[var(--muted)]/40 cursor-pointer transition-colors"
+                            >
+                              <td className="px-3 py-2.5 max-w-[340px]">
+                                <div className="flex items-start gap-2">
+                                  <span className="mt-0.5 text-[var(--muted-foreground)] shrink-0">
+                                    {hasMultiple ? (
+                                      isExpanded ? (
+                                        <ChevronDown className="h-4 w-4 text-emerald-400" />
+                                      ) : (
+                                        <ChevronRight className="h-4 w-4" />
+                                      )
+                                    ) : (
+                                      <span className="inline-block w-4" />
+                                    )}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          router.push(`/mutual-funds/${grp.asset_id}`);
+                                        }}
+                                        className="font-medium text-left hover:text-emerald-400 hover:underline truncate cursor-pointer"
+                                        title={`Open Deep Dive for ${grp.scheme_name}`}
+                                      >
+                                        {grp.scheme_name}
+                                      </button>
+                                      {grp.asset_class === "EQUITY" && <Badge variant="outline">EQUITY</Badge>}
+                                    </div>
+                                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--muted-foreground)]">
+                                      {hasMultiple ? (
+                                        <>
+                                          <Badge variant="emerald">
+                                            {grp.holder_count} {grp.holder_count === 1 ? "member" : "members"} • {grp.folio_count} folios
+                                          </Badge>
+                                          <span className="font-mono-num">{grp.amfi_code}</span>
+                                          {grp.portfolio_weight_pct ? <span>• {grp.portfolio_weight_pct.toFixed(1)}% weight</span> : null}
+                                        </>
+                                      ) : (
+                                        <>
+                                          <span>{grp.folios[0]?.holder_name}</span>
+                                          <span>• Folio {grp.folios[0]?.folio || "—"}</span>
+                                          <span className="font-mono-num">• {grp.amfi_code}</span>
+                                          {grp.portfolio_weight_pct ? <span>• {grp.portfolio_weight_pct.toFixed(1)}% weight</span> : null}
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-3 py-2.5 whitespace-nowrap text-[var(--muted-foreground)]">
+                                {formatDateIN(grp.last_txn_date)}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
+                                {grp.units.toFixed(3)}
+                              </td>
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                <div className="font-mono-num">₹{grp.latest_nav.toFixed(2)}</div>
+                                <div className="text-[10px] text-[var(--muted-foreground)]">{formatDateIN(grp.latest_nav_date)}</div>
+                              </td>
+                              <td className={cn("px-3 py-2.5 text-right font-mono-num whitespace-nowrap", blur)}>
+                                {formatINR(grp.invested_amount)}
+                              </td>
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                <div className={cn("font-mono-num", gainVal >= 0 ? "text-emerald-500" : "text-rose-500", blur)}>
+                                  {formatINR(gainVal, { showSign: true })}
+                                </div>
+                                {viewMode !== "exited" && grp.invested_amount > 0 && (
+                                  <div className={cn("text-[10px] font-mono-num", grp.absolute_return_pct >= 0 ? "text-emerald-500/80" : "text-rose-500/80")}>
+                                    {formatPercent(grp.absolute_return_pct)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className={cn("px-3 py-2.5 text-right font-mono-num font-semibold whitespace-nowrap", blur)}>
+                                {formatINR(grp.current_value)}
+                              </td>
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                <span className={cn("font-mono-num font-medium", (xirrVal ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500")}>
+                                  {grp.is_short_duration
+                                    ? `${formatPercent(grp.absolute_return_pct)} (Abs)`
+                                    : formatPercent(xirrVal)}
+                                </span>
+                                {grp.is_short_duration && xirrVal !== null && (
+                                  <div className="text-[10px] text-[var(--muted-foreground)]">&lt;1Y &bull; XIRR {formatPercent(xirrVal)}</div>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono-num text-[var(--muted-foreground)] whitespace-nowrap">
+                                {grp.equity_pct}% / {grp.debt_pct}%
+                              </td>
+                              <td className="px-3 py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+                                <div className="inline-flex items-center gap-0.5">
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    title="Scheme Deep Dive & Benchmark PME"
+                                    onClick={() => router.push(`/mutual-funds/${grp.asset_id}`)}
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5 text-emerald-400" />
+                                  </Button>
+                                  <Button
+                                    size="icon"
+                                    variant="ghost"
+                                    aria-label={`Edit ${grp.scheme_name}`}
+                                    onClick={() => {
+                                      const found = assets.find((a) => a.id === grp.asset_id);
+                                      if (found) setEditingAsset(found);
+                                    }}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {isExpanded &&
+                              grp.folios.map((folioRow) => {
+                                const fGain = viewMode === "exited" ? folioRow.realized_gain : folioRow.unrealized_gain;
+                                const fXirr = viewMode === "exited" ? folioRow.all_time_xirr_pct : folioRow.xirr_pct;
+                                const sharePct =
+                                  grp.current_value > 0
+                                    ? (folioRow.current_value / grp.current_value) * 100
+                                    : grp.units > 0
+                                      ? (folioRow.units / grp.units) * 100
+                                      : 0;
+                                return (
+                                  <tr
+                                    key={`${folioRow.holder_id}-${folioRow.folio}`}
+                                    onClick={() => router.push(`/mutual-funds/${grp.asset_id}`)}
+                                    className="bg-[var(--muted)]/20 hover:bg-[var(--muted)]/40 cursor-pointer transition-colors"
+                                  >
+                                    <td className="py-2 pl-9 pr-3 border-l-2 border-emerald-500/40">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-medium text-[var(--foreground)]">{folioRow.holder_name}</span>
+                                        <Badge variant="outline" className="font-mono-num text-[10px] py-0">
+                                          {folioRow.holder_pan}
+                                        </Badge>
+                                      </div>
+                                      <div className="text-[10px] text-[var(--muted-foreground)] font-mono-num">
+                                        Folio {folioRow.folio || "—"}
+                                        {sharePct > 0 ? ` • ${sharePct.toFixed(1)}% of scheme` : ""}
+                                      </div>
+                                    </td>
+                                    <td className="px-3 py-2 text-[var(--muted-foreground)] whitespace-nowrap">
+                                      {formatDateIN(folioRow.last_txn_date)}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono-num text-[var(--muted-foreground)] whitespace-nowrap">
+                                      {folioRow.units.toFixed(3)}
+                                    </td>
+                                    <td className="px-3 py-2 text-right text-[var(--muted-foreground)] whitespace-nowrap">—</td>
+                                    <td className={cn("px-3 py-2 text-right font-mono-num whitespace-nowrap", blur)}>
+                                      {formatINR(folioRow.invested_amount)}
+                                    </td>
+                                    <td className={cn("px-3 py-2 text-right font-mono-num whitespace-nowrap", fGain >= 0 ? "text-emerald-500" : "text-rose-500", blur)}>
+                                      {formatINR(fGain, { showSign: true })}
+                                    </td>
+                                    <td className={cn("px-3 py-2 text-right font-mono-num whitespace-nowrap", blur)}>
+                                      {formatINR(folioRow.current_value)}
+                                    </td>
+                                    <td className="px-3 py-2 text-right whitespace-nowrap">
+                                      <span className={cn("font-mono-num", (fXirr ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500")}>
+                                        {folioRow.is_short_duration
+                                          ? `${formatPercent(folioRow.absolute_return_pct)} (Abs)`
+                                          : formatPercent(fXirr)}
+                                      </span>
+                                    </td>
+                                    <td className="px-3 py-2 text-right text-[var(--muted-foreground)]">—</td>
+                                    <td className="px-3 py-2 text-right">
+                                      <ExternalLink className="inline h-3 w-3 text-[var(--muted-foreground)]" />
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                          </React.Fragment>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
         </CardContent>
       </Card>
     </AppShell>
+  );
+}
+
+export default function MutualFundsPage() {
+  return (
+    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Mutual Funds...</div></AppShell>}>
+      <MutualFundsInner />
+    </React.Suspense>
   );
 }

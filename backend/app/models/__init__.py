@@ -17,6 +17,7 @@ from app.models.fixed_income import (
 )
 from app.models.holder import Holder
 from app.models.ledger import CasTypeRule, Transaction
+from app.models.research import MfCatalog, MfWatchlist
 from app.models.tax import FyTaxRule, TaxManualIncome, TaxPaid
 from app.models.user import AuditLog, User
 
@@ -37,6 +38,8 @@ __all__ = [
     "LoanPrepayment",
     "LoanRateChange",
     "ManualBalance",
+    "MfCatalog",
+    "MfWatchlist",
     "NpsContribution",
     "NpsValuation",
     "PpfEpfAccount",

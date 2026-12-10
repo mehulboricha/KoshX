@@ -14,9 +14,10 @@ router = APIRouter(prefix="/gold", tags=["gold"])
 @router.get("/summary")
 async def get_gold_summary(
     holder_id: int | None = Query(default=None),
+    timeframe: str = Query(default="ALL", pattern="^(1M|3M|6M|1Y|3Y|5Y|ALL)$"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await compute_gold_summary(db, holder_id=holder_id, user_id=current_user.id)
+    return await compute_gold_summary(db, holder_id=holder_id, timeframe=timeframe, user_id=current_user.id)

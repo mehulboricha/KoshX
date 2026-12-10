@@ -5,10 +5,11 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+from dateutil.relativedelta import relativedelta
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.engine.fifo import INFLOW_TYPES, OUTFLOW_TYPES, LedgerTx, compute_fifo_timeline
+from app.engine.fifo import INFLOW_TYPES, OUTFLOW_TYPES, LedgerTx, compute_fifo_timeline, run_fifo
 from app.engine.fixed_income import evaluate_fd, simulate_loan
 from app.engine.nps import NpsFlowItem, NpsValuationPoint, evaluate_nps_simple
 from app.engine.tax_rules import fy_bounds, list_fys_between, today_ist
@@ -197,10 +198,24 @@ async def compute_pan_timeline(
     db: AsyncSession,
     start_date: date | None = None,
     end_date: date | None = None,
+    timeframe: str = "ALL",
     user_id: int | None = None,
 ) -> dict[str, Any]:
     as_of = end_date or today_ist()
     await ensure_valuation_cache(db, end_date=as_of)
+
+    if start_date is None:
+        tf = (timeframe or "ALL").upper()
+        if tf == "1M":
+            start_date = as_of - relativedelta(months=1)
+        elif tf == "6M":
+            start_date = as_of - relativedelta(months=6)
+        elif tf == "1Y":
+            start_date = as_of - relativedelta(years=1)
+        elif tf == "3Y":
+            start_date = as_of - relativedelta(years=3)
+        elif tf == "5Y":
+            start_date = as_of - relativedelta(years=5)
 
     h_stmt = select(Holder).order_by(Holder.id)
     if user_id is not None:
@@ -287,10 +302,11 @@ async def compute_pan_timeline(
     by_date: dict[date, dict[str, Any]] = {}
     for dt, hid, mkt, inv in rows:
         if dt not in by_date:
-            by_date[dt] = {"date": dt.isoformat(), "consolidated": 0.0, "invested": 0.0, "holders": {}}
+            by_date[dt] = {"date": dt.isoformat(), "consolidated": 0.0, "invested": 0.0, "holders": {}, "holders_mkt": {}}
         val = float(round(Decimal(str(mkt or 0)), 2))
         cost = float(round(Decimal(str(inv or 0)), 2))
         by_date[dt]["holders"][str(hid)] = val
+        by_date[dt]["holders_mkt"][str(hid)] = val
         by_date[dt]["consolidated"] = round(by_date[dt]["consolidated"] + val, 2)
         by_date[dt]["invested"] = round(by_date[dt]["invested"] + cost, 2)
 
@@ -306,15 +322,25 @@ async def compute_pan_timeline(
             g_cur = max(start_date, min(cand)) if start_date else min(cand)
             step = 7 if (as_of - g_cur).days <= 400 else 30
             while g_cur < as_of:
-                by_date[g_cur] = {"date": g_cur.isoformat(), "consolidated": 0.0, "invested": 0.0, "holders": {}}
+                by_date[g_cur] = {"date": g_cur.isoformat(), "consolidated": 0.0, "invested": 0.0, "holders": {}, "holders_mkt": {}}
                 g_cur += timedelta(days=step)
-            by_date[as_of] = {"date": as_of.isoformat(), "consolidated": 0.0, "invested": 0.0, "holders": {}}
+            by_date[as_of] = {"date": as_of.isoformat(), "consolidated": 0.0, "invested": 0.0, "holders": {}, "holders_mkt": {}}
+
+    # Downsample very dense daily cache timelines (> 220 pts) so charts & legend toggling stay crisp
+    sorted_all_dts = sorted(by_date.keys())
+    if len(sorted_all_dts) > 220:
+        step = max(1, len(sorted_all_dts) // 200)
+        keep_dts = {sorted_all_dts[i] for i in range(0, len(sorted_all_dts), step)}
+        keep_dts.add(sorted_all_dts[0])
+        keep_dts.add(sorted_all_dts[-1])
+        by_date = {d: by_date[d] for d in sorted(keep_dts)}
 
     for dt, entry in sorted(by_date.items()):
         extra_cons = Decimal("0")
         extra_inv = Decimal("0")
         for h in holders:
             h_extra = Decimal("0")
+            h_nps_mkt = Decimal("0")
             # Bank LOCF <= dt
             for ba in bank_accts:
                 if ba.holder_id == h.id:
@@ -351,6 +377,7 @@ async def compute_pan_timeline(
             for flows_list, vals_list in nps_simple_by_holder.get(h.id, {}).values():
                 nps_dt = evaluate_nps_simple(flows_list, vals_list, dt)
                 h_extra += nps_dt.projected_value
+                h_nps_mkt += nps_dt.projected_value
                 extra_inv += nps_dt.invested
             # Minus Loans <= dt
             for ln in loans:
@@ -365,15 +392,56 @@ async def compute_pan_timeline(
                     h_extra -= sim.outstanding_on_eval_date
 
             prev_h = Decimal(str(entry["holders"].get(str(h.id), 0.0)))
+            prev_mkt = Decimal(str(entry["holders_mkt"].get(str(h.id), 0.0)))
             entry["holders"][str(h.id)] = float(round(prev_h + h_extra, 2))
+            entry["holders_mkt"][str(h.id)] = float(round(prev_mkt + h_nps_mkt, 2))
             extra_cons += h_extra
 
         entry["consolidated"] = float(round(Decimal(str(entry["consolidated"])) + extra_cons, 2))
         entry["invested"] = float(round(Decimal(str(entry["invested"])) + extra_inv, 2))
 
+    # Build per-holder market cash flows (aggregated by date) for instant multi-PAN Window XIRR in UI
+    all_tx = (
+        await db.execute(
+            select(Transaction)
+            .where(Transaction.date <= as_of, Transaction.holder_id.in_(scoped_holder_ids))
+            .order_by(Transaction.date, Transaction.id)
+        )
+    ).scalars().all()
+    buckets_by_h: dict[int, dict[tuple[int, str], list[LedgerTx]]] = defaultdict(lambda: defaultdict(list))
+    for tx in all_tx:
+        buckets_by_h[tx.holder_id][(tx.asset_id, tx.folio_or_ref)].append(
+            LedgerTx(
+                tx_id=tx.id,
+                date=tx.date,
+                tx_type=tx.type,
+                units=Decimal(str(tx.units)),
+                nav_or_price=Decimal(str(tx.nav_or_price)),
+                amount=Decimal(str(tx.amount)),
+                charges=Decimal(str(tx.charges)),
+            )
+        )
+    holder_cash_flows: dict[str, list[dict[str, Any]]] = {}
+    for h in holders:
+        by_day: dict[date, float] = defaultdict(float)
+        for txs in buckets_by_h[h.id].values():
+            res = run_fifo(txs, as_of_date=as_of, ltcg_months=12)
+            for cf in res.cash_flows:
+                by_day[cf.date] += cf.amount
+        for flows_list, _ in nps_simple_by_holder.get(h.id, {}).values():
+            for fl in flows_list:
+                by_day[fl.date] += -float(fl.amount)
+        holder_cash_flows[str(h.id)] = [
+            {"date": d.isoformat(), "amount": round(amt, 2)}
+            for d, amt in sorted(by_day.items())
+            if abs(amt) > 0.01
+        ]
+
     return {
+        "timeframe": timeframe,
         "holders": [{"id": h.id, "name": h.name, "pan": h.pan} for h in holders],
         "series": [by_date[d] for d in sorted(by_date)],
+        "holder_cash_flows": holder_cash_flows,
     }
 
 

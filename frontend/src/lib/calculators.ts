@@ -204,6 +204,81 @@ export interface SwpVsLoanResult {
   ledger: SwpVsLoanRow[];
 }
 
+export interface BuyVsRentInput {
+  propertyPrice: number;
+  downPaymentPct?: number;
+  stampDutyPct?: number;
+  interiorAndClosingCost?: number;
+  loanRatePct: number;
+  loanTenureYears: number;
+  propertyAppreciationPct: number;
+  monthlyRent: number;
+  rentEscalationPct: number;
+  securityDepositMonths?: number;
+  monthlyMaintenance?: number;
+  maintenanceEscalationPct?: number;
+  investmentReturnPct: number;
+  horizonYears: number;
+  inflationPct?: number;
+  includeExitTaxAndBrokerage?: boolean;
+  useOldRegimeSec24b?: boolean;
+  marginalTaxSlabPct?: number;
+}
+
+export interface BuyVsRentYearRow {
+  year: number;
+  homeValue: number;
+  loanRemaining: number;
+  annualEmiPaid: number;
+  annualMaintPaid: number;
+  annualTaxSaved: number;
+  annualRentPaid: number;
+  buyerSideCorpus: number;
+  renterCorpus: number;
+  buyerGrossNetWorth: number;
+  renterGrossNetWorth: number;
+  buyerPostTaxNetWorth: number;
+  renterPostTaxNetWorth: number;
+  buyerEvalWealth: number;
+  renterEvalWealth: number;
+  netAdvantageBuy: number;
+  monthlyBuyOutflowEnd: number;
+  monthlyRentOutflowEnd: number;
+}
+
+export interface BuyVsRentResult {
+  winner: "BUY" | "RENT" | "TIE";
+  downPayment: number;
+  stampDutyCost: number;
+  interiorAndClosingCost: number;
+  upfrontBuyCash: number;
+  loanPrincipal: number;
+  monthlyEmi: number;
+  grossRentalYieldPct: number;
+  securityDeposit: number;
+  renterInitialCorpus: number;
+  totalInterestPaid: number;
+  totalMaintenancePaid: number;
+  totalSec24bTaxSaved: number;
+  totalRentPaid: number;
+  finalHomeValue: number;
+  finalLoanRemaining: number;
+  finalBuyerSideCorpus: number;
+  finalRenterCorpus: number;
+  buyerGrossNetWorth: number;
+  renterGrossNetWorth: number;
+  buyerPostTaxNetWorth: number;
+  renterPostTaxNetWorth: number;
+  buyerEvalWealth: number;
+  renterEvalWealth: number;
+  buyerRealWealth: number;
+  renterRealWealth: number;
+  netAdvantageBuy: number;
+  crossoverYear: number | null;
+  breakEvenAppreciationPct: number;
+  schedule: BuyVsRentYearRow[];
+}
+
 const clampNonNeg = (n: number): number => (Number.isFinite(n) && n > 0 ? n : 0);
 
 /** Compute Lumpsum Future Value with configurable compounding frequency and inflation adjustment. */
@@ -777,4 +852,329 @@ export function compareSwpVsLoan(input: SwpVsLoanInput): SwpVsLoanResult {
     savedEmiSipValue,
     ledger: sim.ledger,
   };
+}
+
+function runBuyVsRentSim(input: BuyVsRentInput, appreciationOverridePct?: number) {
+  const propertyPrice = clampNonNeg(input.propertyPrice);
+  const downPct = Math.min(100, clampNonNeg(input.downPaymentPct ?? 20));
+  const stampPct = clampNonNeg(input.stampDutyPct ?? 7);
+  const interiorCost = clampNonNeg(input.interiorAndClosingCost ?? 0);
+  const downPayment = propertyPrice * (downPct / 100);
+  const stampDutyCost = propertyPrice * (stampPct / 100);
+  const upfrontBuyCash = downPayment + stampDutyCost + interiorCost;
+  const loanPrincipal = Math.max(0, propertyPrice - downPayment);
+  const loanTenureMonths = Math.max(1, Math.round(clampNonNeg(input.loanTenureYears) * 12));
+  const horizonYears = Math.max(1, Math.round(clampNonNeg(input.horizonYears)));
+  const horizonMonths = horizonYears * 12;
+
+  const baseRent = clampNonNeg(input.monthlyRent);
+  const rentEsc = clampNonNeg(input.rentEscalationPct) / 100;
+  const depositMonths = clampNonNeg(input.securityDepositMonths ?? 6);
+  const securityDeposit = baseRent * depositMonths;
+  const baseMaint = clampNonNeg(input.monthlyMaintenance ?? 0);
+  const maintEsc = clampNonNeg(input.maintenanceEscalationPct ?? 5) / 100;
+
+  const appreciationRate =
+    (appreciationOverridePct !== undefined
+      ? appreciationOverridePct
+      : Number.isFinite(input.propertyAppreciationPct)
+        ? input.propertyAppreciationPct
+        : 0) / 100;
+  const invMonthlyRate =
+    (Number.isFinite(input.investmentReturnPct) ? input.investmentReturnPct : 0) / 12 / 100;
+  const inflationRate = clampNonNeg(input.inflationPct ?? 0) / 100;
+  const includeExitTax = input.includeExitTaxAndBrokerage ?? true;
+  const useSec24b = input.useOldRegimeSec24b ?? false;
+  const effSlabRate = (Math.min(45, clampNonNeg(input.marginalTaxSlabPct ?? 30)) / 100) * 1.04;
+
+  const loanRes = calculateLoan({
+    principal: loanPrincipal,
+    annualRatePct: input.loanRatePct,
+    tenureMonths: loanTenureMonths,
+  });
+
+  // Symmetric Day-0 cash parity
+  let renterCorpus = Math.max(0, upfrontBuyCash - securityDeposit);
+  let renterInvested = renterCorpus;
+  let buyerSideCorpus = Math.max(0, securityDeposit - upfrontBuyCash);
+  let buyerSideInvested = buyerSideCorpus;
+
+  let totalInterestPaid = 0;
+  let totalMaintenancePaid = 0;
+  let totalSec24bTaxSaved = 0;
+  let totalRentPaid = 0;
+
+  let yrEmi = 0;
+  let yrMaint = 0;
+  let yrTaxSaved = 0;
+  let yrRent = 0;
+  let yrInterestPaid = 0;
+  let crossoverYear: number | null = null;
+  const schedule: BuyVsRentYearRow[] = [];
+
+  for (let m = 1; m <= horizonMonths; m += 1) {
+    const yearIdx = Math.ceil(m / 12);
+    if (m > 1 && (m - 1) % 12 === 0) {
+      yrEmi = 0;
+      yrMaint = 0;
+      yrTaxSaved = 0;
+      yrRent = 0;
+      yrInterestPaid = 0;
+    }
+
+    const loanRow = m <= loanRes.schedule.length ? loanRes.schedule[m - 1] : null;
+    const emiM = loanRow ? loanRow.principalPaid + loanRow.interestPaid : 0;
+    const interestM = loanRow ? loanRow.interestPaid : 0;
+    const maintM = baseMaint * Math.pow(1 + maintEsc, yearIdx - 1);
+    const rentM = baseRent * Math.pow(1 + rentEsc, yearIdx - 1);
+
+    let taxSavedM = 0;
+    if (useSec24b && interestM > 0) {
+      const capLeft = Math.max(0, 200000 - yrInterestPaid);
+      const deductible = Math.min(interestM, capLeft);
+      taxSavedM = deductible * effSlabRate;
+      yrInterestPaid += interestM;
+    }
+
+    const netBuyOutflow = Math.max(0, emiM + maintM - taxSavedM);
+    const diff = netBuyOutflow - rentM;
+
+    renterCorpus *= 1 + invMonthlyRate;
+    buyerSideCorpus *= 1 + invMonthlyRate;
+
+    if (diff >= 0) {
+      renterCorpus += diff;
+      renterInvested += diff;
+    } else {
+      const buyerSurplus = -diff;
+      buyerSideCorpus += buyerSurplus;
+      buyerSideInvested += buyerSurplus;
+    }
+
+    totalInterestPaid += interestM;
+    totalMaintenancePaid += maintM;
+    totalSec24bTaxSaved += taxSavedM;
+    totalRentPaid += rentM;
+    yrEmi += emiM;
+    yrMaint += maintM;
+    yrTaxSaved += taxSavedM;
+    yrRent += rentM;
+
+    if (m % 12 === 0 || m === horizonMonths) {
+      const homeValue = propertyPrice * Math.pow(1 + appreciationRate, m / 12);
+      const loanRemaining = loanRow ? loanRow.closingBalance : 0;
+      const buyerGrossNetWorth = homeValue - loanRemaining + buyerSideCorpus;
+      const renterGrossNetWorth = renterCorpus + securityDeposit;
+
+      // Realizable post-exit wealth: 1% brokerage + 12.5% RE LTCG (>24m) & 12.5% Equity LTCG > ₹1.25L
+      const brokerage = homeValue * 0.01;
+      const propBasis = propertyPrice + stampDutyCost + interiorCost;
+      const propGain = Math.max(0, homeValue - brokerage - propBasis);
+      const propTax = propGain * (m > 24 ? 0.125 : effSlabRate || 0.3);
+      const buyerSideGain = Math.max(0, buyerSideCorpus - buyerSideInvested);
+      const buyerSideTax = Math.max(0, buyerSideGain - (m > 12 ? 125000 : 0)) * (m > 12 ? 0.125 : 0.2);
+      const buyerPostTaxNetWorth =
+        homeValue - brokerage - propTax - loanRemaining + (buyerSideCorpus - buyerSideTax);
+
+      const renterGain = Math.max(0, renterCorpus - renterInvested);
+      const renterTax = Math.max(0, renterGain - (m > 12 ? 125000 : 0)) * (m > 12 ? 0.125 : 0.2);
+      const renterPostTaxNetWorth = renterCorpus - renterTax + securityDeposit;
+
+      const buyerEvalWealth = includeExitTax ? buyerPostTaxNetWorth : buyerGrossNetWorth;
+      const renterEvalWealth = includeExitTax ? renterPostTaxNetWorth : renterGrossNetWorth;
+
+      if (crossoverYear === null && buyerEvalWealth >= renterEvalWealth) {
+        crossoverYear = yearIdx;
+      }
+
+      schedule.push({
+        year: yearIdx,
+        homeValue,
+        loanRemaining,
+        annualEmiPaid: yrEmi,
+        annualMaintPaid: yrMaint,
+        annualTaxSaved: yrTaxSaved,
+        annualRentPaid: yrRent,
+        buyerSideCorpus,
+        renterCorpus,
+        buyerGrossNetWorth,
+        renterGrossNetWorth,
+        buyerPostTaxNetWorth,
+        renterPostTaxNetWorth,
+        buyerEvalWealth,
+        renterEvalWealth,
+        netAdvantageBuy: buyerEvalWealth - renterEvalWealth,
+        monthlyBuyOutflowEnd: netBuyOutflow,
+        monthlyRentOutflowEnd: rentM,
+      });
+    }
+  }
+
+  const last = schedule[schedule.length - 1];
+  const buyerEvalWealth = last ? last.buyerEvalWealth : 0;
+  const renterEvalWealth = last ? last.renterEvalWealth : 0;
+  const deflate = inflationRate > 0 ? Math.pow(1 + inflationRate, horizonYears) : 1;
+
+  return {
+    downPayment,
+    stampDutyCost,
+    interiorAndClosingCost: interiorCost,
+    upfrontBuyCash,
+    loanPrincipal,
+    monthlyEmi: loanRes.emi,
+    grossRentalYieldPct: propertyPrice > 0 ? ((baseRent * 12) / propertyPrice) * 100 : 0,
+    securityDeposit,
+    renterInitialCorpus: Math.max(0, upfrontBuyCash - securityDeposit),
+    totalInterestPaid,
+    totalMaintenancePaid,
+    totalSec24bTaxSaved,
+    totalRentPaid,
+    finalHomeValue: last ? last.homeValue : propertyPrice,
+    finalLoanRemaining: last ? last.loanRemaining : 0,
+    finalBuyerSideCorpus: buyerSideCorpus,
+    finalRenterCorpus: renterCorpus,
+    buyerGrossNetWorth: last ? last.buyerGrossNetWorth : 0,
+    renterGrossNetWorth: last ? last.renterGrossNetWorth : 0,
+    buyerPostTaxNetWorth: last ? last.buyerPostTaxNetWorth : 0,
+    renterPostTaxNetWorth: last ? last.renterPostTaxNetWorth : 0,
+    buyerEvalWealth,
+    renterEvalWealth,
+    buyerRealWealth: buyerEvalWealth / deflate,
+    renterRealWealth: renterEvalWealth / deflate,
+    netAdvantageBuy: buyerEvalWealth - renterEvalWealth,
+    crossoverYear,
+    schedule,
+  };
+}
+
+/**
+ * Compares Buying a Home (via Home Loan) vs. Renting & Investing the Difference in India.
+ * Uses symmetric Day-0 & monthly cash-flow parity, optional Sec 24(b) & post-exit LTCG modeling,
+ * and solves the exact break-even annual property appreciation rate via bisection.
+ */
+export function compareBuyVsRent(input: BuyVsRentInput): BuyVsRentResult {
+  const sim = runBuyVsRentSim(input);
+
+  let lo = -5;
+  let hi = 30;
+  for (let i = 0; i < 40; i += 1) {
+    const mid = (lo + hi) / 2;
+    const probe = runBuyVsRentSim(input, mid);
+    if (probe.netAdvantageBuy < 0) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  const breakEvenAppreciationPct = (lo + hi) / 2;
+
+  const winner: BuyVsRentResult["winner"] =
+    Math.abs(sim.netAdvantageBuy) < 1000 ? "TIE" : sim.netAdvantageBuy > 0 ? "BUY" : "RENT";
+
+  return {
+    winner,
+    ...sim,
+    breakEvenAppreciationPct,
+  };
+}
+
+export interface XirrCashFlow {
+  date: string;
+  amount: number;
+}
+
+/**
+ * Computes annualized XIRR (as a percentage, e.g. 14.52 for 14.52% p.a.)
+ * using Actual/365 day count and Newton-Raphson with bisection fallback.
+ */
+export function calculateXirr(flows: XirrCashFlow[]): number | null {
+  if (!flows || flows.length < 2) return null;
+
+  const byDate = new Map<string, number>();
+  for (const f of flows) {
+    if (!f.date || !Number.isFinite(f.amount) || Math.abs(f.amount) < 1e-9) continue;
+    byDate.set(f.date, (byDate.get(f.date) ?? 0) + f.amount);
+  }
+  const merged = Array.from(byDate.entries())
+    .filter(([, amt]) => Math.abs(amt) > 1e-6)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (merged.length < 2) return null;
+
+  const hasNeg = merged.some(([, amt]) => amt < 0);
+  const hasPos = merged.some(([, amt]) => amt > 0);
+  if (!hasNeg || !hasPos) return null;
+
+  const toUtcDays = (iso: string): number => {
+    const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+    return Math.floor(Date.UTC(y, (m || 1) - 1, d || 1) / 86400000);
+  };
+  const d0 = toUtcDays(merged[0][0]);
+  const yearsAndAmts = merged.map(([dt, amt]) => ({
+    t: (toUtcDays(dt) - d0) / 365.0,
+    amt,
+  }));
+  if (yearsAndAmts[yearsAndAmts.length - 1].t <= 0) return null;
+
+  const npv = (rate: number): number => {
+    if (rate <= -0.999999) return Number.POSITIVE_INFINITY;
+    let sum = 0;
+    for (const p of yearsAndAmts) {
+      sum += p.amt / Math.pow(1 + rate, p.t);
+    }
+    return sum;
+  };
+  const dNpv = (rate: number): number => {
+    if (rate <= -0.999999) return Number.NaN;
+    let sum = 0;
+    for (const p of yearsAndAmts) {
+      if (p.t !== 0) {
+        sum += (-p.t * p.amt) / Math.pow(1 + rate, p.t + 1);
+      }
+    }
+    return sum;
+  };
+
+  for (const seed of [0.12, 0.05, 0.25, -0.1, 0.5, -0.5, 1.0]) {
+    let r = seed;
+    for (let i = 0; i < 60; i += 1) {
+      const f = npv(r);
+      if (Math.abs(f) < 1e-4) {
+        return Number.isFinite(r) && r > -1 && r < 50 ? Math.round(r * 10000) / 100 : null;
+      }
+      const df = dNpv(r);
+      if (!Number.isFinite(df) || Math.abs(df) < 1e-12) break;
+      const next = r - f / df;
+      if (!Number.isFinite(next) || next <= -0.9999 || next > 100) break;
+      if (Math.abs(next - r) < 1e-7) {
+        return next > -1 && next < 50 ? Math.round(next * 10000) / 100 : null;
+      }
+      r = next;
+    }
+  }
+
+  // Bisection fallback across [-0.999, 10]
+  const grid = [-0.99, -0.9, -0.75, -0.5, -0.25, -0.1, 0, 0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 3, 6, 10];
+  for (let i = 0; i < grid.length - 1; i += 1) {
+    let lo = grid[i];
+    let hi = grid[i + 1];
+    let fLo = npv(lo);
+    let fHi = npv(hi);
+    if (!Number.isFinite(fLo) || !Number.isFinite(fHi) || fLo * fHi > 0) continue;
+    for (let iter = 0; iter < 80; iter += 1) {
+      const mid = (lo + hi) / 2;
+      const fMid = npv(mid);
+      if (Math.abs(fMid) < 1e-4 || Math.abs(hi - lo) < 1e-7) {
+        return Math.round(mid * 10000) / 100;
+      }
+      if (fLo * fMid <= 0) {
+        hi = mid;
+        fHi = fMid;
+      } else {
+        lo = mid;
+        fLo = fMid;
+      }
+    }
+  }
+
+  return null;
 }

@@ -6,6 +6,8 @@ import {
   calculateLumpsum,
   calculateSip,
   calculateSwp,
+  calculateXirr,
+  compareBuyVsRent,
   compareSwpVsLoan,
 } from "./calculators.ts";
 
@@ -140,4 +142,80 @@ test("compareSwpVsLoan determines winner, break-even return, and post-tax drag",
   assert.equal(cashWins.winner, "PAY_CASH");
   assert.ok(cashWins.depletedMonth !== null && cashWins.depletedMonth <= 36);
   assert.ok(cashWins.netAdvantageLoanSwp < 0);
+});
+
+test("compareBuyVsRent enforces symmetric cashflows, Sec 24b & break-even appreciation", () => {
+  // High equity return (12%) + low Indian rental yield (3.6% = 30k/mo on ₹1Cr) vs 6% home appreciation -> Renting wins
+  const rentWins = compareBuyVsRent({
+    propertyPrice: 10000000,
+    downPaymentPct: 20,
+    stampDutyPct: 7,
+    interiorAndClosingCost: 500000,
+    loanRatePct: 8.5,
+    loanTenureYears: 20,
+    propertyAppreciationPct: 6,
+    monthlyRent: 30000,
+    rentEscalationPct: 6,
+    securityDepositMonths: 6,
+    monthlyMaintenance: 5000,
+    investmentReturnPct: 12,
+    horizonYears: 20,
+    inflationPct: 6,
+    includeExitTaxAndBrokerage: true,
+    useOldRegimeSec24b: false,
+  });
+  assert.equal(rentWins.winner, "RENT");
+  assert.equal(Math.round(rentWins.grossRentalYieldPct * 10) / 10, 3.6);
+  assert.equal(rentWins.upfrontBuyCash, 3200000);
+  assert.equal(rentWins.renterInitialCorpus, 3020000);
+  assert.ok(rentWins.breakEvenAppreciationPct > 6.5 && rentWins.breakEvenAppreciationPct < 14);
+  assert.ok(rentWins.buyerRealWealth < rentWins.buyerEvalWealth);
+
+  // High appreciation (11%) + longer 25yr horizon (post-loan EMI surplus invested for 5 years!) -> Buying wins
+  const buyWins = compareBuyVsRent({
+    propertyPrice: 10000000,
+    downPaymentPct: 20,
+    stampDutyPct: 7,
+    interiorAndClosingCost: 300000,
+    loanRatePct: 8.5,
+    loanTenureYears: 20,
+    propertyAppreciationPct: 11,
+    monthlyRent: 40000,
+    rentEscalationPct: 7,
+    monthlyMaintenance: 4000,
+    investmentReturnPct: 10,
+    horizonYears: 25,
+    useOldRegimeSec24b: true,
+    marginalTaxSlabPct: 30,
+  });
+  assert.equal(buyWins.winner, "BUY");
+  assert.ok(buyWins.finalBuyerSideCorpus > 0);
+  assert.ok(buyWins.totalSec24bTaxSaved > 500000);
+  assert.ok(buyWins.crossoverYear !== null && buyWins.crossoverYear <= 25);
+});
+
+test("calculateXirr solves exact annualized returns and handles edge cases", () => {
+  // 10% exact over 365 days
+  const x1 = calculateXirr([
+    { date: "2025-01-01", amount: -100000 },
+    { date: "2026-01-01", amount: 110000 },
+  ]);
+  assert.equal(x1, 10);
+
+  // Multiple SIP flows (~14-16% ballpark) & negative return
+  const xNeg = calculateXirr([
+    { date: "2025-01-01", amount: -100000 },
+    { date: "2026-01-01", amount: 85000 },
+  ]);
+  assert.equal(xNeg, -15);
+
+  // Missing positive or same-day only -> null
+  assert.equal(calculateXirr([{ date: "2025-01-01", amount: -1000 }]), null);
+  assert.equal(
+    calculateXirr([
+      { date: "2025-01-01", amount: -1000 },
+      { date: "2025-01-01", amount: 1200 },
+    ]),
+    null,
+  );
 });

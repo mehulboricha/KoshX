@@ -38,6 +38,7 @@ async def get_portfolio_summary(
 async def get_pan_timeline(
     start_date: date | None = Query(default=None),
     end_date: date | None = Query(default=None),
+    timeframe: str = Query(default="ALL", pattern="^(1M|6M|1Y|3Y|5Y|ALL)$"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
@@ -45,6 +46,7 @@ async def get_pan_timeline(
         db,
         start_date=start_date,
         end_date=end_date,
+        timeframe=timeframe,
         user_id=current_user.id,
     )
 

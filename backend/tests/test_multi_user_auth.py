@@ -314,7 +314,7 @@ async def test_default_admin_rate_limit_audit_exports_sync_cooldown_and_route_au
             test_path = test_path.replace("{account_id}", "1").replace("{fd_id}", "1").replace("{entry_id}", "1")
             test_path = test_path.replace("{val_id}", "1").replace("{loan_id}", "1").replace("{rc_id}", "1")
             test_path = test_path.replace("{pp_id}", "1").replace("{goal_id}", "1").replace("{user_id}", "1")
-            test_path = test_path.replace("{job_id}", "missing").replace("{fy}", "FY%202025-26")
+            test_path = test_path.replace("{job_id}", "missing").replace("{fy}", "FY%202025-26").replace("{scheme_code}", "122639")
             method = sorted(route.methods - {"HEAD", "OPTIONS"})[0]
             resp = await anon.request(method, test_path)
             assert resp.status_code in (401, 403, 422), f"Unprotected {method} {route.path} -> {resp.status_code}"

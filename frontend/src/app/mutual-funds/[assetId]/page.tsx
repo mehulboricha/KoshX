@@ -16,14 +16,40 @@ import { DataTable } from "@/components/ui/data-table";
 import { DateInput } from "@/components/ui/date-input";
 import { SyncProgressBanner } from "@/components/ui/sync-progress";
 import { fetchMfDeepDive, triggerSyncAll, type JobStatusResponse, type MfDeepDive } from "@/lib/api";
+import { calculateXirr } from "@/lib/calculators";
 import { formatDateIN, formatINR, formatINRCompact, formatPercent, isLtcgEligible } from "@/lib/format";
+import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
+
+const MF_TIMEFRAMES = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"] as const;
+
+function subtractTimeframeIso(latestIso: string, tf: string): string | null {
+  if (!latestIso || tf === "ALL") return null;
+  const [y, m, d] = latestIso.slice(0, 10).split("-").map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  if (tf === "1M") dt.setUTCMonth(dt.getUTCMonth() - 1);
+  else if (tf === "3M") dt.setUTCMonth(dt.getUTCMonth() - 3);
+  else if (tf === "6M") dt.setUTCMonth(dt.getUTCMonth() - 6);
+  else if (tf === "1Y") dt.setUTCFullYear(dt.getUTCFullYear() - 1);
+  else if (tf === "3Y") dt.setUTCFullYear(dt.getUTCFullYear() - 3);
+  else if (tf === "5Y") dt.setUTCFullYear(dt.getUTCFullYear() - 5);
+  return dt.toISOString().slice(0, 10);
+}
 
 export default function MfDeepDivePage() {
   const params = useParams<{ assetId: string }>();
   const assetId = Number(params.assetId);
   const { selectedHolderId } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
+  const { prefs, updatePrefs } = useUserPreferences();
+  const mfDeepTf = typeof prefs.mf_deep_timeframe === "string" ? prefs.mf_deep_timeframe : "ALL";
+  const mfDeepLegend = React.useMemo(
+    () =>
+      prefs.mf_deep_legend && typeof prefs.mf_deep_legend === "object"
+        ? (prefs.mf_deep_legend as Record<string, boolean>)
+        : undefined,
+    [prefs.mf_deep_legend],
+  );
   const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [data, setData] = React.useState<MfDeepDive | null>(null);
   const [benchmark, setBenchmark] = React.useState<"^NSEI" | "^CRSLDX" | "^BSESN">("^NSEI");
@@ -75,8 +101,44 @@ export default function MfDeepDivePage() {
 
   const blur = privacyMode ? "privacy-blur" : "";
 
+  const filteredSeries = React.useMemo(() => {
+    const raw = data?.series ?? [];
+    if (!raw.length || mfDeepTf === "ALL") return raw;
+    const cutoff = subtractTimeframeIso(raw[raw.length - 1].date, mfDeepTf);
+    if (!cutoff) return raw;
+    const sliced = raw.filter((p) => p.date >= cutoff);
+    return sliced.length >= 2 ? sliced : raw.slice(-2);
+  }, [data?.series, mfDeepTf]);
+
+  const mfWindowStats = React.useMemo(() => {
+    if (filteredSeries.length < 2) return null;
+    const first = filteredSeries[0];
+    const last = filteredSeries[filteredSeries.length - 1];
+    const valueChange = last.market_value - first.market_value;
+    const valueChangePct = first.market_value > 0 ? (valueChange / first.market_value) * 100 : null;
+    const flows: Array<{ date: string; amount: number }> = [];
+    if (mfDeepTf !== "ALL" && first.market_value > 0) {
+      flows.push({ date: first.date, amount: -first.market_value });
+    }
+    for (const cf of data?.cash_flows ?? []) {
+      if (mfDeepTf === "ALL") {
+        if (cf.date <= last.date) flows.push(cf);
+      } else if (cf.date > first.date && cf.date <= last.date) {
+        flows.push(cf);
+      }
+    }
+    if (last.market_value > 0) {
+      flows.push({ date: last.date, amount: last.market_value });
+    }
+    return {
+      valueChange,
+      valueChangePct,
+      windowXirrPct: calculateXirr(flows),
+    };
+  }, [filteredSeries, data?.cash_flows, mfDeepTf]);
+
   const chartOption = React.useMemo(() => {
-    const pts = data?.series ?? [];
+    const pts = filteredSeries;
     const markersByDate = new Map<string, MfDeepDive["markers"]>();
     for (const m of data?.markers ?? []) {
       const arr = markersByDate.get(m.date) ?? [];
@@ -163,7 +225,7 @@ export default function MfDeepDivePage() {
           return lines.join("");
         },
       },
-      legend: { top: 0 },
+      legend: { top: 0, ...(mfDeepLegend ? { selected: mfDeepLegend } : {}) },
       grid: { left: 56, right: 16, top: 36, bottom: 28 },
       xAxis: {
         type: "category" as const,
@@ -204,7 +266,7 @@ export default function MfDeepDivePage() {
         },
       ],
     };
-  }, [data, privacyMode, showMarkers]);
+  }, [filteredSeries, data?.markers, privacyMode, showMarkers, mfDeepLegend]);
 
   const navBenchStats = React.useMemo(() => {
     const rawPts =
@@ -614,7 +676,7 @@ export default function MfDeepDivePage() {
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">
             <div>
               <CardTitle>Invested Amount vs. Market Value</CardTitle>
               <CardDescription>
@@ -622,21 +684,67 @@ export default function MfDeepDivePage() {
                   ? "Hover any point or colored marker to inspect investment / IDCW / redemption details"
                   : "Hover any date for details or toggle Markers to plot buy, IDCW & redemption events"}
               </CardDescription>
+              {mfWindowStats && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                  <Badge variant="outline" className={cn("font-mono", blur)}>
+                    {mfDeepTf} Change:{" "}
+                    <span
+                      className={mfWindowStats.valueChange >= 0 ? "text-emerald-500 ml-1" : "text-rose-500 ml-1"}
+                    >
+                      {formatINRCompact(mfWindowStats.valueChange)}
+                      {mfWindowStats.valueChangePct !== null
+                        ? ` (${mfWindowStats.valueChangePct >= 0 ? "+" : ""}${mfWindowStats.valueChangePct.toFixed(2)}%)`
+                        : ""}
+                    </span>
+                  </Badge>
+                  <Badge
+                    variant={
+                      mfWindowStats.windowXirrPct !== null && mfWindowStats.windowXirrPct >= 0
+                        ? "emerald"
+                        : mfWindowStats.windowXirrPct !== null
+                          ? "rose"
+                          : "outline"
+                    }
+                  >
+                    {mfDeepTf} XIRR:{" "}
+                    {mfWindowStats.windowXirrPct !== null
+                      ? formatPercent(mfWindowStats.windowXirrPct)
+                      : "N/A"}
+                  </Badge>
+                </div>
+              )}
             </div>
-            {(data?.markers?.length ?? 0) > 0 && (
-              <Button
-                size="sm"
-                variant={showMarkers ? "default" : "outline"}
-                className="h-7 px-2.5 text-xs"
-                onClick={() => setShowMarkers((prev) => !prev)}
-              >
-                {showMarkers ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                {showMarkers ? "Hide Markers" : `Show Markers (${data?.markers.length ?? 0})`}
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {MF_TIMEFRAMES.map((tf) => (
+                <Button
+                  key={tf}
+                  size="sm"
+                  variant={mfDeepTf === tf ? "default" : "outline"}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => updatePrefs({ mf_deep_timeframe: tf })}
+                >
+                  {tf}
+                </Button>
+              ))}
+              {(data?.markers?.length ?? 0) > 0 && (
+                <Button
+                  size="sm"
+                  variant={showMarkers ? "secondary" : "outline"}
+                  className="h-7 px-2.5 text-xs"
+                  onClick={() => setShowMarkers((prev) => !prev)}
+                >
+                  {showMarkers ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  {showMarkers ? "Hide Markers" : `Markers (${data?.markers.length ?? 0})`}
+                </Button>
+              )}
+            </div>
           </CardHeader>
           <CardContent>
-            <EChartBox option={chartOption} height={310} />
+            <EChartBox
+              option={chartOption}
+              height={310}
+              onLegendSelectChanged={(selected) => updatePrefs({ mf_deep_legend: selected })}
+            />
           </CardContent>
         </Card>
 

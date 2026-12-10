@@ -17,6 +17,7 @@ from app.api import (
     core_router,
     gold_router,
     health_router,
+    mf_research_router,
     mutual_funds_router,
     portfolio_router,
     sync_router,
@@ -31,6 +32,7 @@ from app.engine.tax_rules import IST
 from app.models.cache import AppSetting
 from app.services.auth import ensure_default_admin_user
 from app.services.cas_importer import reconcile_misclassified_mf_assets
+from app.services.mf_research_svc import prewarm_mf_research_scores, sync_mf_research_catalog
 from app.services.price_sync import sync_all_sources
 from app.services.valuation_cache import ensure_valuation_cache
 
@@ -64,6 +66,15 @@ def _nightly_backup_job() -> None:
         logger.exception("Nightly SQLite backup failed")
 
 
+async def _nightly_mf_research_prewarm_job() -> None:
+    async with AsyncSessionLocal() as db:
+        try:
+            await sync_mf_research_catalog(db, force=False, cooldown_hours=20)
+            await prewarm_mf_research_scores(db, batch_limit=300)
+        except Exception:
+            logger.exception("Nightly MF Research prewarm failed")
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     async with AsyncSessionLocal() as db:
@@ -85,6 +96,12 @@ async def lifespan(_app: FastAPI):
             _nightly_backup_job,
             trigger=CronTrigger(hour=23, minute=15, timezone=IST),
             id="nightly_sqlite_backup",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            _nightly_mf_research_prewarm_job,
+            trigger=CronTrigger(hour=23, minute=30, timezone=IST),
+            id="nightly_mf_research_prewarm",
             replace_existing=True,
         )
         scheduler.start()
@@ -142,6 +159,7 @@ def create_app() -> FastAPI:
         cas_router,
         portfolio_router,
         mutual_funds_router,
+        mf_research_router,
         gold_router,
         wealth_router,
         tax_router,

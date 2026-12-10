@@ -10,17 +10,18 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
 import { fetchNominees, updateNominee, type NomineesResponse } from "@/lib/api";
+import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
 type StatusFilter = "ALL" | "MISSING" | "VERIFIED";
 
-export default function NomineesPage() {
+function NomineesInner() {
   const { selectedHolderId } = useGlobalFilters();
   const [data, setData] = React.useState<NomineesResponse | null>(null);
   const [drafts, setDrafts] = React.useState<Record<string, string>>({});
   const [editingKey, setEditingKey] = React.useState<string | null>(null);
   const [savingKey, setSavingKey] = React.useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("ALL");
+  const [statusFilter, setStatusFilter] = useUrlParam<StatusFilter>("status", "ALL", ["ALL", "MISSING", "VERIFIED"]);
 
   const load = React.useCallback(async () => {
     try {
@@ -238,5 +239,13 @@ export default function NomineesPage() {
         </CardContent>
       </Card>
     </AppShell>
+  );
+}
+
+export default function NomineesPage() {
+  return (
+    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Nominee Registry...</div></AppShell>}>
+      <NomineesInner />
+    </React.Suspense>
   );
 }

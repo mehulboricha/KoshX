@@ -47,6 +47,14 @@ class PriceSeries:
             self._dates = [item[0] for item in sorted_items]
             self._prices = [item[1] for item in sorted_items]
 
+    @property
+    def dates(self) -> list[date]:
+        return self._dates
+
+    @property
+    def prices(self) -> list[Decimal]:
+        return self._prices
+
     def get_price_locf(self, target_date: date | datetime) -> PricePoint | None:
         """
         Return the most recent price where price_date <= target_date (LOCF).

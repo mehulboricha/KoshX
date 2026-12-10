@@ -25,6 +25,7 @@ import {
 } from "@/lib/api";
 import { type ColumnDef } from "@tanstack/react-table";
 import { formatDateIN, formatINR, getIndianFY } from "@/lib/format";
+import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
 const FYS = [
@@ -46,13 +47,19 @@ function defaultDateForFy(fyStr: string, todayIso: string): string {
   return `${yr + 1}-03-15`;
 }
 
-export default function TaxCenterPage() {
+function TaxCenterInner() {
   const { holders, selectedHolderId } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
   const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
-  const [tab, setTab] = React.useState<"capital_gains" | "history" | "calculator">("capital_gains");
-  const [holderId, setHolderId] = React.useState<number | null>(null);
-  const [fy, setFy] = React.useState<string>(() => getIndianFY());
+  const currentFy = React.useMemo(() => getIndianFY(), []);
+  const [tab, setTab] = useUrlParam<"capital_gains" | "history" | "calculator">("tab", "capital_gains", [
+    "capital_gains",
+    "history",
+    "calculator",
+  ]);
+  const [holderParam, setHolderParam] = useUrlParam<string>("holder", "");
+  const holderId = holderParam && Number.isFinite(Number(holderParam)) ? Number(holderParam) : null;
+  const [fy, setFy] = useUrlParam<string>("fy", currentFy, FYS);
   const [data, setData] = React.useState<TaxSummaryResponse | null>(null);
   const [cgMatrix, setCgMatrix] = React.useState<CapitalGainsMatrixResponse | null>(null);
   const [cgFilterFy, setCgFilterFy] = React.useState<string>("ALL");
@@ -377,7 +384,7 @@ export default function TaxCenterPage() {
             <>
               <select
                 value={activeHolderId ?? ""}
-                onChange={(e) => setHolderId(Number(e.target.value))}
+                onChange={(e) => setHolderParam(e.target.value, undefined, "replace")}
                 className="h-9 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
               >
                 {holders.map((h) => (
@@ -388,7 +395,7 @@ export default function TaxCenterPage() {
               </select>
               <select
                 value={fy}
-                onChange={(e) => setFy(e.target.value)}
+                onChange={(e) => setFy(e.target.value, undefined, "replace")}
                 className="h-9 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-xs"
               >
                 {FYS.map((f) => (
@@ -1170,5 +1177,13 @@ export default function TaxCenterPage() {
         </>
       )}
     </AppShell>
+  );
+}
+
+export default function TaxCenterPage() {
+  return (
+    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Indian Tax Center...</div></AppShell>}>
+      <TaxCenterInner />
+    </React.Suspense>
   );
 }

@@ -422,3 +422,41 @@ async def disable_pin(
         await db.commit()
     response.delete_cookie(SESSION_COOKIE_NAME)
     return {"pin_enabled": False}
+
+
+class UserPreferencesUpdate(BaseModel):
+    preferences: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/preferences")
+async def get_user_preferences(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    key = f"ui_preferences:u{current_user.id}"
+    row = await db.get(AppSetting, key)
+    return {"preferences": dict(row.value_json or {}) if row else {}}
+
+
+@router.put("/preferences")
+async def update_user_preferences(
+    payload: UserPreferencesUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    key = f"ui_preferences:u{current_user.id}"
+    row = await db.get(AppSetting, key)
+    merged = dict(row.value_json or {}) if row else {}
+    for k, v in payload.preferences.items():
+        if not isinstance(k, str) or len(k) > 80:
+            continue
+        if v is None:
+            merged.pop(k, None)
+        else:
+            merged[k] = v
+    if row:
+        row.value_json = merged
+    else:
+        db.add(AppSetting(key=key, value_json=merged))
+    await db.commit()
+    return {"preferences": merged}

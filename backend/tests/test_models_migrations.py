@@ -37,6 +37,8 @@ async def test_all_tables_exist(db_session: AsyncSession) -> None:
         "app_settings",
         "users",
         "audit_logs",
+        "mf_catalog",
+        "mf_watchlist",
     }
     assert expected.issubset(tables)
 
