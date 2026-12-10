@@ -29,7 +29,13 @@ from app.models import (
     TaxPaid,
     Transaction,
 )
-from app.services.cas_importer import is_non_debt_fof_or_intl
+from app.services.asset_classification import (
+    TAX_DEBT_SPECIFIED,
+    TAX_EQUITY_65,
+    TAX_NON_DEBT_24M,
+    is_non_debt_fof_or_intl,
+    resolve_asset_tax_bucket,
+)
 
 SPECIFIED_MF_CUTOFF = date(2023, 4, 1)
 JUL23_2024 = date(2024, 7, 23)
@@ -45,11 +51,24 @@ def _is_non_equity_mf_ltcg(asset: Asset, buy_date: date, sell_date: date) -> boo
         Overseas/US Equity and Gold/Silver FoFs regain >24m LTCG eligibility.
     - Threshold: >36m before 2024-07-23, >24m from 2024-07-23 onward.
     """
-    is_intl_or_gold = is_non_debt_fof_or_intl(asset.name, asset.gold_pct)
-    sec50aa_applies = (not is_intl_or_gold) or (sell_date < APR01_2025)
+    bucket = resolve_asset_tax_bucket(asset)
+    if bucket == TAX_EQUITY_65:
+        return is_ltcg_eligible(buy_date, sell_date, 12)
+    is_intl_or_gold = (bucket == TAX_NON_DEBT_24M and is_non_debt_fof_or_intl(asset.name, asset.gold_pct)) or (
+        asset.tax_classification == TAX_NON_DEBT_24M and float(asset.equity_pct) >= 99.0
+    )
+    if bucket == TAX_DEBT_SPECIFIED:
+        sec50aa_applies = True
+        in_spec_bucket = True
+    elif is_intl_or_gold:
+        sec50aa_applies = sell_date < APR01_2025
+        in_spec_bucket = True
+    else:
+        sec50aa_applies = False
+        in_spec_bucket = float(asset.equity_pct) < 35.0
     is_specified_mf = (
         asset.asset_class == "MF"
-        and float(asset.equity_pct) < 35.0
+        and in_spec_bucket
         and buy_date >= SPECIFIED_MF_CUTOFF
         and sec50aa_applies
     )
@@ -576,7 +595,7 @@ async def compute_holder_tax_summary(
                     float(abs(resolve_effective_amount(t.tx_type, t.units, t.nav_or_price, t.amount))),
                 )
 
-        is_equity = asset.asset_class == "EQUITY" or float(asset.equity_pct) >= 65.0
+        is_equity = asset.asset_class == "EQUITY" or resolve_asset_tax_bucket(asset) == TAX_EQUITY_65
         is_listed_gold_etf = asset.asset_class == "GOLD_ETF"
         ltcg_m = 12 if (is_equity or is_listed_gold_etf) else 24
         fmv_18 = (asset.metadata_json or {}).get("fmv_2018_01_31") if is_equity else None
@@ -960,7 +979,7 @@ async def compute_capital_gains_matrix(
                 })
             continue
 
-        is_equity = asset.asset_class == "EQUITY" or float(asset.equity_pct) >= 65.0
+        is_equity = asset.asset_class == "EQUITY" or resolve_asset_tax_bucket(asset) == TAX_EQUITY_65
         is_listed_gold_etf = asset.asset_class == "GOLD_ETF"
         ltcg_m = 12 if (is_equity or is_listed_gold_etf) else 24
         fmv_18 = (asset.metadata_json or {}).get("fmv_2018_01_31") if is_equity else None

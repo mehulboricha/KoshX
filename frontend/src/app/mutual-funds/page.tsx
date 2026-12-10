@@ -429,7 +429,29 @@ function MutualFundsInner() {
       {
         accessorKey: "equity_pct",
         header: "Eq / Debt %",
-        cell: ({ row }) => <span className="font-mono-num text-[var(--muted-foreground)]">{row.original.equity_pct}% / {row.original.debt_pct}%</span>,
+        cell: ({ row }) => {
+          const g = row.original.gold_pct ?? 0;
+          const taxTag =
+            row.original.tax_classification === "DEBT_SPECIFIED"
+              ? "Sec 50AA"
+              : row.original.tax_classification === "NON_DEBT_24M"
+                ? "24M Non-Eq"
+                : null;
+          return (
+            <div className="text-right font-mono-num text-[var(--muted-foreground)]">
+              <div>
+                {row.original.equity_pct}% / {row.original.debt_pct}%{g > 0 ? ` / ${g}%G` : ""}
+              </div>
+              {(taxTag || row.original.is_custom_allocation) && (
+                <div className="text-[10px]">
+                  {taxTag}
+                  {taxTag && row.original.is_custom_allocation ? " • " : ""}
+                  {row.original.is_custom_allocation ? "Custom" : ""}
+                </div>
+              )}
+            </div>
+          );
+        },
       },
       {
         id: "edit_asset",
@@ -714,43 +736,99 @@ function MutualFundsInner() {
                   equity_pct: editingAsset.equity_pct,
                   debt_pct: editingAsset.debt_pct,
                   gold_pct: editingAsset.gold_pct,
+                  tax_classification: editingAsset.tax_classification ?? null,
+                  is_custom_allocation: true,
                 });
                 const cls = editingAsset.asset_class;
                 setEditingAsset(null);
                 await load();
                 await runSyncForAssetClass(cls);
               }}
-              className="mb-4 grid gap-2 sm:grid-cols-6 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3 text-xs"
+              className="mb-4 space-y-2 rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3 text-xs"
             >
-              <input
-                value={editingAsset.symbol_or_amfi_code}
-                onChange={(e) => setEditingAsset({ ...editingAsset, symbol_or_amfi_code: e.target.value })}
-                placeholder="AMFI Code / Symbol"
-                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
-              />
-              <input
-                value={editingAsset.name}
-                onChange={(e) => setEditingAsset({ ...editingAsset, name: e.target.value })}
-                placeholder="Asset Name"
-                className="h-8 sm:col-span-2 rounded border border-[var(--border)] bg-[var(--background)] px-2"
-              />
-              <input
-                type="number"
-                value={editingAsset.equity_pct}
-                onChange={(e) => setEditingAsset({ ...editingAsset, equity_pct: Number(e.target.value) })}
-                placeholder="Eq %"
-                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
-              />
-              <input
-                type="number"
-                value={editingAsset.debt_pct}
-                onChange={(e) => setEditingAsset({ ...editingAsset, debt_pct: Number(e.target.value) })}
-                placeholder="Debt %"
-                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
-              />
-              <div className="flex gap-1">
-                <Button type="submit" size="sm" disabled={syncing}>Save &amp; Sync</Button>
-                <Button type="button" size="sm" variant="outline" onClick={() => setEditingAsset(null)}>Cancel</Button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-emerald-400">
+                  Edit Asset Split &amp; Tax Bucket
+                </span>
+                <div className="flex items-center gap-2">
+                  <Badge variant={editingAsset.is_custom_allocation ? "amber" : "emerald"}>
+                    {editingAsset.is_custom_allocation ? "Custom Locked" : "Auto-Synced (SEBI / Holdings)"}
+                  </Badge>
+                  {editingAsset.is_custom_allocation && editingAsset.asset_class === "MF" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        const updated = await updateAsset(editingAsset.id, { is_custom_allocation: false });
+                        setEditingAsset(updated);
+                        await load();
+                      }}
+                    >
+                      Re-sync Auto Split
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-8">
+                <input
+                  value={editingAsset.symbol_or_amfi_code}
+                  onChange={(e) => setEditingAsset({ ...editingAsset, symbol_or_amfi_code: e.target.value })}
+                  placeholder="AMFI Code / Symbol"
+                  className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+                />
+                <input
+                  value={editingAsset.name}
+                  onChange={(e) => setEditingAsset({ ...editingAsset, name: e.target.value })}
+                  placeholder="Asset Name"
+                  className="h-8 sm:col-span-2 rounded border border-[var(--border)] bg-[var(--background)] px-2"
+                />
+                <input
+                  type="number"
+                  step="any"
+                  value={editingAsset.equity_pct}
+                  onChange={(e) => setEditingAsset({ ...editingAsset, equity_pct: Number(e.target.value) })}
+                  placeholder="Eq %"
+                  title="Equity %"
+                  className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+                />
+                <input
+                  type="number"
+                  step="any"
+                  value={editingAsset.debt_pct}
+                  onChange={(e) => setEditingAsset({ ...editingAsset, debt_pct: Number(e.target.value) })}
+                  placeholder="Debt %"
+                  title="Debt %"
+                  className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+                />
+                <input
+                  type="number"
+                  step="any"
+                  value={editingAsset.gold_pct}
+                  onChange={(e) => setEditingAsset({ ...editingAsset, gold_pct: Number(e.target.value) })}
+                  placeholder="Gold %"
+                  title="Gold %"
+                  className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+                />
+                <select
+                  value={editingAsset.tax_classification ?? ""}
+                  onChange={(e) =>
+                    setEditingAsset({
+                      ...editingAsset,
+                      tax_classification: (e.target.value || null) as AssetItem["tax_classification"],
+                    })
+                  }
+                  title="Indian Capital Gains Tax Bucket"
+                  className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2"
+                >
+                  <option value="EQUITY_65">Equity (≥65% — 12M)</option>
+                  <option value="NON_DEBT_24M">Intl / Gold / 24M</option>
+                  <option value="DEBT_SPECIFIED">Debt / Sec 50AA</option>
+                </select>
+                <div className="flex gap-1">
+                  <Button type="submit" size="sm" disabled={syncing}>Save &amp; Sync</Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => setEditingAsset(null)}>Cancel</Button>
+                </div>
               </div>
             </form>
           )}
@@ -1035,7 +1113,22 @@ function MutualFundsInner() {
                                 )}
                               </td>
                               <td className="px-3 py-2.5 text-right font-mono-num text-[var(--muted-foreground)] whitespace-nowrap">
-                                {grp.equity_pct}% / {grp.debt_pct}%
+                                <div>
+                                  {grp.equity_pct}% / {grp.debt_pct}%{(grp.gold_pct ?? 0) > 0 ? ` / ${grp.gold_pct}%G` : ""}
+                                </div>
+                                {(grp.tax_classification === "DEBT_SPECIFIED" ||
+                                  grp.tax_classification === "NON_DEBT_24M" ||
+                                  grp.is_custom_allocation) && (
+                                  <div className="text-[10px]">
+                                    {grp.tax_classification === "DEBT_SPECIFIED"
+                                      ? "Sec 50AA"
+                                      : grp.tax_classification === "NON_DEBT_24M"
+                                        ? "24M Non-Eq"
+                                        : ""}
+                                    {grp.tax_classification !== "EQUITY_65" && grp.is_custom_allocation ? " • " : ""}
+                                    {grp.is_custom_allocation ? "Custom" : ""}
+                                  </div>
+                                )}
                               </td>
                               <td className="px-3 py-2.5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                                 <div className="inline-flex items-center gap-0.5">

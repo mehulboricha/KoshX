@@ -20,6 +20,7 @@ from app.config import settings
 from app.engine.pricing import PriceSeries
 from app.engine.tax_rules import IST
 from app.models import Asset, DailyValuationCache, PriceHistory, SyncLog, Transaction
+from app.services.asset_classification import sync_mf_asset_allocations
 from app.services.defaults import ensure_default_benchmarks
 
 logger = logging.getLogger(__name__)
@@ -708,6 +709,11 @@ async def sync_mf_assets(
             await db.commit()
         except Exception as exc:
             errors.append(f"AMFI NAVAll: {exc}")
+
+    try:
+        await sync_mf_asset_allocations(db, asset_ids=mf_ids)
+    except Exception as exc:
+        logger.warning("MF allocation sync failed: %s", exc)
 
     return assets_updated, prices_inserted, errors
 

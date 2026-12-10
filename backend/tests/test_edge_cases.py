@@ -1758,11 +1758,19 @@ async def test_fd_considered_liquid_cash_and_multi_fy_taxes_paid(db_session: Asy
 
 @pytest.mark.asyncio
 async def test_mf_debt_reclassification_and_capital_gains_dividend_matrix(db_session: AsyncSession) -> None:
-    """Verify US Equity/Conservative Hybrid/Unclaimed classify as Debt & CG/Dividend matrix computes accurately."""
+    """Verify US Equity/Conservative Hybrid/Unclaimed decoupled allocation & CG/Dividend matrix + SEBI/holdings sync."""
+    from app.models import MfCatalog
+    from app.services.asset_classification import (
+        TAX_DEBT_SPECIFIED,
+        TAX_EQUITY_65,
+        TAX_NON_DEBT_24M,
+        infer_mf_allocation_and_tax,
+    )
     from app.services.cas_importer import _infer_asset_split, reconcile_misclassified_mf_assets
 
-    assert _infer_asset_split("NIPPON INDIA - US EQUITY OPPORTUNITIES FUND - DIRECT GROWTH PLAN", "EQUITY") == (Decimal("0"), Decimal("100"), Decimal("0"))
-    assert _infer_asset_split("ICICI Prudential US Bluechip Equity Fund - Direct Plan - Growth", "EQUITY") == (Decimal("0"), Decimal("100"), Decimal("0"))
+    assert _infer_asset_split("NIPPON INDIA - US EQUITY OPPORTUNITIES FUND - DIRECT GROWTH PLAN", "EQUITY") == (Decimal("100"), Decimal("0"), Decimal("0"))
+    assert _infer_asset_split("ICICI Prudential US Bluechip Equity Fund - Direct Plan - Growth", "EQUITY") == (Decimal("100"), Decimal("0"), Decimal("0"))
+    assert infer_mf_allocation_and_tax("NIPPON INDIA - US EQUITY OPPORTUNITIES FUND - DIRECT GROWTH PLAN")[3] == TAX_NON_DEBT_24M
     assert _infer_asset_split("Parag Parikh Conservative Hybrid Fund - Direct Plan Monthly IDCW", "EQUITY") == (Decimal("20"), Decimal("80"), Decimal("0"))
     assert _infer_asset_split("PGIM India Unclaimed Fund - Redemption Plan Less than 3 years", "EQUITY") == (Decimal("0"), Decimal("100"), Decimal("0"))
     assert _infer_asset_split("Parag Parikh Flexi Cap Fund - Direct Plan Growth", "EQUITY") == (Decimal("100"), Decimal("0"), Decimal("0"))
@@ -1788,15 +1796,56 @@ async def test_mf_debt_reclassification_and_capital_gains_dividend_matrix(db_ses
         name="Parag Parikh Flexi Cap Fund - Direct Plan Growth",
         equity_pct=Decimal("100"),
     )
-    db_session.add_all([holder, us_eq, cons_hyb, ind_eq])
+    # Multi-asset fund driven dynamically from MfCatalog SEBI category + AMC holdings
+    multi_asset = Asset(
+        asset_class="MF",
+        symbol_or_amfi_code="150999",
+        name="Demo Dynamic Multi Asset Fund - Direct Growth",
+        equity_pct=Decimal("100"),
+    )
+    db_session.add_all([holder, us_eq, cons_hyb, ind_eq, multi_asset])
+    db_session.add(
+        MfCatalog(
+            scheme_code="150999",
+            scheme_name="Demo Dynamic Multi Asset Fund",
+            broad_category="Hybrid",
+            sebi_category="Multi Asset Allocation",
+            plan="DIRECT",
+            option="GROWTH",
+            holdings_json={
+                "holdings": [
+                    {"name": "HDFC Bank", "sector": "Financial Services", "weight_pct": 58.0},
+                    {"name": "GOI 2033", "sector": "Sovereign Debt", "weight_pct": 22.0},
+                    {"name": "Nippon Gold ETF", "sector": "Gold ETF", "weight_pct": 20.0},
+                ]
+            },
+        )
+    )
     await db_session.flush()
 
     fixed_count = await reconcile_misclassified_mf_assets(db_session)
-    assert fixed_count == 2
+    assert fixed_count == 4
     await db_session.refresh(us_eq)
     await db_session.refresh(cons_hyb)
-    assert Decimal(str(us_eq.equity_pct)) == Decimal("0")
+    await db_session.refresh(multi_asset)
+    assert Decimal(str(us_eq.equity_pct)) == Decimal("100")
+    assert us_eq.tax_classification == TAX_NON_DEBT_24M
     assert Decimal(str(cons_hyb.equity_pct)) == Decimal("20")
+    assert cons_hyb.tax_classification == TAX_DEBT_SPECIFIED
+    assert Decimal(str(multi_asset.equity_pct)) == Decimal("58")
+    assert Decimal(str(multi_asset.debt_pct)) == Decimal("22")
+    assert Decimal(str(multi_asset.gold_pct)) == Decimal("20")
+    assert multi_asset.tax_classification == TAX_EQUITY_65
+
+    # Manual custom override lock must prevent auto-sync from overwriting custom splits
+    multi_asset.equity_pct = Decimal("60")
+    multi_asset.debt_pct = Decimal("25")
+    multi_asset.gold_pct = Decimal("15")
+    multi_asset.is_custom_allocation = True
+    await db_session.flush()
+    assert await reconcile_misclassified_mf_assets(db_session) == 0
+    await db_session.refresh(multi_asset)
+    assert Decimal(str(multi_asset.equity_pct)) == Decimal("60")
 
     db_session.add_all([
         # US Equity bought 2021-01-10, sold 2025-05-01 (>24m, pre-Apr23 => Debt LTCG +20,000)

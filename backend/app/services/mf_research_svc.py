@@ -29,6 +29,7 @@ from app.engine.mf_research import (
 )
 from app.engine.pricing import PriceSeries
 from app.models import Asset, MfCatalog, MfWatchlist, PriceHistory, SyncLog, Transaction
+from app.services.asset_classification import sync_mf_asset_allocations
 from app.services.portfolio import _load_price_series_map, compute_mf_holdings
 from app.services.price_sync import (
     AMFI_NAV_URL,
@@ -471,6 +472,7 @@ async def sync_mf_research_catalog(
             )
         )
         await db.commit()
+        await sync_mf_asset_allocations(db)
         return {
             "status": "SUCCESS",
             "inserted": inserted,
@@ -488,6 +490,7 @@ async def sync_mf_research_catalog(
             )
         )
         await db.commit()
+        await sync_mf_asset_allocations(db)
         return {"status": "ERROR", "message": str(exc)}
     finally:
         if own_client:
@@ -1135,6 +1138,7 @@ def parse_holdings_csv_or_json(raw_text: str) -> list[dict[str, Any]]:
                     "name": nm,
                     "isin": (str(it.get("isin") or "").strip().upper() or None),
                     "sector": str(it.get("sector") or it.get("industry") or "Other").strip(),
+                    "asset_class": (str(it.get("asset_class") or it.get("type") or "").strip().upper() or None),
                     "weight_pct": round(w, 4),
                     "pe": _safe_float(it.get("pe")),
                     "market_cap": (str(it.get("market_cap") or "").strip() or None),
@@ -1174,6 +1178,7 @@ def parse_holdings_csv_or_json(raw_text: str) -> list[dict[str, Any]]:
             "name": name,
             "isin": (norm.get("isin") or "").upper() or None,
             "sector": norm.get("sector") or norm.get("industry") or norm.get("industry / rating") or "Other",
+            "asset_class": (norm.get("asset_class") or norm.get("asset class") or norm.get("type") or "").upper() or None,
             "weight_pct": round(w, 4),
             "pe": _safe_float(norm.get("pe") or norm.get("p/e")),
             "market_cap": norm.get("market_cap") or norm.get("market cap") or norm.get("cap") or None,

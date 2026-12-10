@@ -506,13 +506,24 @@ export default function MfDeepDivePage() {
     const totalAvailableValue = totalAvailableUnits * navVal;
 
     const eqPct = data?.asset.equity_pct ?? 100;
-    const isEqTax = data?.asset.asset_class === "EQUITY" || eqPct >= 65;
+    const taxCls = data?.asset.tax_classification;
+    const isEqTax =
+      data?.asset.asset_class === "EQUITY" ||
+      (taxCls ? taxCls === "EQUITY_65" : eqPct >= 65);
     const ltcgMonths = isEqTax || data?.asset.asset_class === "GOLD_ETF" ? 12 : 24;
 
     const classifyLot = (buyDate: string) => {
-      const sec50aaApplies = !data?.asset.is_non_debt_fof || wdDate < "2025-04-01";
-      const isSpecifiedDebt =
-        data?.asset.asset_class === "MF" && eqPct < 35 && buyDate >= "2023-04-01" && sec50aaApplies;
+      let isSpecifiedDebt = false;
+      if (data?.asset.asset_class === "MF" && buyDate >= "2023-04-01") {
+        if (taxCls === "DEBT_SPECIFIED") {
+          isSpecifiedDebt = true;
+        } else if (taxCls === "NON_DEBT_24M") {
+          isSpecifiedDebt = Boolean(data?.asset.is_non_debt_fof || eqPct >= 99) && wdDate < "2025-04-01";
+        } else if (!taxCls) {
+          const sec50aaApplies = !data?.asset.is_non_debt_fof || wdDate < "2025-04-01";
+          isSpecifiedDebt = eqPct < 35 && sec50aaApplies;
+        }
+      }
       const isLtcg = !isSpecifiedDebt && isLtcgEligible(buyDate, wdDate, ltcgMonths);
       return { isLtcg, isSpecifiedDebt };
     };

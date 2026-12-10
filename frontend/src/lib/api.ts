@@ -20,6 +20,8 @@ export interface Holder {
   is_custom_name?: boolean;
 }
 
+export type TaxClassification = "EQUITY_65" | "DEBT_SPECIFIED" | "NON_DEBT_24M";
+
 export interface AssetItem {
   id: number;
   asset_class: "MF" | "NPS" | "GOLD_ETF" | "SGB" | "PHYSICAL_GOLD" | "EQUITY" | "BENCHMARK";
@@ -30,6 +32,8 @@ export interface AssetItem {
   equity_pct: number;
   debt_pct: number;
   gold_pct: number;
+  tax_classification?: TaxClassification | null;
+  is_custom_allocation?: boolean;
   metadata_json: Record<string, unknown> | null;
 }
 
@@ -165,6 +169,8 @@ export interface MfHolding {
   equity_pct: number;
   debt_pct: number;
   gold_pct: number;
+  tax_classification?: TaxClassification | null;
+  is_custom_allocation?: boolean;
   is_exited: boolean;
 }
 
@@ -193,6 +199,8 @@ export interface MfSchemeGroup {
   equity_pct: number;
   debt_pct: number;
   gold_pct: number;
+  tax_classification?: TaxClassification | null;
+  is_custom_allocation?: boolean;
   folios: MfHolding[];
 }
 
@@ -204,6 +212,10 @@ export interface MfDeepDive {
     amc: string | null;
     latest_nav: number;
     equity_pct?: number;
+    debt_pct?: number;
+    gold_pct?: number;
+    tax_classification?: TaxClassification | null;
+    is_custom_allocation?: boolean;
     asset_class?: string;
     is_non_debt_fof?: boolean;
     is_idcw?: boolean;
@@ -594,7 +606,21 @@ export const createAsset = (body: Omit<AssetItem, "id">) =>
 
 export const updateAsset = (
   id: number,
-  body: Partial<Pick<AssetItem, "symbol_or_amfi_code" | "name" | "isin" | "amc_or_issuer" | "equity_pct" | "debt_pct" | "gold_pct" | "metadata_json">>,
+  body: Partial<
+    Pick<
+      AssetItem,
+      | "symbol_or_amfi_code"
+      | "name"
+      | "isin"
+      | "amc_or_issuer"
+      | "equity_pct"
+      | "debt_pct"
+      | "gold_pct"
+      | "tax_classification"
+      | "is_custom_allocation"
+      | "metadata_json"
+    >
+  >,
 ) => apiFetch<AssetItem>(`/assets/${id}`, { method: "PATCH", body: JSON.stringify(body) });
 
 export const searchMfSchemes = (q: string) =>

@@ -20,6 +20,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.engine.fifo import apply_cas_sign_rule, resolve_effective_amount
 from app.models import Asset, CasTypeRule, DailyValuationCache, Holder, PriceHistory, Transaction
+from app.services.asset_classification import (
+    infer_mf_allocation_and_tax,
+    sync_mf_asset_allocations,
+)
 from app.services.defaults import ensure_default_cas_rules
 
 
@@ -47,146 +51,16 @@ def _parse_dec(raw: Any, default: Decimal = Decimal("0")) -> Decimal:
         return default
 
 
-_INTL_OR_FOF_KEYWORDS = (
-    "us equity",
-    "u.s.",
-    "us bluechip",
-    "nasdaq",
-    "s&p 500",
-    "sp 500",
-    "global",
-    "overseas",
-    "international",
-    "world",
-    "china",
-    "europe",
-    "asian",
-    "japan",
-    "emerging market",
-    "fund of funds",
-)
-
-
-def is_non_debt_fof_or_intl(scheme_name: str, gold_pct: Decimal | float = 0) -> bool:
-    """
-    True for Gold/Silver FoFs & Overseas/International Equity MFs.
-    Under Finance (No. 2) Act 2024 effective 2025-04-01 (FY 2025-26 onward),
-    Sec 50AA was narrowed to >65% Debt funds, restoring >24m LTCG for these funds.
-    """
-    if float(gold_pct or 0) >= 50.0:
-        return True
-    name_low = (scheme_name or "").lower()
-    return (
-        any(k in name_low for k in ("gold", "silver"))
-        or any(k in name_low for k in _INTL_OR_FOF_KEYWORDS)
-        or bool(re.search(r"\bfof\b", name_low))
-    )
-
-
 def _infer_asset_split(scheme_name: str, scheme_type: str | None = None) -> tuple[Decimal, Decimal, Decimal]:
-    """
-    Classify Mutual Fund allocation & Indian tax bucket from scheme name:
-    - Gold / Silver ETF & FoF -> (0, 0, 100)
-    - Conservative Hybrid / MIP -> (20, 80, 0) (<35% equity -> Debt/Specified MF taxation)
-    - International / Global / US Equity / FoF / Unclaimed / Segregated -> (0, 100, 0) (Debt taxation)
-    - Debt / Liquid / Overnight / Gilt / Duration / Corporate Bond -> (0, 100, 0)
-    - Balanced Advantage / Aggressive Hybrid / Equity Savings / Arbitrage / Multi Asset -> (65, 35, 0) (>=65% equity)
-    - Pure Indian Equity -> (100, 0, 0)
-    """
-    name_low = (scheme_name or "").lower()
-    if any(k in name_low for k in ("gold", "silver")):
-        return Decimal("0"), Decimal("0"), Decimal("100")
-    if (
-        any(k in name_low for k in ("conservative hybrid", "monthly income"))
-        or re.search(r"\bmip\b", name_low)
-    ):
-        return Decimal("20"), Decimal("80"), Decimal("0")
-    if (
-        any(
-            k in name_low
-            for k in (
-                "us equity",
-                "u.s.",
-                "us bluechip",
-                "nasdaq",
-                "s&p 500",
-                "sp 500",
-                "global",
-                "overseas",
-                "international",
-                "world",
-                "china",
-                "europe",
-                "asian",
-                "japan",
-                "emerging market",
-                "fund of funds",
-                "unclaimed",
-                "segregated",
-            )
-        )
-        or re.search(r"\bfof\b", name_low)
-    ):
-        return Decimal("0"), Decimal("100"), Decimal("0")
-    if any(
-        k in name_low
-        for k in (
-            "liquid",
-            "overnight",
-            "money market",
-            "gilt",
-            "corporate bond",
-            "short duration",
-            "medium duration",
-            "medium to long",
-            "long duration",
-            "dynamic bond",
-            "dynamic term",
-            "debt",
-            "ultra short",
-            "low duration",
-            "banking & psu",
-            "credit risk",
-            "floater",
-        )
-    ):
-        return Decimal("0"), Decimal("100"), Decimal("0")
-    if any(
-        k in name_low
-        for k in (
-            "balanced advantage",
-            "aggressive hybrid",
-            "equity savings",
-            "dynamic asset",
-            "arbitrage",
-            "multi asset",
-            "hybrid",
-            "prudence",
-        )
-    ):
-        return Decimal("65"), Decimal("35"), Decimal("0")
-    _ = scheme_type  # casparser labels international/conservative funds as EQUITY; prefer scheme name
-    return Decimal("100"), Decimal("0"), Decimal("0")
+    """Legacy wrapper returning (equity_pct, debt_pct, gold_pct) via centralized asset_classification."""
+    _ = scheme_type
+    eq, debt, gold, _ = infer_mf_allocation_and_tax(scheme_name)
+    return eq, debt, gold
 
 
 async def reconcile_misclassified_mf_assets(db: AsyncSession) -> int:
-    """Fix legacy MF assets wrongly bucketed as >=35% equity (e.g. US Equity, FoF, Conservative Hybrid, Unclaimed)."""
-    mfs = (await db.execute(select(Asset).where(Asset.asset_class == "MF"))).scalars().all()
-    fixed_ids: list[int] = []
-    for a in mfs:
-        exp_eq, exp_debt, exp_gold = _infer_asset_split(a.name)
-        cur_eq = Decimal(str(a.equity_pct))
-        if exp_eq < Decimal("35") and cur_eq >= Decimal("35"):
-            a.equity_pct = exp_eq
-            a.debt_pct = exp_debt
-            a.gold_pct = exp_gold
-            fixed_ids.append(a.id)
-    if fixed_ids:
-        await db.execute(
-            delete(DailyValuationCache).where(DailyValuationCache.asset_id.in_(fixed_ids))
-        )
-        await db.commit()
-    return len(fixed_ids)
+    """Synchronize un-locked MF asset allocations & decoupled tax classification cleanly."""
+    return await sync_mf_asset_allocations(db)
 
 
 def _clean_holder_name(raw: Any) -> str:
@@ -617,9 +491,8 @@ async def import_cas_payload(
             continue
         asset = assets_by_code.get(code) or (assets_by_isin.get(isin) if isin else None)
         if not asset:
-            eq_pct, debt_pct, gold_pct = _infer_asset_split(
+            eq_pct, debt_pct, gold_pct, tax_cls = infer_mf_allocation_and_tax(
                 row.get("scheme_name") or code,
-                row.get("scheme_type"),
             )
             asset = Asset(
                 asset_class="MF",
@@ -630,6 +503,7 @@ async def import_cas_payload(
                 equity_pct=eq_pct,
                 debt_pct=debt_pct,
                 gold_pct=gold_pct,
+                tax_classification=tax_cls,
             )
             db.add(asset)
             await db.flush()
@@ -793,6 +667,9 @@ async def import_cas_payload(
             delete(DailyValuationCache).where(DailyValuationCache.date >= invalidated_from)
         )
     await db.commit()
+    mf_ids = [a.id for a in assets_by_code.values() if a.asset_class == "MF"]
+    if mf_ids:
+        await sync_mf_asset_allocations(db, asset_ids=mf_ids)
     return {
         "rows_parsed": len(parsed_rows),
         "transactions_imported": imported,

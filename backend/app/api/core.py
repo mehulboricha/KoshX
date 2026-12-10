@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import delete, select
@@ -23,6 +25,7 @@ from app.schemas.core import (
     TransactionOut,
     TransactionUpdate,
 )
+from app.services.asset_classification import resolve_asset_tax_bucket, sync_mf_asset_allocations
 from app.services.defaults import DEFAULT_TARGET_ALLOCATION, ensure_default_cas_rules
 
 router = APIRouter(tags=["core"])
@@ -135,9 +138,22 @@ async def create_asset(
     if dup:
         raise HTTPException(status_code=409, detail="Asset with same class and code already exists")
     asset = Asset(**payload.model_dump())
+    if asset.asset_class == "MF":
+        is_default_alloc = (
+            Decimal(str(asset.equity_pct)),
+            Decimal(str(asset.debt_pct)),
+            Decimal(str(asset.gold_pct)),
+        ) in {(Decimal("100"), Decimal("0"), Decimal("0")), (Decimal("0"), Decimal("0"), Decimal("0"))}
+        if not is_default_alloc and not payload.is_custom_allocation:
+            asset.is_custom_allocation = True
+        if asset.tax_classification is None:
+            asset.tax_classification = resolve_asset_tax_bucket(asset)
     db.add(asset)
     await db.commit()
     await db.refresh(asset)
+    if asset.asset_class == "MF" and not asset.is_custom_allocation:
+        await sync_mf_asset_allocations(db, asset_ids=[asset.id])
+        await db.refresh(asset)
     return asset
 
 
@@ -186,10 +202,21 @@ async def update_asset(
         ).scalar_one_or_none()
         if dup:
             raise HTTPException(status_code=409, detail="Asset with same class and code already exists")
+    unlocking = updates.get("is_custom_allocation") is False
+    explicit_alloc_edit = any(
+        k in updates for k in ("equity_pct", "debt_pct", "gold_pct", "tax_classification")
+    )
     for k, v in updates.items():
         setattr(asset, k, v)
+    if unlocking:
+        asset.is_custom_allocation = False
+    elif explicit_alloc_edit and "is_custom_allocation" not in updates:
+        asset.is_custom_allocation = True
+
     await db.execute(delete(DailyValuationCache).where(DailyValuationCache.asset_id == asset.id))
     await db.commit()
+    if unlocking and asset.asset_class == "MF":
+        await sync_mf_asset_allocations(db, asset_ids=[asset.id])
     await db.refresh(asset)
     return asset
 

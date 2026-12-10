@@ -57,6 +57,11 @@ class AssetBase(BaseModel):
     equity_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     debt_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
     gold_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    tax_classification: str | None = Field(
+        default=None,
+        pattern="^(EQUITY_65|DEBT_SPECIFIED|NON_DEBT_24M)$",
+    )
+    is_custom_allocation: bool = False
     metadata_json: dict[str, Any] | None = None
 
 
@@ -72,6 +77,11 @@ class AssetUpdate(BaseModel):
     equity_pct: Decimal | None = Field(default=None, ge=0, le=100)
     debt_pct: Decimal | None = Field(default=None, ge=0, le=100)
     gold_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    tax_classification: str | None = Field(
+        default=None,
+        pattern="^(EQUITY_65|DEBT_SPECIFIED|NON_DEBT_24M)$",
+    )
+    is_custom_allocation: bool | None = None
     metadata_json: dict[str, Any] | None = None
 
 

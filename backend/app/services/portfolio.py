@@ -40,7 +40,13 @@ from app.models import (
     PriceHistory,
     Transaction,
 )
-from app.services.cas_importer import is_non_debt_fof_or_intl
+from app.services.asset_classification import (
+    TAX_DEBT_SPECIFIED,
+    TAX_EQUITY_65,
+    TAX_NON_DEBT_24M,
+    is_non_debt_fof_or_intl,
+    resolve_asset_tax_bucket,
+)
 from app.services.defaults import DEFAULT_TARGET_ALLOCATION
 from app.services.price_sync import (
     ensure_idcw_growth_counterpart_prices,
@@ -261,6 +267,8 @@ async def _compute_mf_holdings_internal(
             "equity_pct": float(asset.equity_pct),
             "debt_pct": float(asset.debt_pct),
             "gold_pct": float(asset.gold_pct),
+            "tax_classification": resolve_asset_tax_bucket(asset),
+            "is_custom_allocation": bool(asset.is_custom_allocation),
             "is_exited": is_exited,
         }
         holdings.append(row_dict)
@@ -288,6 +296,8 @@ async def _compute_mf_holdings_internal(
                 "equity_pct": float(asset.equity_pct),
                 "debt_pct": float(asset.debt_pct),
                 "gold_pct": float(asset.gold_pct),
+                "tax_classification": resolve_asset_tax_bucket(asset),
+                "is_custom_allocation": bool(asset.is_custom_allocation),
                 "open_flows": [],
                 "all_flows": [],
                 "folios": [],
@@ -364,6 +374,8 @@ async def _compute_mf_holdings_internal(
             "equity_pct": g["equity_pct"],
             "debt_pct": g["debt_pct"],
             "gold_pct": g["gold_pct"],
+            "tax_classification": g["tax_classification"],
+            "is_custom_allocation": g["is_custom_allocation"],
             "folios": folios_sorted,
         })
 
@@ -531,6 +543,7 @@ async def compute_mf_deep_dive(
             })
 
     is_intl_or_gold_fof = is_non_debt_fof_or_intl(asset.name, asset.gold_pct)
+    tax_bucket = resolve_asset_tax_bucket(asset)
     asset_meta_out = {
         "id": asset.id,
         "name": asset.name,
@@ -538,6 +551,10 @@ async def compute_mf_deep_dive(
         "amc": asset.amc_or_issuer,
         "latest_nav": float(round(latest_nav, 4)),
         "equity_pct": float(asset.equity_pct),
+        "debt_pct": float(asset.debt_pct),
+        "gold_pct": float(asset.gold_pct),
+        "tax_classification": tax_bucket,
+        "is_custom_allocation": bool(asset.is_custom_allocation),
         "asset_class": asset.asset_class,
         "is_non_debt_fof": is_intl_or_gold_fof,
         "is_idcw": is_idcw,
@@ -565,7 +582,7 @@ async def compute_mf_deep_dive(
         h_all_stmt = h_all_stmt.where(Holder.user_id == user_id)
     holders_all = (await db.execute(h_all_stmt)).all()
     holder_name_map = {int(r[0]): str(r[1]) for r in holders_all}
-    is_eq_tax = asset.asset_class == "EQUITY" or float(asset.equity_pct) >= 65.0
+    is_eq_tax = asset.asset_class == "EQUITY" or tax_bucket == TAX_EQUITY_65
     ltcg_m = 12 if (is_eq_tax or asset.asset_class == "GOLD_ETF") else 24
 
     all_open_lots: list[dict[str, Any]] = []
@@ -578,8 +595,10 @@ async def compute_mf_deep_dive(
             gain = cur_val - lot.cost_basis
             is_specified_mf = (
                 asset.asset_class == "MF"
-                and not is_intl_or_gold_fof
-                and float(asset.equity_pct) < 35.0
+                and (
+                    tax_bucket == TAX_DEBT_SPECIFIED
+                    or (tax_bucket == TAX_NON_DEBT_24M and is_intl_or_gold_fof and as_of < date(2025, 4, 1))
+                )
                 and lot.purchase_date >= date(2023, 4, 1)
             )
             elig = False if is_specified_mf else is_ltcg_eligible(lot.purchase_date, as_of, ltcg_m)
@@ -728,7 +747,7 @@ async def compute_ltcg_harvesting(
     meta_map: dict[tuple[int, int, str], tuple[Holder, Asset]] = {}
     asset_ids: set[int] = set()
     for tx, asset, holder in rows:
-        if asset.asset_class == "MF" and float(asset.equity_pct) < 65.0:
+        if asset.asset_class == "MF" and resolve_asset_tax_bucket(asset) != TAX_EQUITY_65:
             # Non-equity MFs follow different rules; focus equity-oriented LTCG workbench
             continue
         key = (holder.id, asset.id, tx.folio_or_ref)

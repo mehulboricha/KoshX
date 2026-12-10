@@ -13,6 +13,7 @@ from app.database import get_db
 from app.engine.mf_research import compute_correlation_matrix, compute_stock_overlap, summarize_holdings_analytics
 from app.engine.tax_rules import today_ist
 from app.models import MfCatalog, MfWatchlist, SyncLog, User
+from app.services.asset_classification import sync_mf_asset_allocations
 from app.services.mf_research_svc import (
     QUANT_REFRESH_INTERVAL_DAYS,
     _enrich_active_set,
@@ -435,6 +436,7 @@ async def import_scheme_holdings(
         "holdings": parsed,
     }
     await db.commit()
+    await sync_mf_asset_allocations(db)
     summary = summarize_holdings_analytics(parsed)
     summary["as_of_date"] = as_of
     summary["source"] = row.holdings_json["source"]
