@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { type ColumnDef } from "@tanstack/react-table";
-import { BellRing, Check, Pencil, TrendingDown, TrendingUp, X } from "lucide-react";
+import { BellRing, Check, Pencil, RotateCcw, TrendingDown, TrendingUp, X } from "lucide-react";
 import { EChartBox } from "@/components/charts/echart-box";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
@@ -16,7 +16,10 @@ import {
   fetchActionCenter,
   fetchDashboardSummary,
   fetchPanTimeline,
+  markActionCenterRead,
+  markActionCenterUnread,
   updateHolder,
+  type ActionCenterAlert,
   type ActionCenterResponse,
   type DashboardSummary,
   type PanTimelineResponse,
@@ -55,6 +58,8 @@ export default function DashboardPage() {
   const [data, setData] = React.useState<DashboardSummary | null>(null);
   const [panTimeline, setPanTimeline] = React.useState<PanTimelineResponse | null>(null);
   const [actionCenter, setActionCenter] = React.useState<ActionCenterResponse | null>(null);
+  const [actionTab, setActionTab] = React.useState<"unread" | "read">("unread");
+  const [actionBusy, setActionBusy] = React.useState(false);
   const [editingHolderId, setEditingHolderId] = React.useState<number | null>(null);
   const [editingHolderName, setEditingHolderName] = React.useState("");
 
@@ -90,6 +95,60 @@ export default function DashboardPage() {
   React.useEffect(() => {
     loadPan();
   }, [loadPan]);
+
+  const handleActionReadToggle = React.useCallback(
+    async (alertsToUpdate: ActionCenterAlert[], markAs: "read" | "unread") => {
+      if (!alertsToUpdate.length || actionBusy) return;
+      const ids = alertsToUpdate.map((a) => a.id);
+      const idSet = new Set(ids);
+      setActionBusy(true);
+      setActionCenter((prev) => {
+        if (!prev) return prev;
+        if (markAs === "read") {
+          const moved = prev.alerts
+            .filter((a) => idSet.has(a.id))
+            .map((a) => ({ ...a, read_at: new Date().toISOString() }));
+          const nextUnread = prev.alerts.filter((a) => !idSet.has(a.id));
+          const nextRead = [...moved, ...prev.read_alerts.filter((a) => !idSet.has(a.id))];
+          return {
+            count: nextUnread.length,
+            alerts: nextUnread,
+            read_count: nextRead.length,
+            read_alerts: nextRead,
+          };
+        }
+        const restored = prev.read_alerts
+          .filter((a) => idSet.has(a.id))
+          .map(({ read_at: _omit, ...rest }) => rest);
+        const nextRead = prev.read_alerts.filter((a) => !idSet.has(a.id));
+        const nextUnread = [...prev.alerts.filter((a) => !idSet.has(a.id)), ...restored];
+        return {
+          count: nextUnread.length,
+          alerts: nextUnread,
+          read_count: nextRead.length,
+          read_alerts: nextRead,
+        };
+      });
+      try {
+        if (markAs === "read") {
+          await markActionCenterRead(ids);
+        } else {
+          await markActionCenterUnread(ids);
+        }
+        const fresh = await fetchActionCenter(selectedHolderId);
+        setActionCenter(fresh);
+      } catch {
+        try {
+          setActionCenter(await fetchActionCenter(selectedHolderId));
+        } catch {
+          // ignore
+        }
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [actionBusy, selectedHolderId],
+  );
 
   const blur = privacyMode ? "privacy-blur" : "";
   const k = data?.kpis;
@@ -853,7 +912,7 @@ export default function DashboardPage() {
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <CardTitle className="flex items-center gap-2">
               <BellRing className="h-4 w-4 text-amber-500" />
@@ -863,27 +922,118 @@ export default function DashboardPage() {
               FD maturities, SGB 5Y windows, Advance Tax deadlines, DICGC ₹5L alerts &amp; upcoming LTCG lots
             </CardDescription>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={actionTab === "unread" ? "default" : "outline"}
+              onClick={() => setActionTab("unread")}
+            >
+              Unread ({actionCenter?.count ?? 0})
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={actionTab === "read" ? "default" : "outline"}
+              onClick={() => setActionTab("read")}
+            >
+              Read ({actionCenter?.read_count ?? 0})
+            </Button>
+            {actionTab === "unread" && (actionCenter?.alerts.length ?? 0) > 1 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={actionBusy}
+                onClick={() => handleActionReadToggle(actionCenter?.alerts ?? [], "read")}
+                className="text-xs"
+              >
+                <Check className="mr-1 h-3.5 w-3.5" />
+                Mark all read
+              </Button>
+            )}
+            {actionTab === "read" && (actionCenter?.read_alerts.length ?? 0) > 1 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={actionBusy}
+                onClick={() => handleActionReadToggle(actionCenter?.read_alerts ?? [], "unread")}
+                className="text-xs"
+              >
+                <RotateCcw className="mr-1 h-3.5 w-3.5" />
+                Mark all unread
+              </Button>
+            )}
+          </div>
         </CardHeader>
         <CardContent>
-          {actionCenter?.alerts.length ? (
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {actionCenter.alerts.map((al, i) => (
-                <Link
-                  key={`${al.category}-${i}`}
-                  href={al.href}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/40 p-3 text-xs hover:border-emerald-500/50 transition-colors"
-                >
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="font-semibold">{al.title}</span>
-                    <Badge variant={al.severity}>{al.category}</Badge>
+          {(() => {
+            const visibleAlerts =
+              actionTab === "unread" ? (actionCenter?.alerts ?? []) : (actionCenter?.read_alerts ?? []);
+            if (!visibleAlerts.length) {
+              return (
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  {actionTab === "unread"
+                    ? "No unread tax, maturity, or nominee alerts."
+                    : "No alerts marked as read."}
+                </p>
+              );
+            }
+            return (
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {visibleAlerts.map((al) => (
+                  <div
+                    key={al.id}
+                    className="flex flex-col justify-between rounded-lg border border-[var(--border)] bg-[var(--muted)]/40 p-3 text-xs hover:border-emerald-500/50 transition-colors"
+                  >
+                    <Link href={al.href} className="block flex-1">
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-semibold">{al.title}</span>
+                        <Badge variant={al.severity}>{al.category}</Badge>
+                      </div>
+                      <p className="text-[var(--muted-foreground)]">{al.detail}</p>
+                    </Link>
+                    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-2">
+                      {actionTab === "read" && al.read_at ? (
+                        <span className="text-[11px] text-[var(--muted-foreground)]">
+                          Read {formatDateIN(al.read_at.slice(0, 10))}
+                        </span>
+                      ) : (
+                        <Link
+                          href={al.href}
+                          className="text-[11px] font-medium text-emerald-500 hover:underline"
+                        >
+                          Open →
+                        </Link>
+                      )}
+                      {actionTab === "unread" ? (
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => handleActionReadToggle([al], "read")}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-emerald-500/60 hover:text-emerald-500 disabled:opacity-50 transition-colors"
+                        >
+                          <Check className="h-3 w-3" />
+                          Mark as read
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => handleActionReadToggle([al], "unread")}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-amber-500/60 hover:text-amber-500 disabled:opacity-50 transition-colors"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          Mark as unread
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="text-[var(--muted-foreground)]">{al.detail}</p>
-                </Link>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-[var(--muted-foreground)]">No urgent tax, maturity, or nominee alerts.</p>
-          )}
+                ))}
+              </div>
+            );
+          })()}
         </CardContent>
       </Card>
     </AppShell>

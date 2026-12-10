@@ -266,6 +266,13 @@ HDFC Mutual Fund
         assert scr["total"] == 2
         assert any(i["scheme_code"] == "122639" and i["is_held"] is True for i in scr["items"])
 
+        fs_held = (await client.get("/api/mf-research/schemes/122639")).json()
+        assert fs_held["scheme"]["is_held"] is True
+        assert fs_held["held_asset_id"] is not None
+        fs_unheld = (await client.get("/api/mf-research/schemes/118989")).json()
+        assert fs_unheld["scheme"]["is_held"] is False
+        assert fs_unheld["held_asset_id"] is None
+
         # Watchlist toggle
         assert (await client.post("/api/mf-research/watchlist/118989")).json()["watched"] is True
         scr_w = (await client.get("/api/mf-research/screener?watchlist_only=true")).json()
@@ -681,8 +688,8 @@ async def test_compare_schemes_aligned_rolling_3y_with_staggered_starts(db_sessi
     s1 = _make_daily_series(date(2019, 1, 1), 1600, base=20.0, ann_cagr=0.14)
     s2 = _make_daily_series(date(2019, 1, 8), 1593, base=30.0, ann_cagr=0.17)  # 7-day staggered start
 
-    r1 = MfCatalog(scheme_code="990001", scheme_name="Fund Alpha Direct Growth", plan="DIRECT", option="GROWTH", broad_category="Equity")
-    r2 = MfCatalog(scheme_code="990002", scheme_name="Fund Beta Direct Growth", plan="DIRECT", option="GROWTH", broad_category="Equity")
+    r1 = MfCatalog(scheme_code="990001", scheme_name="Fund Alpha Direct Growth", plan="DIRECT", option="GROWTH", broad_category="Equity", sebi_category="Flexi Cap Fund")
+    r2 = MfCatalog(scheme_code="990002", scheme_name="Fund Beta Direct Growth", plan="DIRECT", option="GROWTH", broad_category="Equity", sebi_category="Flexi Cap Fund")
     a1 = Asset(asset_class="MF", symbol_or_amfi_code="990001", name="Fund Alpha Direct Growth")
     a2 = Asset(asset_class="MF", symbol_or_amfi_code="990002", name="Fund Beta Direct Growth")
     db_session.add_all([r1, r2, a1, a2])
@@ -698,3 +705,7 @@ async def test_compare_schemes_aligned_rolling_3y_with_staggered_starts(db_sessi
     assert len(rolling) > 10
     both_populated = [pt for pt in rolling if pt["990001"] is not None and pt["990002"] is not None]
     assert len(both_populated) > 10
+
+    fs = await build_scheme_factsheet(db_session, "990001", 1)
+    peer_codes = [p["scheme_code"] for p in fs.get("category_peers") or []]
+    assert peer_codes == ["990002"]

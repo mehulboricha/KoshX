@@ -88,13 +88,34 @@ async def test_phase4_tax_action_center_backup_and_pin(db_session: AsyncSession)
         assert tax_h2["comparison"]["new_regime"]["normal_taxable_income"] == 1175000.0
         assert tax_h2["comparison"]["new_regime"]["rebate_87a"] == tax_h2["comparison"]["new_regime"]["slab_tax"]
 
-        # 4. Smart Action Center
+        # 4. Smart Action Center & Read/Unread workflow
         ac = (await client.get("/api/action-center")).json()
         cats = {a["category"] for a in ac["alerts"]}
         assert "FD_MATURITY" in cats
         assert "DICGC_LIMIT" in cats
         assert "SGB_REDEMPTION" in cats
         assert "NOMINEE_MISSING" in cats
+        assert ac["read_count"] == 0
+        assert ac["read_alerts"] == []
+        assert all(a["id"] for a in ac["alerts"])
+
+        first_alert = ac["alerts"][0]
+        total_initial = ac["count"]
+        read_resp = await client.post("/api/action-center/read", json={"alert_ids": [first_alert["id"]]})
+        assert read_resp.status_code == 200
+        ac_after_read = (await client.get("/api/action-center")).json()
+        assert ac_after_read["count"] == total_initial - 1
+        assert ac_after_read["read_count"] == 1
+        assert all(a["id"] != first_alert["id"] for a in ac_after_read["alerts"])
+        assert ac_after_read["read_alerts"][0]["id"] == first_alert["id"]
+        assert ac_after_read["read_alerts"][0]["read_at"]
+
+        unread_resp = await client.post("/api/action-center/unread", json={"alert_ids": [first_alert["id"]]})
+        assert unread_resp.status_code == 200
+        ac_after_unread = (await client.get("/api/action-center")).json()
+        assert ac_after_unread["count"] == total_initial
+        assert ac_after_unread["read_count"] == 0
+        assert any(a["id"] == first_alert["id"] for a in ac_after_unread["alerts"])
 
         # 5. JSON Backup & Restore round-trip
         backup_resp = await client.get("/api/system/backup/json")

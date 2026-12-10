@@ -24,13 +24,13 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 | ![MF Screener](docs/screenshots/06-mf-explore-screener.png) | ![Quant Factsheet](docs/screenshots/07-mf-explore-factsheet.png) | ![Fund Comparator](docs/screenshots/08-mf-explore-compare.png) |
 
 ### Gold, Banking, FDs, NPS & Loans
-| Gold & SGB True XIRR Engine | Bank Accounts & FY Balances | Fixed Deposits, RD & PPF |
+| Gold (SGB, Physical & ETFs) | Bank Accounts & FY Balances | Fixed Deposits, RD & PPF |
 | :---: | :---: | :---: |
-| ![Gold & SGB](docs/screenshots/10-gold-sgb.png) | ![Bank Accounts](docs/screenshots/11-bank-accounts.png) | ![Fixed Deposits & PPF](docs/screenshots/12-fixed-deposits.png) |
+| ![Gold](docs/screenshots/10-gold-sgb.png) | ![Bank Accounts](docs/screenshots/11-bank-accounts.png) | ![Fixed Deposits & PPF](docs/screenshots/12-fixed-deposits.png) |
 
-| NPS Statement & Tier Tracker | Loans & Prepayment Simulator | March 31 FY-End Matrix |
+| NPS Statement & Tier Tracker | Loans & Prepayment Simulator | FY-Wise Wealth Matrix |
 | :---: | :---: | :---: |
-| ![NPS Tracker](docs/screenshots/13-nps-tracker.png) | ![Loans & Simulator](docs/screenshots/14-loans-simulator.png) | ![FY-End Snapshots](docs/screenshots/15-fy-snapshots.png) |
+| ![NPS Tracker](docs/screenshots/13-nps-tracker.png) | ![Loans & Simulator](docs/screenshots/14-loans-simulator.png) | ![FY-Wise Wealth](docs/screenshots/15-fy-snapshots.png) |
 
 ### Tax Center & Wealth Calculators
 | Indian Income Tax Center | SWP vs. Loan Comparator | Buy Home (Loan) vs. Renting |
@@ -58,9 +58,9 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 ### 1. Master Net Worth & Family Dashboard (`/`)
 - **Global Context Bar & 4K Layout:** Responsive layout expanding cleanly up to `1840px` on 4K displays without changing 13" laptop sizing; switch between **Consolidated Family** or individual **PAN Holders**, toggle **Liquid vs. Total Net Worth**, activate **Privacy Mode** (blurs `₹` figures across all views), and toggle dark/light themes. All filter/chart preferences persist per user in PostgreSQL/SQLite (`ui_preferences`) with instant local caching.
 - **KPI Strip with 1D Changes:** Net Worth, Invested vs. Current Value (with **1D Mark-to-Market P&L `₹` & `%`**), Portfolio XIRR (Current / All-Time with **1D XIRR shift** & Absolute Return), and Liquid Emergency Fund Runway (months).
-- **Interactive Stacked Net Worth & PAN Timelines:** Apache ECharts stacked area & per-PAN curves powered by `daily_valuation_cache`, with persisted `1M`, `6M`, `1Y`, `3Y`, `5Y`, and `ALL` range filters, **Window Change & Window XIRR** badges, Invested Cost overlays, and live **Selected PAN(s) Combined Net Worth & XIRR** computed directly as you check/uncheck PANs in the legend.
+- **Interactive Stacked Net Worth & PAN Timelines:** Apache ECharts stacked area & per-PAN curves powered by `daily_valuation_cache` (with per-pair LOCF carry-forward across sparse dates), persisted `1M`, `6M`, `1Y`, `3Y`, `5Y`, and `ALL` range filters, **Window Change & Window XIRR** badges, Invested Cost overlays, and live **Selected PAN(s) Combined Net Worth & XIRR** computed directly as you check/uncheck PANs in the legend.
 - **Asset Allocation & Rebalancing:** Current vs. Target allocation breakdown across Equity, Debt, Gold, and Cash/Fixed Income with exact `₹` rebalance suggestions.
-- **Family Portfolio Summary & Smart Action Center:** Per-PAN summary grid (inline renameable) plus automated alerts for FD maturities, DICGC `₹5L` bank concentration warnings, SGB 5-year redemption windows, upcoming LTCG lots, Advance Tax due dates, and March 31 balance reminders.
+- **Family Portfolio Summary & Smart Action Center:** Per-PAN summary grid (inline renameable) plus automated alerts for FD maturities, DICGC `₹5L` bank concentration warnings, SGB 5-year redemption windows, upcoming LTCG lots, Advance Tax due dates, Missing Nominees, and March 31 balance reminders—with **Unread / Read** tabs and per-user **Mark as read / Mark as unread** state persisted in `AppSetting`.
 
 ### 2. Mutual Funds, Consolidated Grouping & LTCG Harvesting (`/mutual-funds`, `/mutual-funds/harvesting`)
 - **Async CAMS / KFintech CAS Import:** Upload PDF (with password), JSON, or CSV statements with live progress tracking, deduplication across re-uploads, consensus PAN holder naming (custom UI edits always take precedence), and automatic valuation/AMFI backfill.
@@ -68,16 +68,16 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **Scheme Deep-Dive (`/mutual-funds/[assetId]`):**
   - Historical **Invested Cost vs. Market Value** curve with `1M`–`ALL` timeframe slices, dynamic **Window Change & Window XIRR** badges, and optional SIP/redemption/IDCW event markers.
   - **NAV vs. Benchmark** chart (Nifty 50 `^NSEI` / Nifty 500 `^CRSLDX` / Sensex `^BSESN`) supporting **Growth counterpart NAV mapping** for IDCW schemes so benchmark comparisons remain apples-to-apples.
-  - **Public Market Equivalent (PME)** benchmark comparison matching exact transaction cash flows, FIFO open-lot breakdown, and a live **What-If Withdrawal Tax Estimator** (units or `₹` to STCG/LTCG preview).
+  - **Public Market Equivalent (PME) & Deep-Dive Navigation:** Match exact scheme cash flows against benchmark indices, inspect open FIFO lots, run a live **What-If Withdrawal Tax Estimator** (units or `₹` to STCG/LTCG preview), and jump straight to the fund's Research page via **Switch to MF Research**.
 - **LTCG Tax Harvesting Workbench:** Identifies strictly eligible `> 12 month` units against annual LTCG exemption headroom alongside an **Upcoming LTCG Calendar** (`30–60` days).
 
 ### 3. Mutual Fund Research & Quant Lab (`/mutual-funds/explore`)
 - **All-India AMFI & Kuvera Screener:** Filter 14,500+ AMFI schemes by Broad/SEBI sub-category, AMC, Plan (`Direct` / `Regular`), Option (`Growth` / `IDCW`), Watchlist, or **My Current Holdings** (synced with top-bar PAN scope), with deep-linkable URL query state across tabs and scheme pages.
 - **Async Viewport Quant Enrichment:** Visible and filtered schemes automatically queue background quant scoring (`TER`, `AUM`, `Fund Manager`, `Volatility`, `KoshX Quant Score`) cached with a 7-day staleness interval so browsing stays responsive.
-- **Quant Factsheet, Rolling Returns & Risk Ratios:** Full scheme factsheet with `1Y/3Y/5Y` rolling return distributions vs. benchmark, `Sharpe`, `Sortino`, `Alpha`, `Beta`, `Max Drawdown`, `Capture Ratios`, **IDCW Payout Sustainability Analysis** (payout frequency, payout `%` of NAV, annual yield consistency), underlying **Stock & Sector Holdings**, and **Portfolio Overlap `%`** against existing holdings.
-- **Multi-Fund Comparator & Historical SIP Backtester:** Compare up to 4 schemes side by side with correlation matrix & normalized performance curves, or backtest historical **Lumpsum / Step-Up SIP** cash flows on real NAV history.
+- **Quant Factsheet, Peer Discovery & Holdings Link:** Full scheme factsheet with `1Y/3Y/5Y` rolling return distributions vs. benchmark, `Sharpe`, `Sortino`, `Alpha`, `Beta`, `Max Drawdown`, `Capture Ratios`, **IDCW Payout Sustainability Analysis** (payout frequency, payout `%` of NAV, annual yield consistency), underlying **Stock & Sector Holdings**, **Portfolio Overlap `%`** against existing holdings, **Top Funds in Same Category** with one-click `+ Compare`, and a **Switch to Portfolio Holding** shortcut when you hold the scheme.
+- **Multi-Fund Comparator & Historical SIP Backtester:** Compare up to 4 schemes side by side with human-readable fund names across **Selected Funds**, **Return Correlation & Stock Overlap Matrix**, **Your Current Portfolio Correlation Matrix**, and normalized performance curves, or backtest historical **Lumpsum / Step-Up SIP** cash flows on real NAV history.
 
-### 4. Gold Ecosystem (`/gold`)
+### 4. Gold (`/gold`)
 - **Unified Gold Valuation & Combined XIRR:** Consolidated 24K-equivalent grams, Total Invested vs. Valuation (`₹` & `%`), and **Combined Gold Portfolio XIRR** plus SGB, Physical Gold, and Gold ETF segment XIRRs.
 - **IBJA 999 vs. My Portfolio Curve (`1M`–`ALL`):** Toggle between **IBJA 999 Rate (`₹/g`)** (with Window Return & CAGR) and **My Portfolio Value vs. Invested Cost** (`1M`, `3M`, `6M`, `1Y`, `3Y`, `5Y`, `ALL`) with Window XIRR (preferences saved per user).
 - **Sovereign Gold Bonds (SGB), Physical Gold & ETFs:** Tracks SGB issue date/price, online subscription discount, semi-annual/quarterly `2.5% p.a.` coupons, 5-year exit eligibility, 8-year tax-free maturity, **True SGB XIRR**, 24K/22K/18K purity & making charges, historical IBJA 999 backfill, and Yahoo Finance ETF NAVs (`HDFCGOLD.NS`).
@@ -92,8 +92,8 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **Goals (`/goals`):** Allocate mutual fund folios, FDs, SGBs, PPF/EPF, or bank accounts toward family goals with funded vs. target progress.
 - **Wealth & Strategy Calculators (`/calculators`):** Dedicated suite for **Lumpsum**, **SIP (+ Lumpsum)**, **SWP (with exportable monthly ledger)**, **IDCW vs. Growth**, **Loan EMI**, **SWP vs. Loan Strategy Comparator** (post-tax corpus retention vs. borrowing cost), and **Buying a Home (via Loan) vs. Renting** (down payment, stamp duty, Sec 24(b) deduction, rent escalation, surplus investing parity, post-exit LTCG/brokerage, inflation-adjusted real wealth, and break-even appreciation rate).
 
-### 7. March 31 FY-End Tracker (`/fy-snapshots`), Nominees (`/nominees`) & Indian Tax Center (`/tax`)
-- **FY-End Net Worth Matrix:** Year-by-year March 31 portfolio & net worth snapshots (consolidated and per-PAN) using strict March 31 LOCF prices/balances, showing YoY growth (`₹` & `%`), fresh capital vs. market gain attribution, and benchmark Nifty 50 / Sensex / India CPI context.
+### 7. FY-Wise Wealth (`/fy-snapshots`), Nominees (`/nominees`) & Indian Tax Center (`/tax`)
+- **FY-Wise Wealth Matrix:** Year-by-year March 31 portfolio & net worth snapshots (consolidated and per-PAN) using strict March 31 LOCF prices/balances, showing YoY growth (`₹` & `%`), fresh capital vs. market gain attribution, and benchmark Nifty 50 / Sensex / India CPI context.
 - **Capital Gains & Dividend Matrix:** Pivot matrix (`FY × Holder`) covering Equity STCG/LTCG, Debt/Sec 50AA STCG/LTCG, and gross IDCW dividends with trade-level drilldown and CSV export.
 - **Income Tax Calculator & Ledger:** Auto-aggregates Capital Gains, IDCW, SGB interest, and FD interest alongside manual inputs (Salary, Pension, Rental with 30% Std Deduction & Sec 24b, Savings Interest with auto `80TTA/80TTB`, Old Regime deductions, brought-forward losses) for side-by-side **Old vs. New Regime** comparisons, **Advance Tax Milestone Tracking** (`15% / 45% / 75% / 100%`), and a **Taxes Paid Ledger** (`TDS / TCS / Advance / Self-Assessment`).
 - **Nominee Registry:** Cross-asset audit highlighting missing nominations across bank accounts, folios, FDs, PPF/EPF, and SGBs with active/exited filtering and inline editing.
@@ -159,7 +159,7 @@ npm run dev
 ## Testing & Verification
 
 ```bash
-# Backend static checks + full pytest suite (67 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Multi-User Auth)
+# Backend static checks + full pytest suite (68 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Smart Action Center, Multi-User Auth)
 cd backend && .venv/bin/ruff check app tests && .venv/bin/pytest -v
 
 # Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build
@@ -175,7 +175,7 @@ koshx/
 ├── backend/
 │   ├── alembic/              # Database schema migrations
 │   ├── app/
-│   │   ├── api/              # FastAPI routers (auth, admin_users, cas, portfolio, wealth, gold, mf_research, tax, sync, system)
+│   │   ├── api/              # FastAPI routers (action_center, auth, admin_users, cas, portfolio, wealth, gold, mf_research, tax, sync, system)
 │   │   ├── engine/           # Pure financial math (XIRR, FIFO, LOCF pricing, SGB, NPS, FD/Loan, MF Quant Lab, Tax Rules)
 │   │   ├── models/           # SQLAlchemy 2.0 async models
 │   │   ├── services/         # CAS parser, Price Sync engine, MF Research, Valuation Cache, Tax Center, Auth, Demo Seed

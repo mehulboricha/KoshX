@@ -379,15 +379,15 @@ async def get_scheme_factsheet(
     )
     if "error" in res:
         raise HTTPException(status_code=404, detail=res["error"])
-    watch = (
+    watch_rows = (
         await db.execute(
-            select(MfWatchlist).where(
-                MfWatchlist.user_id == current_user.id,
-                MfWatchlist.scheme_code == scheme_code.strip(),
-            )
+            select(MfWatchlist.scheme_code).where(MfWatchlist.user_id == current_user.id)
         )
-    ).scalar_one_or_none()
-    res["scheme"]["is_watched"] = watch is not None
+    ).scalars().all()
+    watch_set = set(watch_rows)
+    res["scheme"]["is_watched"] = scheme_code.strip() in watch_set
+    for p in res.get("category_peers") or []:
+        p["is_watched"] = p.get("scheme_code") in watch_set
     return res
 
 

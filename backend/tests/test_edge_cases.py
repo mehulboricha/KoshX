@@ -675,10 +675,18 @@ async def test_gold_etf_seed_edit_and_wealth_crud(db_session: AsyncSession) -> N
         phys_names = {x["name"] for x in gold_all["physical_gold"]}
         assert phys_names == {"Chain 22K", "Bangle 22K"}
 
-        # Syncing benchmarks creates ^NSEI and ^CRSLDX automatically so MF PME computes
+        # Syncing benchmarks creates ^NSEI and ^CRSLDX automatically so MF PME computes,
+        # and ignores internal AMFI MF_GROWTH:* benchmark assets rather than hitting Yahoo.
+        await client.post(
+            "/api/assets",
+            json={"asset_class": "BENCHMARK", "symbol_or_amfi_code": "MF_GROWTH:118968", "name": "HDFC BAF Growth"},
+        )
         from app.services.price_sync import sync_yahoo_assets
 
+        yahoo_urls: list[str] = []
+
         def bench_handler(request: httpx.Request) -> httpx.Response:
+            yahoo_urls.append(str(request.url))
             return httpx.Response(
                 200,
                 json={
@@ -692,7 +700,9 @@ async def test_gold_etf_seed_edit_and_wealth_crud(db_session: AsyncSession) -> N
             )
 
         async with httpx.AsyncClient(transport=httpx.MockTransport(bench_handler)) as yclient:
-            await sync_yahoo_assets(db_session, yclient)
+            _, _, yahoo_errors = await sync_yahoo_assets(db_session, yclient)
+        assert yahoo_errors == []
+        assert all("MF_GROWTH" not in u for u in yahoo_urls)
 
         mf = (await client.post("/api/assets", json={"asset_class": "MF", "symbol_or_amfi_code": "118989", "name": "HDFC Mid Cap", "equity_pct": 100})).json()
         await client.post("/api/transactions", json={"holder_id": h["id"], "asset_id": mf["id"], "date": "2024-01-05", "type": "BUY", "units": 100, "nav_or_price": 150, "amount": 15000})

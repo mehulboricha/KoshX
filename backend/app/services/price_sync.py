@@ -718,16 +718,20 @@ async def sync_mf_assets(
     return assets_updated, prices_inserted, errors
 
 
+_YAHOO_TARGET_FILTERS = (
+    Asset.asset_class.in_(["GOLD_ETF", "EQUITY", "BENCHMARK"]),
+    Asset.symbol_or_amfi_code != "IBJA_999",
+    ~Asset.symbol_or_amfi_code.like("MF_GROWTH:%"),
+)
+
+
 async def sync_yahoo_assets(
     db: AsyncSession,
     client: httpx.AsyncClient,
     progress_cb: SyncProgressCallback | None = None,
 ) -> tuple[int, int, list[str]]:
     await ensure_default_benchmarks(db)
-    assets = (
-        await db.execute(select(Asset).where(Asset.asset_class.in_(["GOLD_ETF", "EQUITY", "BENCHMARK"])))
-    ).scalars().all()
-    targets = [a for a in assets if a.symbol_or_amfi_code != "IBJA_999"]
+    targets = (await db.execute(select(Asset).where(*_YAHOO_TARGET_FILTERS))).scalars().all()
     if not targets:
         return 0, 0, []
 
@@ -984,9 +988,7 @@ async def _source_needs_backfill(db: AsyncSession, key: str) -> bool:
         return any(cnts.get(aid, 0) < 30 and str(code).isdigit() for aid, code in mf_rows)
     if key == "YAHOO":
         y_rows = (
-            await db.execute(
-                select(Asset.id).where(Asset.asset_class.in_(["GOLD_ETF", "EQUITY", "BENCHMARK"]))
-            )
+            await db.execute(select(Asset.id).where(*_YAHOO_TARGET_FILTERS))
         ).scalars().all()
         if not y_rows:
             return False

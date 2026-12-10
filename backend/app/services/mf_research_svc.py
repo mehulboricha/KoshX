@@ -837,10 +837,15 @@ async def build_scheme_factsheet(
 
     # User portfolio awareness: strictly current MF holdings + correlation vs user's active MF holdings
     held_rows = await get_current_held_mf_assets(db, user_id, holder_id=holder_id)
-    is_held = any(
-        a.symbol_or_amfi_code == row.scheme_code or (row.isin_growth and a.isin == row.isin_growth)
-        for a in held_rows
+    held_asset = next(
+        (
+            a
+            for a in held_rows
+            if a.symbol_or_amfi_code == row.scheme_code or (row.isin_growth and a.isin == row.isin_growth)
+        ),
+        None,
     )
+    is_held = held_asset is not None
 
     held_correlations: list[dict[str, Any]] = []
     if held_rows and fund_series.dates:
@@ -889,11 +894,47 @@ async def build_scheme_factsheet(
         holdings_analytics["as_of_date"] = row.holdings_json.get("as_of_date")
         holdings_analytics["source"] = row.holdings_json.get("source")
 
+    # Top Peers in the exact same SEBI category (same plan & option) for instant comparison
+    peer_stmt = select(MfCatalog).where(
+        MfCatalog.scheme_code != row.scheme_code,
+        MfCatalog.plan == row.plan,
+        MfCatalog.option == row.option,
+        ~MfCatalog.scheme_name.ilike("%segregated portfolio%"),
+        ~MfCatalog.scheme_name.ilike("%Fixed Maturity Plan%"),
+        ~MfCatalog.scheme_name.ilike("% FMP %"),
+        ~MfCatalog.scheme_name.ilike("%Fixed Term Plan%"),
+    )
+    if row.sebi_category:
+        peer_stmt = peer_stmt.where(MfCatalog.sebi_category == row.sebi_category)
+    elif row.broad_category:
+        peer_stmt = peer_stmt.where(MfCatalog.broad_category == row.broad_category)
+
+    peer_rows = (
+        await db.execute(
+            peer_stmt.order_by(
+                MfCatalog.quant_score.desc().nulls_last(),
+                MfCatalog.return_3y.desc().nulls_last(),
+                MfCatalog.aum_cr.desc().nulls_last(),
+                MfCatalog.return_1y.desc().nulls_last(),
+            ).limit(8)
+        )
+    ).scalars().all()
+    held_codes_set = {a.symbol_or_amfi_code for a in held_rows if a.symbol_or_amfi_code}
+    held_isins_set = {a.isin for a in held_rows if a.isin}
+    category_peers = [
+        _serialize_catalog_row(
+            p,
+            is_held=(p.scheme_code in held_codes_set or (p.isin_growth in held_isins_set if p.isin_growth else False)),
+        )
+        for p in peer_rows
+    ]
+
     await db.commit()
     details = row.details_json or {}
 
     return {
         "scheme": _serialize_catalog_row(row, is_held=is_held),
+        "held_asset_id": held_asset.id if held_asset else None,
         "benchmark_name": bench_name,
         "is_total_return_adjusted": is_total_return_adjusted,
         "meta": {
@@ -930,6 +971,7 @@ async def build_scheme_factsheet(
         "chart_series": stats.chart_series,
         "holdings": holdings_analytics,
         "held_portfolio_fit": held_correlations[:8],
+        "category_peers": category_peers,
     }
 
 

@@ -136,7 +136,7 @@ function MutualFundExploreInner() {
   const sentEnrichSessionRef = React.useRef<Set<string>>(new Set());
 
   // Factsheet state backed by ?code=
-  const activeCode = searchParams.get("code") || "122639";
+  const activeCode = searchParams.get("code") || searchParams.get("scheme") || "122639";
   const [factsheet, setFactsheet] = React.useState<MfFactsheetResponse | null>(null);
   const [loadingFactsheet, setLoadingFactsheet] = React.useState(false);
   const [factsheetErr, setFactsheetErr] = React.useState<string | null>(null);
@@ -168,7 +168,7 @@ function MutualFundExploreInner() {
   // Backtest state
   const [btCode, setBtCode] = React.useState<string>(activeCode);
   React.useEffect(() => {
-    const paramCode = searchParams.get("code");
+    const paramCode = searchParams.get("code") || searchParams.get("scheme");
     if (paramCode) setBtCode(paramCode);
   }, [searchParams]);
   const [btMode, setBtMode] = React.useState<"SIP" | "LUMPSUM">("SIP");
@@ -179,6 +179,47 @@ function MutualFundExploreInner() {
   const [btRes, setBtRes] = React.useState<MfBacktestResponse | null>(null);
   const [btBusy, setBtBusy] = React.useState(false);
   const [btErr, setBtErr] = React.useState<string | null>(null);
+
+  // Cache AMFI code -> scheme_name so badges & selectors show human-friendly fund names everywhere
+  const [schemeNamesCache, setSchemeNamesCache] = React.useState<Record<string, string>>({});
+  React.useEffect(() => {
+    const additions: Record<string, string> = {};
+    for (const s of schemes) {
+      if (s.scheme_code && s.scheme_name) additions[s.scheme_code] = s.scheme_name;
+    }
+    if (factsheet?.scheme?.scheme_code && factsheet.scheme.scheme_name) {
+      additions[factsheet.scheme.scheme_code] = factsheet.scheme.scheme_name;
+    }
+    for (const p of factsheet?.category_peers ?? []) {
+      if (p.scheme_code && p.scheme_name) additions[p.scheme_code] = p.scheme_name;
+    }
+    for (const f of factsheet?.held_portfolio_fit ?? []) {
+      if (f.scheme_code && f.scheme_name) additions[f.scheme_code] = f.scheme_name;
+    }
+    if (factsheet?.growth_counterpart?.scheme_code && factsheet.growth_counterpart.scheme_name) {
+      additions[factsheet.growth_counterpart.scheme_code] = factsheet.growth_counterpart.scheme_name;
+    }
+    for (const s of compareData?.schemes ?? []) {
+      if (s.scheme_code && s.scheme_name) additions[s.scheme_code] = s.scheme_name;
+    }
+    for (const s of heldOverlap?.schemes ?? []) {
+      if (s.scheme_code && s.scheme_name) additions[s.scheme_code] = s.scheme_name;
+    }
+    if (btRes?.scheme_code && btRes.scheme_name) {
+      additions[btRes.scheme_code] = btRes.scheme_name;
+    }
+    if (Object.keys(additions).length === 0) return;
+    setSchemeNamesCache((prev) => {
+      let changed = false;
+      for (const [k, v] of Object.entries(additions)) {
+        if (prev[k] !== v) {
+          changed = true;
+          break;
+        }
+      }
+      return changed ? { ...prev, ...additions } : prev;
+    });
+  }, [schemes, factsheet, compareData, heldOverlap, btRes]);
 
   const loadFilters = React.useCallback(async () => {
     try {
@@ -1317,7 +1358,17 @@ function MutualFundExploreInner() {
                         {factsheet.scheme.latest_nav !== null ? `₹${factsheet.scheme.latest_nav.toFixed(4)}` : "—"}
                       </p>
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex flex-wrap justify-end gap-1.5">
+                      {factsheet.held_asset_id && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => router.push(`/mutual-funds/${factsheet.held_asset_id}`)}
+                        >
+                          <TrendingUp className="h-3.5 w-3.5 text-emerald-400" />
+                          Switch to Portfolio Holding
+                        </Button>
+                      )}
                       <Button size="sm" variant="outline" onClick={() => toggleWatchlist(factsheet.scheme)}>
                         <Star className={cn("h-3.5 w-3.5", factsheet.scheme.is_watched && "fill-amber-400 text-amber-400")} />
                         {factsheet.scheme.is_watched ? "Watched" : "Watch"}
@@ -2101,6 +2152,131 @@ function MutualFundExploreInner() {
                   </CardContent>
                 </Card>
               </div>
+
+              {/* Top Category Peers & Quick Compare */}
+              {(factsheet.category_peers?.length ?? 0) > 0 && (
+                <Card>
+                  <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="flex items-center gap-1.5">
+                        <GitCompare className="h-4 w-4 text-emerald-500" />
+                        Top Funds in {factsheet.scheme.sebi_category || factsheet.scheme.broad_category || "Same Category"}
+                      </CardTitle>
+                      <CardDescription>
+                        Same category, plan ({factsheet.scheme.plan}) &amp; option ({factsheet.scheme.option}) ranked by Quant Score &amp; 3Y CAGR
+                      </CardDescription>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        const base = factsheet.scheme.scheme_code;
+                        const others = compareCodes.filter((c) => c !== base);
+                        const targets = others.length >= 1
+                          ? [base, ...others].slice(0, 4)
+                          : [base, ...factsheet.category_peers!.slice(0, 2).map((p) => p.scheme_code)];
+                        runCompare(targets);
+                      }}
+                    >
+                      <GitCompare className="h-3.5 w-3.5 text-emerald-400" />
+                      {compareCodes.some((c) => c !== factsheet.scheme.scheme_code)
+                        ? `Compare Selected (${Math.min(4, 1 + compareCodes.filter((c) => c !== factsheet.scheme.scheme_code).length)})`
+                        : "Compare Top 3 in Category"}
+                    </Button>
+                  </CardHeader>
+                  <CardContent className="p-0 overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="border-y border-[var(--border)] text-[var(--muted-foreground)]">
+                        <tr>
+                          <th className="px-4 py-2 text-left font-medium">Scheme</th>
+                          <th className="px-3 py-2 text-right font-medium">1Y</th>
+                          <th className="px-3 py-2 text-right font-medium">3Y CAGR</th>
+                          <th className="px-3 py-2 text-right font-medium">5Y CAGR</th>
+                          <th className="px-3 py-2 text-right font-medium">TER</th>
+                          <th className="px-3 py-2 text-right font-medium">AUM</th>
+                          <th className="px-3 py-2 text-right font-medium">Quant Score</th>
+                          <th className="px-4 py-2 text-right font-medium">Compare</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {factsheet.category_peers!.map((peer) => {
+                          const inCmp = compareCodes.includes(peer.scheme_code);
+                          return (
+                            <tr key={peer.scheme_code} className="hover:bg-[var(--muted)]/30">
+                              <td className="px-4 py-2.5 max-w-[320px]">
+                                <button
+                                  type="button"
+                                  onClick={() => openFactsheet(peer.scheme_code)}
+                                  className="text-left font-medium hover:text-emerald-400 hover:underline truncate block max-w-full cursor-pointer"
+                                  title={peer.scheme_name}
+                                >
+                                  {peer.scheme_name}
+                                </button>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px] text-[var(--muted-foreground)]">
+                                  <span className="font-mono-num">{peer.scheme_code}</span>
+                                  {peer.amc && <span>• {peer.amc}</span>}
+                                  {peer.is_held && <Badge variant="emerald">Held</Badge>}
+                                </div>
+                              </td>
+                              <td className={cn("px-3 py-2.5 text-right font-mono-num", (peer.return_1y ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500")}>
+                                {fmtPct(peer.return_1y)}
+                              </td>
+                              <td className={cn("px-3 py-2.5 text-right font-mono-num", (peer.return_3y ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500")}>
+                                {fmtPct(peer.return_3y)}
+                              </td>
+                              <td className={cn("px-3 py-2.5 text-right font-mono-num", (peer.return_5y ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500")}>
+                                {fmtPct(peer.return_5y)}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono-num text-[var(--muted-foreground)]">
+                                {peer.expense_ratio !== null ? `${peer.expense_ratio.toFixed(2)}%` : "—"}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono-num text-[var(--muted-foreground)]">
+                                {peer.aum_cr !== null ? `₹${Math.round(peer.aum_cr).toLocaleString("en-IN")} Cr` : "—"}
+                              </td>
+                              <td className="px-3 py-2.5 text-right font-mono-num">
+                                {peer.quant_score !== null ? (
+                                  <Badge variant={peer.quant_score >= 70 ? "emerald" : peer.quant_score >= 50 ? "amber" : "outline"}>
+                                    {Math.round(peer.quant_score)}/100
+                                  </Badge>
+                                ) : (
+                                  <span className="text-[var(--muted-foreground)]">—</span>
+                                )}
+                              </td>
+                              <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    variant={inCmp ? "secondary" : "outline"}
+                                    onClick={() => {
+                                      // Ensure current scheme stays in compare queue when adding peer
+                                      const base = factsheet.scheme.scheme_code;
+                                      if (!compareCodes.includes(base) && !inCmp && compareCodes.length < 3) {
+                                        updateSearchParams({ codes: [base, ...compareCodes, peer.scheme_code].join(",") }, "replace");
+                                      } else {
+                                        toggleCompareCode(peer.scheme_code);
+                                      }
+                                    }}
+                                  >
+                                    {inCmp ? "✓ Selected" : "+ Select"}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    title={`Compare ${factsheet.scheme.scheme_name} vs ${peer.scheme_name}`}
+                                    onClick={() => runCompare([factsheet.scheme.scheme_code, peer.scheme_code])}
+                                  >
+                                    vs This
+                                  </Button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </CardContent>
+                </Card>
+              )}
             </>
           )}
         </div>
@@ -2116,12 +2292,28 @@ function MutualFundExploreInner() {
                 {compareCodes.length === 0 ? (
                   <span className="text-[var(--muted-foreground)]">Select 2–4 schemes from Screener checkboxes</span>
                 ) : (
-                  compareCodes.map((c) => (
-                    <Badge key={c} variant="outline" className="gap-1.5">
-                      {c}
-                      <button type="button" onClick={() => toggleCompareCode(c)} className="text-rose-400 cursor-pointer">×</button>
-                    </Badge>
-                  ))
+                  compareCodes.map((c) => {
+                    const label = schemeNamesCache[c];
+                    return (
+                      <Badge key={c} variant="outline" className="gap-1.5 max-w-[260px]" title={label ? `${label} (${c})` : `AMFI ${c}`}>
+                        <button
+                          type="button"
+                          onClick={() => openFactsheet(c)}
+                          className="truncate hover:text-emerald-400 cursor-pointer text-left"
+                        >
+                          {label || c}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleCompareCode(c)}
+                          className="text-rose-400 shrink-0 cursor-pointer"
+                          aria-label={`Remove ${label || c}`}
+                        >
+                          ×
+                        </button>
+                      </Badge>
+                    );
+                  })
                 )}
               </div>
               <Button size="sm" disabled={compareBusy || compareCodes.length < 2} onClick={() => runCompare()}>
@@ -2203,7 +2395,13 @@ function MutualFundExploreInner() {
                       <tr>
                         <th className="px-4 py-2 text-left font-sans">Fund</th>
                         {compareData.schemes.map((s) => (
-                          <th key={s.scheme_code} className="px-4 py-2 text-right">{s.scheme_code}</th>
+                          <th
+                            key={s.scheme_code}
+                            title={`${s.scheme_name} (${s.scheme_code})`}
+                            className="px-3 py-2 text-right font-sans min-w-[120px] max-w-[180px] whitespace-normal leading-tight"
+                          >
+                            {s.scheme_name}
+                          </th>
                         ))}
                       </tr>
                     </thead>
@@ -2247,7 +2445,13 @@ function MutualFundExploreInner() {
                     <tr>
                       <th className="px-4 py-2 text-left font-sans">Owned Scheme</th>
                       {heldOverlap.schemes.map((s) => (
-                        <th key={s.scheme_code} className="px-4 py-2 text-right">{s.scheme_code}</th>
+                        <th
+                          key={s.scheme_code}
+                          title={`${s.scheme_name} (${s.scheme_code})`}
+                          className="px-3 py-2 text-right font-sans min-w-[115px] max-w-[165px] whitespace-normal leading-tight"
+                        >
+                          {s.scheme_name}
+                        </th>
                       ))}
                     </tr>
                   </thead>
@@ -2297,6 +2501,11 @@ function MutualFundExploreInner() {
                     placeholder="e.g. 122639"
                     className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-xs font-mono-num"
                   />
+                  {schemeNamesCache[btCode.trim()] && (
+                    <p className="text-[11px] text-emerald-400 truncate" title={schemeNamesCache[btCode.trim()]}>
+                      {schemeNamesCache[btCode.trim()]}
+                    </p>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {(["SIP", "LUMPSUM"] as const).map((m) => (

@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { type ColumnDef } from "@tanstack/react-table";
-import { ArrowLeft, Calculator, Eye, EyeOff, RefreshCw } from "lucide-react";
+import { ArrowLeft, Calculator, Compass, Eye, EyeOff, RefreshCw } from "lucide-react";
 import { EChartBox } from "@/components/charts/echart-box";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
@@ -670,7 +670,7 @@ export default function MfDeepDivePage() {
 
   return (
     <AppShell onDataMutated={load}>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link href="/mutual-funds">
             <Button variant="ghost" size="sm">
@@ -683,6 +683,14 @@ export default function MfDeepDivePage() {
             {data?.asset.amc ?? ""} &bull; AMFI {data?.asset.amfi_code} &bull; Latest NAV ₹{data?.asset.latest_nav.toFixed(2)}
           </p>
         </div>
+        {data?.asset.asset_class === "MF" && /^\d+$/.test(data.asset.amfi_code) && (
+          <Link href={`/mutual-funds/explore?tab=factsheet&code=${encodeURIComponent(data.asset.amfi_code)}`}>
+            <Button size="sm" variant="outline" className="gap-1.5">
+              <Compass className="h-3.5 w-3.5 text-emerald-400" />
+              Switch to MF Research
+            </Button>
+          </Link>
+        )}
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">

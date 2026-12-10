@@ -38,22 +38,60 @@ import { seedDemoData, triggerSyncAll, type JobStatusResponse } from "@/lib/api"
 import { getIndianFY } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-const NAV_ITEMS = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/mutual-funds", label: "Mutual Funds", icon: TrendingUp },
-  { href: "/mutual-funds/explore", label: "MF Research", icon: Compass },
-  { href: "/mutual-funds/harvesting", label: "LTCG Harvesting", icon: Scissors },
-  { href: "/gold", label: "Gold & SGB", icon: Coins },
-  { href: "/bank-accounts", label: "Bank Accounts", icon: Wallet },
-  { href: "/fixed-deposits", label: "Fixed Deposits & PPF", icon: Landmark },
-  { href: "/nps", label: "NPS", icon: Briefcase },
-  { href: "/loans", label: "Loans", icon: CreditCard },
-  { href: "/goals", label: "Goals", icon: Target },
-  { href: "/calculators", label: "Calculators", icon: Calculator },
-  { href: "/fy-snapshots", label: "FY-End Mar 31", icon: CalendarClock },
-  { href: "/nominees", label: "Nominee Matrix", icon: UserCheck },
-  { href: "/tax", label: "Tax Center", icon: ReceiptIndianRupee },
-  { href: "/settings", label: "Settings & Sync", icon: Settings },
+interface NavItem {
+  href: string;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  adminOnly?: boolean;
+}
+
+interface NavGroup {
+  section?: string;
+  items: NavItem[];
+}
+
+const NAV_GROUPS: NavGroup[] = [
+  {
+    items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard }],
+  },
+  {
+    section: "Holdings",
+    items: [
+      { href: "/mutual-funds", label: "Mutual Funds", icon: TrendingUp },
+      { href: "/gold", label: "Gold", icon: Coins },
+      { href: "/nps", label: "NPS", icon: Briefcase },
+      { href: "/fixed-deposits", label: "Fixed Deposits & PPF", icon: Landmark },
+      { href: "/bank-accounts", label: "Bank Accounts", icon: Wallet },
+    ],
+  },
+  {
+    section: "Liabilities",
+    items: [{ href: "/loans", label: "Loans", icon: CreditCard }],
+  },
+  {
+    section: "Other",
+    items: [
+      { href: "/mutual-funds/explore", label: "MF Research", icon: Compass },
+      { href: "/calculators", label: "Calculators", icon: Calculator },
+      { href: "/goals", label: "Goals", icon: Target },
+      { href: "/nominees", label: "Nominee Matrix", icon: UserCheck },
+    ],
+  },
+  {
+    section: "Tax",
+    items: [
+      { href: "/mutual-funds/harvesting", label: "LTCG Harvesting", icon: Scissors },
+      { href: "/tax", label: "Tax Center", icon: ReceiptIndianRupee },
+      { href: "/fy-snapshots", label: "FY-Wise Wealth", icon: CalendarClock },
+    ],
+  },
+  {
+    section: "Account",
+    items: [
+      { href: "/users", label: "Users", icon: Users, adminOnly: true },
+      { href: "/settings", label: "Settings", icon: Settings },
+    ],
+  },
 ];
 
 export function AppShell({
@@ -72,15 +110,14 @@ export function AppShell({
   const [syncProgress, setSyncProgress] = React.useState<JobStatusResponse | null>(null);
   const [seeding, setSeeding] = React.useState(false);
 
-  const navItems = React.useMemo(() => {
-    if (user?.role === "ADMIN") {
-      const idx = NAV_ITEMS.findIndex((i) => i.href === "/settings");
-      const copy = [...NAV_ITEMS];
-      copy.splice(idx >= 0 ? idx : copy.length, 0, { href: "/users", label: "Users", icon: Users });
-      return copy;
-    }
-    return NAV_ITEMS;
-  }, [user?.role]);
+  const navGroups = React.useMemo(
+    () =>
+      NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((item) => !item.adminOnly || user?.role === "ADMIN"),
+      })).filter((g) => g.items.length > 0),
+    [user?.role],
+  );
 
   if (authLoading || !authenticated) {
     return (
@@ -135,34 +172,45 @@ export function AppShell({
         </div>
 
         <nav className="flex md:flex-col gap-1 overflow-x-auto p-2.5 flex-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active =
-              item.href === "/"
-                ? pathname === "/"
-                : item.href === "/mutual-funds"
-                  ? pathname === "/mutual-funds" ||
-                    (pathname.startsWith("/mutual-funds/") && !pathname.startsWith("/mutual-funds/harvesting"))
-                  : pathname.startsWith(item.href);
+          {navGroups.map((group, gi) => (
+            <div key={group.section ?? `group-${gi}`} className="flex md:flex-col gap-1 shrink-0">
+              {group.section && (
+                <div className="hidden md:block px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]/75">
+                  {group.section}
+                </div>
+              )}
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active =
+                  item.href === "/"
+                    ? pathname === "/"
+                    : item.href === "/mutual-funds"
+                      ? pathname === "/mutual-funds" ||
+                        (pathname.startsWith("/mutual-funds/") &&
+                          !pathname.startsWith("/mutual-funds/harvesting") &&
+                          !pathname.startsWith("/mutual-funds/explore"))
+                      : pathname.startsWith(item.href);
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={cn(
-                  "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors",
-                  active
-                    ? "bg-emerald-500/15 text-emerald-500"
-                    : "text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]",
-                )}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {item.label}
-                </span>
-              </Link>
-            );
-          })}
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={cn(
+                      "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "bg-emerald-500/15 text-emerald-500"
+                        : "text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]",
+                    )}
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {item.label}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {user && (

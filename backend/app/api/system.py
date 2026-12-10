@@ -255,7 +255,7 @@ async def export_my_user_data(
     ).scalars().all()
 
     settings_out: dict[str, Any] = {}
-    for base_key in ("target_allocation", "india_cpi_by_fy"):
+    for base_key in ("target_allocation", "india_cpi_by_fy", "action_center_read"):
         row = await db.get(AppSetting, f"{base_key}:u{current_user.id}")
         if row is None and current_user.id == 1:
             row = await db.get(AppSetting, base_key)

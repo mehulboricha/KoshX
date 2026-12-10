@@ -137,7 +137,14 @@ async def ensure_valuation_cache(
         _, fy_end = fy_bounds(fy)
         if grid_start <= fy_end <= as_of and fy_end not in sample_dates:
             sample_dates.append(fy_end)
-    sample_dates.sort()
+    existing_dates = set(
+        (
+            await db.execute(
+                select(DailyValuationCache.date).where(DailyValuationCache.date >= grid_start).distinct()
+            )
+        ).scalars().all()
+    )
+    sample_dates = sorted(set(sample_dates) | existing_dates)
 
     now_utc = datetime.now(UTC)
     existing_keys = set(
@@ -226,18 +233,16 @@ async def compute_pan_timeline(
         select(
             DailyValuationCache.date,
             DailyValuationCache.holder_id,
-            func.sum(DailyValuationCache.market_value),
-            func.sum(DailyValuationCache.invested_value),
+            DailyValuationCache.asset_id,
+            DailyValuationCache.market_value,
+            DailyValuationCache.invested_value,
         )
         .where(
             DailyValuationCache.date <= as_of,
             DailyValuationCache.holder_id.in_(scoped_holder_ids),
         )
-        .group_by(DailyValuationCache.date, DailyValuationCache.holder_id)
-        .order_by(DailyValuationCache.date)
+        .order_by(DailyValuationCache.date, DailyValuationCache.holder_id, DailyValuationCache.asset_id)
     )
-    if start_date is not None:
-        stmt = stmt.where(DailyValuationCache.date >= start_date)
 
     rows = (await db.execute(stmt)).all()
 
@@ -300,15 +305,42 @@ async def compute_pan_timeline(
         )
 
     by_date: dict[date, dict[str, Any]] = {}
-    for dt, hid, mkt, inv in rows:
-        if dt not in by_date:
-            by_date[dt] = {"date": dt.isoformat(), "consolidated": 0.0, "invested": 0.0, "holders": {}, "holders_mkt": {}}
-        val = float(round(Decimal(str(mkt or 0)), 2))
-        cost = float(round(Decimal(str(inv or 0)), 2))
-        by_date[dt]["holders"][str(hid)] = val
-        by_date[dt]["holders_mkt"][str(hid)] = val
-        by_date[dt]["consolidated"] = round(by_date[dt]["consolidated"] + val, 2)
-        by_date[dt]["invested"] = round(by_date[dt]["invested"] + cost, 2)
+    pair_state: dict[tuple[int, int], tuple[Decimal, Decimal]] = {}
+    holder_mkt_acc: dict[int, Decimal] = defaultdict(Decimal)
+    holder_inv_acc: dict[int, Decimal] = defaultdict(Decimal)
+
+    idx_r = 0
+    n_rows = len(rows)
+    while idx_r < n_rows:
+        dt = rows[idx_r][0]
+        while idx_r < n_rows and rows[idx_r][0] == dt:
+            _, hid, aid, mkt, inv = rows[idx_r]
+            m_dec = Decimal(str(mkt or 0))
+            i_dec = Decimal(str(inv or 0))
+            old_m, old_i = pair_state.get((hid, aid), (Decimal("0"), Decimal("0")))
+            holder_mkt_acc[hid] += m_dec - old_m
+            holder_inv_acc[hid] += i_dec - old_i
+            pair_state[(hid, aid)] = (m_dec, i_dec)
+            idx_r += 1
+
+        if start_date is None or dt >= start_date:
+            holders_map: dict[str, float] = {}
+            holders_mkt_map: dict[str, float] = {}
+            tot_mkt = Decimal("0")
+            tot_inv = Decimal("0")
+            for h in holders:
+                hv = float(round(holder_mkt_acc[h.id], 2))
+                holders_map[str(h.id)] = hv
+                holders_mkt_map[str(h.id)] = hv
+                tot_mkt += holder_mkt_acc[h.id]
+                tot_inv += holder_inv_acc[h.id]
+            by_date[dt] = {
+                "date": dt.isoformat(),
+                "consolidated": float(round(tot_mkt, 2)),
+                "invested": float(round(tot_inv, 2)),
+                "holders": holders_map,
+                "holders_mkt": holders_mkt_map,
+            }
 
     # If there are no market-linked cache rows yet, build weekly grid from earliest wealth/bank/FD/loan date
     if not by_date and holders:

@@ -1189,15 +1189,21 @@ export interface TaxSummaryResponse {
   }>;
 }
 
+export interface ActionCenterAlert {
+  id: string;
+  category: string;
+  severity: "emerald" | "amber" | "rose";
+  title: string;
+  detail: string;
+  href: string;
+  read_at?: string;
+}
+
 export interface ActionCenterResponse {
   count: number;
-  alerts: Array<{
-    category: string;
-    severity: "emerald" | "amber" | "rose";
-    title: string;
-    detail: string;
-    href: string;
-  }>;
+  alerts: ActionCenterAlert[];
+  read_count: number;
+  read_alerts: ActionCenterAlert[];
 }
 
 export const fetchTaxRules = () => apiFetch<TaxRuleRecord[]>("/tax/rules");
@@ -1306,6 +1312,18 @@ export const fetchCapitalGainsMatrix = (holderId?: number | null) =>
   );
 export const fetchActionCenter = (holderId?: number | null) =>
   apiFetch<ActionCenterResponse>(`/action-center${holderId ? `?holder_id=${holderId}` : ""}`);
+
+export const markActionCenterRead = (alertIds: string[]) =>
+  apiFetch<{ ok: boolean; read_ids: string[] }>("/action-center/read", {
+    method: "POST",
+    body: JSON.stringify({ alert_ids: alertIds }),
+  });
+
+export const markActionCenterUnread = (alertIds: string[]) =>
+  apiFetch<{ ok: boolean; read_ids: string[] }>("/action-center/unread", {
+    method: "POST",
+    body: JSON.stringify({ alert_ids: alertIds }),
+  });
 
 export interface AuthUser {
   id: number;
@@ -1628,6 +1646,7 @@ export interface IdcwAnalysis {
 
 export interface MfFactsheetResponse {
   scheme: MfCatalogScheme;
+  held_asset_id?: number | null;
   benchmark_name: string;
   is_total_return_adjusted?: boolean;
   meta: {
@@ -1704,6 +1723,7 @@ export interface MfFactsheetResponse {
     stock_overlap_pct: number | null;
     common_stocks_count: number;
   }>;
+  category_peers?: MfCatalogScheme[];
 }
 
 export interface MfBacktestResponse {

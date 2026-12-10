@@ -329,3 +329,62 @@ async def test_preferences_window_xirr_and_gold_timeframes(db_session: AsyncSess
         dd = (await client.get(f"/api/mutual-funds/{mf_asset_id}/deep-dive")).json()
         assert "cash_flows" in dd
         assert len(dd["cash_flows"]) >= 1
+
+
+@pytest.mark.asyncio
+async def test_pan_timeline_no_dip_on_sparse_partial_cache_dates(db_session: AsyncSession) -> None:
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from sqlalchemy import delete
+
+    from app.models import Asset, DailyValuationCache, Holder, PriceHistory, Transaction
+    from app.services.valuation_cache import compute_pan_timeline, ensure_valuation_cache
+
+    today = today_ist()
+    d0 = today - timedelta(days=20)
+    d_mid = today - timedelta(days=2)
+
+    u = User(email="nodip@koshx.local", name="No Dip", password_hash="x", role="USER", is_active=True)
+    db_session.add(u)
+    await db_session.flush()
+    h = Holder(user_id=u.id, name="Holder A", pan="NODIP1234A")
+    a1 = Asset(asset_class="MF", symbol_or_amfi_code="880001", name="Scheme One")
+    a2 = Asset(asset_class="MF", symbol_or_amfi_code="880002", name="Scheme Two")
+    db_session.add_all([h, a1, a2])
+    await db_session.flush()
+
+    db_session.add_all([
+        PriceHistory(asset_id=a1.id, date=d0, price=Decimal("100"), source="AMFI"),
+        PriceHistory(asset_id=a1.id, date=today, price=Decimal("105"), source="AMFI"),
+        PriceHistory(asset_id=a2.id, date=d0, price=Decimal("100"), source="AMFI"),
+        PriceHistory(asset_id=a2.id, date=today, price=Decimal("105"), source="AMFI"),
+        Transaction(holder_id=h.id, asset_id=a1.id, folio_or_ref="F1", date=d0, type="BUY", units=Decimal("1000"), nav_or_price=Decimal("100"), amount=Decimal("100000")),
+        Transaction(holder_id=h.id, asset_id=a2.id, folio_or_ref="F2", date=d0, type="BUY", units=Decimal("2000"), nav_or_price=Decimal("100"), amount=Decimal("200000")),
+    ])
+    await db_session.commit()
+
+    await ensure_valuation_cache(db_session, end_date=today)
+    # Inject a partial-asset cache date on d_mid for ONLY a1 (simulating single-asset invalidation/day sync)
+    await db_session.execute(
+        delete(DailyValuationCache).where(DailyValuationCache.date == d_mid)
+    )
+    db_session.add(
+        DailyValuationCache(
+            holder_id=h.id,
+            asset_id=a1.id,
+            date=d_mid,
+            units=Decimal("1000"),
+            nav_or_price=Decimal("100"),
+            invested_value=Decimal("100000"),
+            market_value=Decimal("100000"),
+            unrealized_gain=Decimal("0"),
+        )
+    )
+    await db_session.commit()
+
+    tl = await compute_pan_timeline(db_session, timeframe="ALL", user_id=u.id)
+    vals = [pt["consolidated"] for pt in tl["series"]]
+    # Total market value starts >= 300,000 and must NEVER plunge to 100,000 on d_mid
+    assert min(vals) >= 300000.0
+    assert max(vals) >= 315000.0

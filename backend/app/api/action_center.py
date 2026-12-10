@@ -4,18 +4,48 @@ from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_holder_owned, get_current_user
 from app.api.wealth import get_nominee_matrix, list_bank_accounts, list_fixed_deposits
 from app.database import get_db
-from app.engine.tax_rules import get_fy, today_ist
-from app.models import Holder, User
+from app.engine.tax_rules import get_fy, now_ist, today_ist
+from app.models import AppSetting, Holder, User
 from app.services.portfolio import compute_gold_summary, compute_ltcg_harvesting
 from app.services.tax_center import compute_holder_tax_summary
 
 router = APIRouter(tags=["action-center"])
+
+
+class AlertReadStatePayload(BaseModel):
+    alert_ids: list[str] = Field(min_length=1)
+
+
+def _read_setting_key(user_id: int) -> str:
+    return f"action_center_read:u{user_id}"
+
+
+async def _get_read_map(db: AsyncSession, user_id: int) -> dict[str, str]:
+    row = await db.get(AppSetting, _read_setting_key(user_id))
+    if not row or not isinstance(row.value_json, dict):
+        return {}
+    raw = row.value_json.get("read")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): str(v) for k, v in raw.items() if k}
+
+
+async def _set_read_map(db: AsyncSession, user_id: int, read_map: dict[str, str]) -> None:
+    key = _read_setting_key(user_id)
+    row = await db.get(AppSetting, key)
+    payload = {"read": read_map}
+    if row:
+        row.value_json = payload
+    else:
+        db.add(AppSetting(key=key, value_json=payload))
+    await db.commit()
 
 
 @router.get("/action-center")
@@ -27,6 +57,7 @@ async def get_action_center(
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
     as_of = today_ist()
+    scope = "all" if holder_id is None else f"h{holder_id}"
     alerts: list[dict[str, Any]] = []
 
     # 1. FD Maturities (next 30 days) & DICGC ₹5L Bank Concentration Warnings
@@ -39,6 +70,7 @@ async def get_action_center(
     for fd in fds_data["deposits"]:
         if not fd["is_closed"] and 0 <= fd["days_to_maturity"] <= 30:
             alerts.append({
+                "id": f"fd_maturity:{fd['id']}:{fd['maturity_date']}",
                 "category": "FD_MATURITY",
                 "severity": "amber",
                 "title": f"FD Maturing in {fd['days_to_maturity']} days",
@@ -47,6 +79,7 @@ async def get_action_center(
             })
     for warn in fds_data["dicgc_warnings"]:
         alerts.append({
+            "id": f"dicgc:{warn['holder_id']}:{warn['bank']}",
             "category": "DICGC_LIMIT",
             "severity": "rose",
             "title": f"DICGC ₹5L Limit Exceeded at {warn['bank']}",
@@ -60,6 +93,7 @@ async def get_action_center(
         prem_dt = date.fromisoformat(sgb["premature_redemption_start"])
         if sgb["is_premature_eligible"]:
             alerts.append({
+                "id": f"sgb_eligible:{sgb['tx_id']}:{sgb['symbol']}",
                 "category": "SGB_REDEMPTION",
                 "severity": "emerald",
                 "title": f"SGB 5Y Redemption Eligible: {sgb['symbol']}",
@@ -68,6 +102,7 @@ async def get_action_center(
             })
         elif 0 <= (prem_dt - as_of).days <= 60:
             alerts.append({
+                "id": f"sgb_upcoming:{sgb['tx_id']}:{sgb['symbol']}",
                 "category": "SGB_REDEMPTION",
                 "severity": "amber",
                 "title": f"SGB 5Y Window Opening Soon: {sgb['symbol']}",
@@ -79,6 +114,7 @@ async def get_action_center(
     harv = await compute_ltcg_harvesting(db, holder_id=holder_id, eval_date=as_of, upcoming_days=60, user_id=current_user.id)
     if harv["upcoming_ltcg_lots"]:
         alerts.append({
+            "id": f"upcoming_ltcg:{scope}",
             "category": "UPCOMING_LTCG",
             "severity": "emerald",
             "title": f"{len(harv['upcoming_ltcg_lots'])} MF Lots Turning LTCG Soon",
@@ -95,6 +131,7 @@ async def get_action_center(
         ]
         if missing_mar31:
             alerts.append({
+                "id": f"march31:{mar31.isoformat()}:{scope}",
                 "category": "MARCH_31_REMINDER",
                 "severity": "amber",
                 "title": "March 31 Bank Balance Snapshot Reminder",
@@ -115,6 +152,7 @@ async def get_action_center(
             due_dt = date.fromisoformat(m["due_date"])
             if m["shortfall"] > 0 and (m["status"] == "DUE" or 0 <= (due_dt - as_of).days <= 21):
                 alerts.append({
+                    "id": f"advance_tax:{fy}:{m['milestone']}:{h.id}",
                     "category": "ADVANCE_TAX",
                     "severity": "rose" if m["status"] == "DUE" else "amber",
                     "title": f"Advance Tax {m['milestone']} ({h.name})",
@@ -126,6 +164,7 @@ async def get_action_center(
     nom = await get_nominee_matrix(holder_id=holder_id, current_user=current_user, db=db)
     if nom["missing_count"] > 0:
         alerts.append({
+            "id": f"nominee_missing:{scope}",
             "category": "NOMINEE_MISSING",
             "severity": "amber",
             "title": f"{nom['missing_count']} Account(s)/Folio(s) Missing Nominee",
@@ -133,4 +172,46 @@ async def get_action_center(
             "href": "/nominees",
         })
 
-    return {"count": len(alerts), "alerts": alerts}
+    read_map = await _get_read_map(db, current_user.id)
+    unread_alerts = [al for al in alerts if al["id"] not in read_map]
+    read_alerts = sorted(
+        ({**al, "read_at": read_map[al["id"]]} for al in alerts if al["id"] in read_map),
+        key=lambda item: item["read_at"],
+        reverse=True,
+    )
+
+    return {
+        "count": len(unread_alerts),
+        "alerts": unread_alerts,
+        "read_count": len(read_alerts),
+        "read_alerts": read_alerts,
+    }
+
+
+@router.post("/action-center/read")
+async def mark_action_center_read(
+    payload: AlertReadStatePayload,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    read_map = await _get_read_map(db, current_user.id)
+    ts = now_ist().isoformat()
+    for raw_id in payload.alert_ids:
+        aid = raw_id.strip()
+        if aid:
+            read_map[aid] = ts
+    await _set_read_map(db, current_user.id, read_map)
+    return {"ok": True, "read_ids": list(read_map.keys())}
+
+
+@router.post("/action-center/unread")
+async def mark_action_center_unread(
+    payload: AlertReadStatePayload,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    read_map = await _get_read_map(db, current_user.id)
+    for raw_id in payload.alert_ids:
+        read_map.pop(raw_id.strip(), None)
+    await _set_read_map(db, current_user.id, read_map)
+    return {"ok": True, "read_ids": list(read_map.keys())}
