@@ -4,6 +4,7 @@ import json
 
 import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
@@ -20,7 +21,9 @@ async def test_phase4_tax_action_center_backup_and_pin(db_session: AsyncSession)
         yield db_session
 
     async def _override_user():
-        return await db_session.get(User, 1)
+        return (
+            await db_session.execute(select(User).where(User.role == "ADMIN").order_by(User.id))
+        ).scalars().first()
 
     app.dependency_overrides[get_db] = _override_db
     app.dependency_overrides[get_current_user] = _override_user
@@ -136,6 +139,29 @@ async def test_phase4_tax_action_center_backup_and_pin(db_session: AsyncSession)
             files={"file": ("broken.json", "{truncated", "application/json")},
         )
         assert bad_restore.status_code == 400
+
+        # Restoring a backup where the currently logged-in admin ID does not exist in backup_json["tables"]["users"]
+        diff_admin_backup = json.loads(json.dumps(backup_json))
+        diff_admin_backup["tables"]["audit_logs"] = []
+        diff_admin_backup["tables"]["users"] = [
+            {**u, "id": u["id"] + 100} for u in diff_admin_backup["tables"]["users"]
+        ]
+        for tbl_name in ("holders", "goals", "mf_watchlist"):
+            for r in diff_admin_backup["tables"].get(tbl_name, []):
+                if r.get("user_id") is not None:
+                    r["user_id"] = r["user_id"] + 100
+        fk_safe_restore = await client.post(
+            "/api/system/restore/json",
+            files={"file": ("diff_uid.json", json.dumps(diff_admin_backup), "application/json")},
+        )
+        assert fk_safe_restore.status_code == 200
+        assert fk_safe_restore.json()["restored"] is True
+        # Restore original user IDs back before subsequent steps
+        restore_back = await client.post(
+            "/api/system/restore/json",
+            files={"file": ("backup.json", json.dumps(backup_json), "application/json")},
+        )
+        assert restore_back.status_code == 200
 
         # 6. Optional Local PIN Auth
         assert (await client.get("/api/system/auth/status")).json()["pin_enabled"] is False

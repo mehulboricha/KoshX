@@ -324,6 +324,9 @@ async def restore_json_backup(
     if not isinstance(tables_data, dict):
         raise HTTPException(status_code=400, detail="Invalid KoshX JSON backup payload")
 
+    actor_id = admin.id
+    actor_email = admin.email
+
     for table in reversed(Base.metadata.sorted_tables):
         await db.execute(table.delete())
 
@@ -366,10 +369,21 @@ async def restore_json_backup(
             await db.execute(table.insert(), parsed_rows[start : start + batch_size])
         restored_counts[table.name] = len(parsed_rows)
 
+    # Clear any pre-restore ORM identity-map entries (such as `admin` loaded by auth deps)
+    # before checking whether the actor still exists in the restored `users` table.
+    db.expire_all()
+    restored_actor = (
+        await db.execute(select(User).where(User.id == actor_id))
+    ).scalars().first()
+    if restored_actor is None and actor_email:
+        restored_actor = (
+            await db.execute(select(User).where(User.email == actor_email))
+        ).scalars().first()
     await record_audit_log(
         db,
         "ADMIN_RESTORE_JSON",
-        actor=admin,
+        actor=restored_actor,
+        actor_email=actor_email,
         request=request,
         details=f"Restored full JSON backup ({sum(restored_counts.values())} rows)",
     )
