@@ -131,6 +131,12 @@ async def test_phase4_tax_action_center_backup_and_pin(db_session: AsyncSession)
         assert restore_resp.json()["restored"] is True
         assert restore_resp.json()["counts"]["holders"] == 2
 
+        bad_restore = await client.post(
+            "/api/system/restore/json",
+            files={"file": ("broken.json", "{truncated", "application/json")},
+        )
+        assert bad_restore.status_code == 400
+
         # 6. Optional Local PIN Auth
         assert (await client.get("/api/system/auth/status")).json()["pin_enabled"] is False
         await client.post("/api/system/auth/set-pin", json={"pin": "4321"})

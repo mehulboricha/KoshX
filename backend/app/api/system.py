@@ -315,9 +315,12 @@ async def restore_json_backup(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    raw = (await file.read()).decode("utf-8")
-    payload = json.loads(raw)
-    tables_data = payload.get("tables")
+    raw_bytes = await file.read()
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON backup file: {exc}") from exc
+    tables_data = payload.get("tables") if isinstance(payload, dict) else None
     if not isinstance(tables_data, dict):
         raise HTTPException(status_code=400, detail="Invalid KoshX JSON backup payload")
 
@@ -329,24 +332,38 @@ async def restore_json_backup(
         rows = tables_data.get(table.name) or []
         if not rows:
             continue
+        col_specs: list[tuple[str, str]] = []
+        for col in table.columns:
+            py_type = col.type.python_type
+            if py_type is date:
+                kind = "date"
+            elif py_type is datetime:
+                kind = "datetime"
+            elif py_type is Decimal:
+                kind = "decimal"
+            else:
+                kind = "raw"
+            col_specs.append((col.name, kind))
+
         parsed_rows = []
         for r in rows:
             clean = {}
-            for col in table.columns:
-                val = r.get(col.name)
+            for col_name, kind in col_specs:
+                val = r.get(col_name)
                 if val is not None:
-                    py_type = col.type.python_type
-                    if py_type is date and isinstance(val, str):
+                    if kind == "date" and isinstance(val, str):
                         val = date.fromisoformat(val)
-                    elif py_type is datetime and isinstance(val, str):
+                    elif kind == "datetime" and isinstance(val, str):
                         val = datetime.fromisoformat(val)
-                    elif py_type is Decimal:
+                    elif kind == "decimal":
                         val = Decimal(str(val))
-                clean[col.name] = val
+                clean[col_name] = val
             parsed_rows.append(clean)
-        # Chunk inserts so large tables like price_history (170k+ rows) stay under SQLite bind-parameter limits
-        for start in range(0, len(parsed_rows), 500):
-            await db.execute(table.insert(), parsed_rows[start : start + 500])
+
+        # Keep SQLite bind parameters safely under limits while minimizing round-trips
+        batch_size = max(100, min(2000, 25000 // max(len(col_specs), 1)))
+        for start in range(0, len(parsed_rows), batch_size):
+            await db.execute(table.insert(), parsed_rows[start : start + batch_size])
         restored_counts[table.name] = len(parsed_rows)
 
     await record_audit_log(
