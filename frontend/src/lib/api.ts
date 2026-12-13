@@ -1444,10 +1444,13 @@ export const disableAuthPin = () => apiFetch("/system/auth/disable", { method: "
 export const restoreJsonBackup = (file: File) => {
   const fd = new FormData();
   fd.append("file", file);
-  return apiFetch<{ restored: boolean; counts: Record<string, number> }>("/system/restore/json", {
-    method: "POST",
-    body: fd,
-  });
+  return apiFetch<{ restored: boolean; counts: Record<string, number>; reauth_required?: boolean }>(
+    "/system/restore/json",
+    {
+      method: "POST",
+      body: fd,
+    },
+  );
 };
 
 // --- Mutual Fund Research & Quant Screener ---

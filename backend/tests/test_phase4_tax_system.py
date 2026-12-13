@@ -156,6 +156,27 @@ async def test_phase4_tax_action_center_backup_and_pin(db_session: AsyncSession)
         )
         assert fk_safe_restore.status_code == 200
         assert fk_safe_restore.json()["restored"] is True
+        assert fk_safe_restore.json()["reauth_required"] is False
+        assert "koshx_session=" in (fk_safe_restore.headers.get("set-cookie") or "")
+
+        # If the restored backup has both a different admin ID and different admin email, signal reauth_required=True cleanly
+        diff_email_backup = json.loads(json.dumps(backup_json))
+        diff_email_backup["tables"]["audit_logs"] = []
+        diff_email_backup["tables"]["users"] = [
+            {**u, "id": u["id"] + 200, "email": f"other-{u['email']}"}
+            for u in diff_email_backup["tables"]["users"]
+        ]
+        for tbl_name in ("holders", "goals", "mf_watchlist"):
+            for r in diff_email_backup["tables"].get(tbl_name, []):
+                if r.get("user_id") is not None:
+                    r["user_id"] = r["user_id"] + 200
+        reauth_restore = await client.post(
+            "/api/system/restore/json",
+            files={"file": ("diff_email.json", json.dumps(diff_email_backup), "application/json")},
+        )
+        assert reauth_restore.status_code == 200
+        assert reauth_restore.json()["restored"] is True
+        assert reauth_restore.json()["reauth_required"] is True
         # Restore original user IDs back before subsequent steps
         restore_back = await client.post(
             "/api/system/restore/json",

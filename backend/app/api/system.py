@@ -47,7 +47,11 @@ from app.models import (
     User,
 )
 from app.models.cache import AppSetting
-from app.services.auth import record_audit_log
+from app.services.auth import (
+    create_user_session_token,
+    get_or_create_session_secret,
+    record_audit_log,
+)
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -311,6 +315,7 @@ async def export_my_user_data(
 @router.post("/restore/json")
 async def restore_json_backup(
     request: Request,
+    response: Response,
     file: UploadFile = File(...),
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
@@ -388,7 +393,24 @@ async def restore_json_backup(
         details=f"Restored full JSON backup ({sum(restored_counts.values())} rows)",
     )
     await db.commit()
-    return {"restored": True, "counts": restored_counts}
+
+    reauth_required = True
+    if restored_actor is not None and restored_actor.is_active:
+        secret = await get_or_create_session_secret(db)
+        token = create_user_session_token(restored_actor, secret)
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            max_age=SESSION_TTL_SECONDS,
+        )
+        reauth_required = False
+    else:
+        response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+
+    return {"restored": True, "counts": restored_counts, "reauth_required": reauth_required}
 
 
 @router.get("/auth/status")

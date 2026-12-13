@@ -615,11 +615,22 @@ export default function SettingsPage() {
                 className="hidden"
                 onChange={async (e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = "";
                   if (!file) return;
-                  await restoreJsonBackup(file);
-                  await refreshHolders();
-                  await load();
-                  setMsg("JSON backup restored.");
+                  setMsg(null);
+                  try {
+                    const res = await restoreJsonBackup(file);
+                    await refreshAuth();
+                    if (res.reauth_required) {
+                      setMsg("JSON backup restored. Please sign in with your restored account.");
+                      return;
+                    }
+                    await refreshHolders();
+                    await load();
+                    setMsg("JSON backup restored.");
+                  } catch (err) {
+                    setMsg(err instanceof Error ? err.message : "Failed to restore JSON backup.");
+                  }
                 }}
               />
               <Button size="sm" onClick={() => restoreRef.current?.click()}>
