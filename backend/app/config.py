@@ -24,8 +24,8 @@ class Settings(BaseSettings):
     data_dir: Path = Path("./data")
     backup_dir: Path = Path("./data/backups")
     cors_origins: list[str] = [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
+        "http://localhost:8001",
+        "http://127.0.0.1:8001",
     ]
     enable_scheduler: bool = True
     default_admin_email: str = "admin@mehulboricha.com"

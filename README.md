@@ -129,8 +129,8 @@ docker-compose ps
 docker-compose logs -f backend frontend
 ```
 
-- **Frontend PWA:** http://localhost:3000 (Login supports `admin@mehulboricha.com` or click **Fill Demo** for `demo` / `demo`)
-- **Backend OpenAPI Docs:** http://localhost:8000/docs
+- **Frontend PWA:** http://localhost:8001 (Login supports `admin@mehulboricha.com` or click **Fill Demo** for `demo` / `demo`)
+- **Backend OpenAPI Docs:** http://localhost:8002/docs
 - **Persistence:** SQLite database (`WAL` mode) and nightly backups reside in the `koshx_data` Docker volume (`/app/data/`).
 - **PostgreSQL Switch:** Set `KOSHX_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/koshx`.
 
@@ -144,7 +144,7 @@ cd backend
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/alembic upgrade head
-.venv/bin/uvicorn app.main:app --reload --port 8000
+.venv/bin/uvicorn app.main:app --reload --port 8002
 ```
 
 #### Frontend (Node.js 20+)

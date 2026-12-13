@@ -14,6 +14,6 @@ COPY alembic ./alembic
 
 RUN pip install --no-cache-dir . && mkdir -p /app/data/backups
 
-EXPOSE 8000
+EXPOSE 8002
 
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002"]

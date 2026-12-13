@@ -3,7 +3,7 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
   async rewrites() {
-    const backendUrl = process.env.KOSHX_BACKEND_URL || "http://localhost:8000";
+    const backendUrl = process.env.KOSHX_BACKEND_URL || "http://localhost:8002";
     return [
       {
         source: "/api/:path*",
