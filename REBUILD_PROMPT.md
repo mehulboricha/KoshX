@@ -74,7 +74,7 @@ koshx/
   - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`.
   - Runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log` (`--workers 1` protects SQLite concurrency + shared in-memory caches/jobs/rate limiter).
 - **`frontend/Dockerfile` (`node:22-alpine`, multi-stage standalone):**
-  - `NODE_ENV=production`, `NODE_OPTIONS="--max-old-space-size=384"`, `HOSTNAME=0.0.0.0`, `PORT=8001`, `TZ=Asia/Kolkata`, runs `node server.js` (explicit `HOSTNAME=0.0.0.0` is required so Next.js binds to all interfaces under `network_mode: host` on Pi/Linux hosts).
+  - `NODE_ENV=production`, `NODE_OPTIONS="--max-old-space-size=384"`, `HOSTNAME=0.0.0.0`, `PORT=8001`, `TZ=Asia/Kolkata`, runs `sh -c "HOSTNAME=0.0.0.0 exec node server.js"` (explicit `HOSTNAME=0.0.0.0` at both image `ENV` and entrypoint guarantees Next.js binds to `0.0.0.0` even when `network_mode: host` injects the Linux host's hostname).
 - **`docker-compose.yml`:**
   - `koshx-backend` + `koshx-frontend`, named volume `koshx_data:/app/data`, healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
 - **`frontend/next.config.ts`:**

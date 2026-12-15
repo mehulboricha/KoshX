@@ -25,4 +25,4 @@ COPY --from=builder /app/.next/static ./.next/static
 
 EXPOSE 8001
 
-CMD ["node", "server.js"]
+CMD ["sh", "-c", "HOSTNAME=0.0.0.0 exec node server.js"]
