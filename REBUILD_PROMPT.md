@@ -193,8 +193,9 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 
 - **19 App Router Pages (`src/app/**/page.tsx`)**:
   `/`, `/login`, `/mutual-funds`, `/mutual-funds/[assetId]`, `/mutual-funds/explore`, `/mutual-funds/harvesting`, `/gold`, `/nps`, `/fixed-deposits` (`/fixed-income` redirects), `/bank-accounts`, `/loans`, `/calculators`, `/goals`, `/nominees`, `/tax`, `/fy-snapshots`, `/users` (admin), `/settings`.
-- **Sidebar Grouping (`AppShell`)**:
-  `Dashboard` | **Holdings:** `Mutual Funds`, `Gold`, `NPS`, `Fixed Deposits & PPF`, `Bank Accounts` | **Liabilities:** `Loans` | **Other:** `MF Research`, `Calculators`, `Goals`, `Nominee Matrix` | **Tax:** `LTCG Harvesting`, `Tax Center`, `FY-Wise Wealth` | **Account:** `Users` (Admin), `Settings`.
+- **Navigation (`AppShell`)**:
+  - **Desktop (`>= 768px` sidebar)**: `Dashboard` | **Holdings:** `Mutual Funds`, `Gold`, `NPS`, `Fixed Deposits & PPF`, `Bank Accounts` | **Liabilities:** `Loans` | **Other:** `MF Research`, `Calculators`, `Goals`, `Nominee Matrix` | **Tax:** `LTCG Harvesting`, `Tax Center`, `FY-Wise Wealth` | **Account:** `Users` (Admin), `Settings`.
+  - **Mobile/iOS PWA (`< 768px`)**: Fixed safe-area padded bottom tab bar (`Dashboard`, `MF`, `Gold`, `Tax`, `More`) replacing top horizontal nav pills, opening a bottom-sheet `More` drawer with grouped links to all remaining sections plus `Lock App` / `Sign Out`.
 - **Calculators (`src/lib/calculators.ts`, `/calculators`)**:
   1. `calculateLumpsum` (custom compounding periods/yr + inflation adjustment)
   2. `calculateSip` (initial lumpsum + monthly SIP, annuity-due or ordinary, annual step-up %, inflation adjustment)
