@@ -211,7 +211,7 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 - **Performance, GPU/CPU & Mac/iPhone PWA**:
   - `apiFetch` deduplicates concurrent `GET`s, caches read-only endpoints in memory (`120` max FIFO, `300s`/`90s` TTL), invalidates automatically on mutations/sync/auth switches, and polls jobs at 600ms. Active MF view lazy-loads transactions only when opening Transaction Ledger.
   - `EChartBox` caps `devicePixelRatio <= 2`, disables animations by default, auto-applies `sampling: "lttb"` on `line` series > 250 points, uses `lazyUpdate: true`, and throttles `ResizeObserver` via `requestAnimationFrame`.
-  - Sticky header avoids `backdrop-blur` compositing overhead; CSS sets `overscroll-behavior-y: contain` and `prefers-reduced-motion: reduce`.
+  - Sticky header avoids `backdrop-blur` compositing overhead; mobile views shield `env(safe-area-inset-top)` / `env(safe-area-inset-bottom)` with `appleWebApp.statusBarStyle: "black"`; CSS sets `overscroll-behavior-y: contain`, `touch-action: manipulation`, `16px` mobile form controls, `prefers-reduced-motion: reduce`, and pinch/gesture zoom prevention (`viewport.userScalable: false` + `PwaRegister` guards) so iOS/Mac PWAs behave like native apps.
   - PWA (`manifest.json`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`, `appleWebApp` standalone meta + `viewportFit: "cover"`, `sw.js`): caches immutable static JS/CSS/font/icon bundles while passing `/api/*` directly to network.
 
 ---
