@@ -125,7 +125,7 @@ export function AppShell({
 
   if (authLoading || !authenticated) {
     return (
-      <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))]">
+      <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex items-center justify-center p-4 pt-[calc(1rem+var(--pwa-top-inset))] pb-[calc(1rem+env(safe-area-inset-bottom))]">
         <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
           <ShieldCheck className="h-4 w-4 text-emerald-500 animate-pulse" />
           Checking authentication...
@@ -136,7 +136,7 @@ export function AppShell({
 
   if (user?.pin_enabled && !impersonating && pinLocked) {
     return (
-      <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex items-center justify-center p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))]">
+      <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex items-center justify-center p-4 pt-[calc(1rem+var(--pwa-top-inset))] pb-[calc(1rem+env(safe-area-inset-bottom))]">
         <div className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xl space-y-4">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
@@ -225,10 +225,10 @@ export function AppShell({
   return (
     <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col md:flex-row">
       <div
-        className="fixed top-0 inset-x-0 z-30 h-[env(safe-area-inset-top)] bg-[var(--card)] md:hidden pointer-events-none"
+        className="fixed top-0 inset-x-0 z-30 h-[var(--pwa-top-inset)] bg-[var(--card)] md:hidden pointer-events-none"
         aria-hidden="true"
       />
-      <aside className="w-full md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--card)] flex flex-col pt-[env(safe-area-inset-top)] md:pt-0">
+      <aside className="w-full md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--card)] flex flex-col pt-[var(--pwa-top-inset)] md:pt-0">
         <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border)]">
           <Link href="/" className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
@@ -322,7 +322,7 @@ export function AppShell({
             </Button>
           </div>
         )}
-        <header className="sticky top-[env(safe-area-inset-top)] md:top-0 z-20 border-b border-[var(--border)] bg-[var(--card)]">
+        <header className="sticky top-[var(--pwa-top-inset)] md:top-0 z-20 border-b border-[var(--border)] bg-[var(--card)]">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <select

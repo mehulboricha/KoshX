@@ -20,6 +20,13 @@
   --border: #e2e8f0;
   --input: #e2e8f0;
   --ring: #0f172a;
+  --pwa-top-inset: env(safe-area-inset-top, 0px);
+}
+
+@media (max-width: 767px) and (display-mode: standalone) {
+  :root {
+    --pwa-top-inset: calc(env(safe-area-inset-top, 0px) + 14px);
+  }
 }
 
 .dark {
