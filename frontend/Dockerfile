@@ -14,6 +14,7 @@ RUN npm run build
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
+    NODE_OPTIONS="--max-old-space-size=384" \
     PORT=8001 \
     TZ=Asia/Kolkata
 

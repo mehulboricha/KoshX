@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import time
@@ -16,19 +17,22 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.util import greenlet_spawn
 from starlette.background import BackgroundTask
 
 from app.api.deps import get_current_user, require_admin
 from app.config import settings
-from app.database import get_db
+from app.database import create_engine_from_url, get_db
+from app.database import engine as default_engine
 from app.engine.tax_rules import now_ist
 from app.models import (
     Asset,
     BankAccount,
     Base,
+    DailyValuationCache,
     FixedDeposit,
     Goal,
     GoalAllocation,
@@ -37,6 +41,7 @@ from app.models import (
     LoanPrepayment,
     LoanRateChange,
     ManualBalance,
+    MfWatchlist,
     NpsContribution,
     NpsValuation,
     PpfEpfAccount,
@@ -52,6 +57,12 @@ from app.services.auth import (
     get_or_create_session_secret,
     record_audit_log,
 )
+from app.services.response_cache import (
+    EP_KEY_PREFIX,
+    EPOCH_SETTING_KEY,
+    clear_persisted_response_cache,
+    invalidate_response_cache,
+)
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -65,6 +76,14 @@ class PinSetupRequest(BaseModel):
 
 class PinVerifyRequest(BaseModel):
     pin: str
+
+
+class DeleteMyDataRequest(BaseModel):
+    confirm_text: str = Field(min_length=1, max_length=32)
+
+
+_USER_SETTINGS_KEYS = ("target_allocation", "india_cpi_by_fy", "action_center_read")
+_REQUIRED_RESTORE_TABLES = frozenset({"users", "holders", "assets", "transactions", "app_settings"})
 
 
 def _hash_pin(pin: str, salt_hex: str) -> str:
@@ -102,11 +121,14 @@ def _serialize_val(val: Any) -> Any:
     return val
 
 
-def run_sqlite_backup_to_file(dest_path: Path) -> bool:
-    url = make_url(settings.database_url)
-    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
-        return False
-    db_path = Path(url.database)
+def run_sqlite_backup_to_file(dest_path: Path, source_path: Path | None = None) -> bool:
+    if source_path is not None:
+        db_path = source_path
+    else:
+        url = make_url(settings.database_url)
+        if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+            return False
+        db_path = Path(url.database)
     if not db_path.exists():
         return False
     dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -139,7 +161,7 @@ async def download_sqlite_backup(
 ) -> FileResponse:
     tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
     tmp.close()
-    ok = run_sqlite_backup_to_file(Path(tmp.name))
+    ok = run_sqlite_backup_to_file(Path(tmp.name), source_path=_resolve_sqlite_db_path(db))
     if not ok:
         Path(tmp.name).unlink(missing_ok=True)
         raise HTTPException(
@@ -170,7 +192,13 @@ async def export_json_backup(
 ) -> dict[str, Any]:
     tables_dump: dict[str, list[dict[str, Any]]] = {}
     for table in Base.metadata.sorted_tables:
-        rows = (await db.execute(select(table))).mappings().all()
+        stmt = select(table)
+        if table.name == "app_settings":
+            stmt = stmt.where(
+                ~table.c.key.like(f"{EP_KEY_PREFIX}%"),
+                table.c.key != EPOCH_SETTING_KEY,
+            )
+        rows = (await db.execute(stmt)).mappings().all()
         tables_dump[table.name] = [
             {col: _serialize_val(val) for col, val in row.items()}
             for row in rows
@@ -257,9 +285,12 @@ async def export_my_user_data(
     taxes_paid = (
         await db.execute(select(TaxPaid).where(TaxPaid.holder_id.in_(h_ids)).order_by(TaxPaid.fy, TaxPaid.date))
     ).scalars().all()
+    watchlist = (
+        await db.execute(select(MfWatchlist).where(MfWatchlist.user_id == current_user.id).order_by(MfWatchlist.id))
+    ).scalars().all()
 
     settings_out: dict[str, Any] = {}
-    for base_key in ("target_allocation", "india_cpi_by_fy", "action_center_read"):
+    for base_key in _USER_SETTINGS_KEYS:
         row = await db.get(AppSetting, f"{base_key}:u{current_user.id}")
         if row is None and current_user.id == 1:
             row = await db.get(AppSetting, base_key)
@@ -303,6 +334,7 @@ async def export_my_user_data(
             "goal_allocations": _dump_rows(goal_allocs, "goal_allocations"),
             "tax_manual_incomes": _dump_rows(tax_incomes, "tax_manual_incomes"),
             "taxes_paid": _dump_rows(taxes_paid, "taxes_paid"),
+            "mf_watchlist": _dump_rows(watchlist, "mf_watchlist"),
             "settings": settings_out,
         },
     }
@@ -310,6 +342,572 @@ async def export_my_user_data(
         content=payload,
         headers={"Content-Disposition": 'attachment; filename="koshx-my-data.json"'},
     )
+
+
+def _coerce_table_row(
+    table: Any,
+    raw: dict[str, Any],
+    *,
+    overrides: dict[str, Any] | None = None,
+    exclude_cols: set[str] | None = None,
+) -> dict[str, Any]:
+    """Convert serialized JSON fields into Python types matching a SQLAlchemy Table."""
+    clean: dict[str, Any] = {}
+    excluded = exclude_cols or set()
+    ovr = overrides or {}
+    for col in table.columns:
+        if col.name in excluded:
+            continue
+        if col.name in ovr:
+            clean[col.name] = ovr[col.name]
+            continue
+        val = raw.get(col.name)
+        if val is not None:
+            py_type = col.type.python_type
+            if py_type is date and isinstance(val, str):
+                val = date.fromisoformat(val)
+            elif py_type is datetime and isinstance(val, str):
+                val = datetime.fromisoformat(val)
+            elif py_type is Decimal:
+                val = Decimal(str(val))
+        clean[col.name] = val
+    return clean
+
+
+async def _wipe_user_finance_data(db: AsyncSession, user_id: int) -> dict[str, int]:
+    """Delete strictly one user's finance/tax/goal records while keeping login, 2FA, PIN & UI prefs intact."""
+    h_ids = list((await db.execute(select(Holder.id).where(Holder.user_id == user_id))).scalars().all())
+    g_ids = list((await db.execute(select(Goal.id).where(Goal.user_id == user_id))).scalars().all())
+
+    counts: dict[str, int] = {}
+    if g_ids:
+        res = await db.execute(delete(GoalAllocation).where(GoalAllocation.goal_id.in_(g_ids)))
+        counts["goal_allocations"] = int(res.rowcount or 0)
+        res = await db.execute(delete(Goal).where(Goal.id.in_(g_ids)))
+        counts["goals"] = int(res.rowcount or 0)
+
+    if h_ids:
+        b_ids = list((await db.execute(select(BankAccount.id).where(BankAccount.holder_id.in_(h_ids)))).scalars().all())
+        p_ids = list((await db.execute(select(PpfEpfAccount.id).where(PpfEpfAccount.holder_id.in_(h_ids)))).scalars().all())
+        l_ids = list((await db.execute(select(Loan.id).where(Loan.holder_id.in_(h_ids)))).scalars().all())
+
+        if b_ids:
+            counts["manual_balances"] = int(
+                (await db.execute(delete(ManualBalance).where(ManualBalance.account_id.in_(b_ids)))).rowcount or 0
+            )
+        if p_ids:
+            counts["ppf_epf_ledger"] = int(
+                (await db.execute(delete(PpfEpfLedger).where(PpfEpfLedger.account_id.in_(p_ids)))).rowcount or 0
+            )
+        if l_ids:
+            counts["loan_rate_changes"] = int(
+                (await db.execute(delete(LoanRateChange).where(LoanRateChange.loan_id.in_(l_ids)))).rowcount or 0
+            )
+            counts["loan_prepayments"] = int(
+                (await db.execute(delete(LoanPrepayment).where(LoanPrepayment.loan_id.in_(l_ids)))).rowcount or 0
+            )
+
+        counts["daily_valuation_cache"] = int(
+            (await db.execute(delete(DailyValuationCache).where(DailyValuationCache.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["transactions"] = int(
+            (await db.execute(delete(Transaction).where(Transaction.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["bank_accounts"] = int(
+            (await db.execute(delete(BankAccount).where(BankAccount.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["fixed_deposits"] = int(
+            (await db.execute(delete(FixedDeposit).where(FixedDeposit.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["ppf_epf_accounts"] = int(
+            (await db.execute(delete(PpfEpfAccount).where(PpfEpfAccount.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["nps_contributions"] = int(
+            (await db.execute(delete(NpsContribution).where(NpsContribution.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["nps_valuations"] = int(
+            (await db.execute(delete(NpsValuation).where(NpsValuation.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["loans"] = int(
+            (await db.execute(delete(Loan).where(Loan.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["tax_manual_incomes"] = int(
+            (await db.execute(delete(TaxManualIncome).where(TaxManualIncome.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["taxes_paid"] = int(
+            (await db.execute(delete(TaxPaid).where(TaxPaid.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["holders"] = int(
+            (await db.execute(delete(Holder).where(Holder.id.in_(h_ids)))).rowcount or 0
+        )
+
+    counts["mf_watchlist"] = int(
+        (await db.execute(delete(MfWatchlist).where(MfWatchlist.user_id == user_id))).rowcount or 0
+    )
+
+    setting_keys = [f"{k}:u{user_id}" for k in _USER_SETTINGS_KEYS]
+    await db.execute(delete(AppSetting).where(AppSetting.key.in_(setting_keys)))
+    await clear_persisted_response_cache(db, user_id=user_id)
+    return counts
+
+
+@router.post("/import/my-data")
+async def import_my_user_data(
+    request: Request,
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Replace the current user's personal wealth/tax/goal records from a koshx-user-export-v1 JSON file."""
+    raw_bytes = await file.read()
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid JSON export file: {exc}") from exc
+
+    if not isinstance(payload, dict) or payload.get("format") != "koshx-user-export-v1" or not isinstance(payload.get("data"), dict):
+        raise HTTPException(status_code=400, detail="Unsupported file format. Expected a KoshX personal data JSON export.")
+
+    data = payload["data"]
+    uid = current_user.id
+
+    await _wipe_user_finance_data(db, uid)
+    await db.flush()
+
+    counts: dict[str, int] = {}
+
+    # 1. Match or create shared assets cleanly so global catalog/prices stay intact
+    asset_id_map: dict[int, int] = {}
+    raw_assets = data.get("assets") or []
+    existing_assets = (await db.execute(select(Asset))).scalars().all()
+    asset_lookup = {(a.asset_class, a.symbol_or_amfi_code): a for a in existing_assets}
+    for ra in raw_assets:
+        old_aid = ra.get("id")
+        if old_aid is None:
+            continue
+        key = (str(ra.get("asset_class") or ""), str(ra.get("symbol_or_amfi_code") or ""))
+        found = asset_lookup.get(key)
+        if found is None:
+            vals = _coerce_table_row(Asset.__table__, ra, exclude_cols={"id"})
+            found = Asset(**vals)
+            db.add(found)
+            await db.flush()
+            asset_lookup[key] = found
+        asset_id_map[int(old_aid)] = found.id
+
+    # 2. Holders forced to current_user.id
+    holder_id_map: dict[int, int] = {}
+    for rh in data.get("holders") or []:
+        old_hid = rh.get("id")
+        vals = _coerce_table_row(Holder.__table__, rh, overrides={"user_id": uid}, exclude_cols={"id"})
+        h_obj = Holder(**vals)
+        db.add(h_obj)
+        await db.flush()
+        if old_hid is not None:
+            holder_id_map[int(old_hid)] = h_obj.id
+    counts["holders"] = len(holder_id_map)
+
+    # 3. Transactions
+    tx_rows = []
+    for rt in data.get("transactions") or []:
+        nh = holder_id_map.get(int(rt["holder_id"])) if rt.get("holder_id") is not None else None
+        na = asset_id_map.get(int(rt["asset_id"])) if rt.get("asset_id") is not None else None
+        if nh is None or na is None:
+            continue
+        tx_rows.append(_coerce_table_row(Transaction.__table__, rt, overrides={"holder_id": nh, "asset_id": na}, exclude_cols={"id"}))
+    if tx_rows:
+        await db.execute(Transaction.__table__.insert(), tx_rows)
+    counts["transactions"] = len(tx_rows)
+
+    # 4. Bank Accounts + Manual Balances
+    bank_id_map: dict[int, int] = {}
+    for rb in data.get("bank_accounts") or []:
+        nh = holder_id_map.get(int(rb["holder_id"])) if rb.get("holder_id") is not None else None
+        if nh is None:
+            continue
+        old_bid = rb.get("id")
+        b_obj = BankAccount(**_coerce_table_row(BankAccount.__table__, rb, overrides={"holder_id": nh}, exclude_cols={"id"}))
+        db.add(b_obj)
+        await db.flush()
+        if old_bid is not None:
+            bank_id_map[int(old_bid)] = b_obj.id
+    counts["bank_accounts"] = len(bank_id_map)
+
+    mb_rows = []
+    for rm in data.get("manual_balances") or []:
+        nb = bank_id_map.get(int(rm["account_id"])) if rm.get("account_id") is not None else None
+        if nb is None:
+            continue
+        mb_rows.append(_coerce_table_row(ManualBalance.__table__, rm, overrides={"account_id": nb}, exclude_cols={"id"}))
+    if mb_rows:
+        await db.execute(ManualBalance.__table__.insert(), mb_rows)
+
+    # 5. Fixed Deposits (remap IDs for goal_allocations)
+    fd_id_map: dict[int, int] = {}
+    for rf in data.get("fixed_deposits") or []:
+        nh = holder_id_map.get(int(rf["holder_id"])) if rf.get("holder_id") is not None else None
+        if nh is None:
+            continue
+        old_fid = rf.get("id")
+        f_obj = FixedDeposit(**_coerce_table_row(FixedDeposit.__table__, rf, overrides={"holder_id": nh}, exclude_cols={"id"}))
+        db.add(f_obj)
+        await db.flush()
+        if old_fid is not None:
+            fd_id_map[int(old_fid)] = f_obj.id
+    counts["fixed_deposits"] = len(fd_id_map)
+
+    # 6. PPF / EPF Accounts + Ledger
+    ppf_id_map: dict[int, int] = {}
+    for rp in data.get("ppf_epf_accounts") or []:
+        nh = holder_id_map.get(int(rp["holder_id"])) if rp.get("holder_id") is not None else None
+        if nh is None:
+            continue
+        old_pid = rp.get("id")
+        p_obj = PpfEpfAccount(**_coerce_table_row(PpfEpfAccount.__table__, rp, overrides={"holder_id": nh}, exclude_cols={"id"}))
+        db.add(p_obj)
+        await db.flush()
+        if old_pid is not None:
+            ppf_id_map[int(old_pid)] = p_obj.id
+    counts["ppf_epf_accounts"] = len(ppf_id_map)
+
+    ppf_ledger_rows = []
+    for rpl in data.get("ppf_epf_ledger") or []:
+        np = ppf_id_map.get(int(rpl["account_id"])) if rpl.get("account_id") is not None else None
+        if np is None:
+            continue
+        ppf_ledger_rows.append(_coerce_table_row(PpfEpfLedger.__table__, rpl, overrides={"account_id": np}, exclude_cols={"id"}))
+    if ppf_ledger_rows:
+        await db.execute(PpfEpfLedger.__table__.insert(), ppf_ledger_rows)
+
+    # 7. NPS Contributions & Valuations
+    nps_c_rows = [
+        _coerce_table_row(
+            NpsContribution.__table__,
+            r,
+            overrides={"holder_id": holder_id_map[int(r["holder_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("nps_contributions") or [])
+        if r.get("holder_id") is not None and int(r["holder_id"]) in holder_id_map
+    ]
+    if nps_c_rows:
+        await db.execute(NpsContribution.__table__.insert(), nps_c_rows)
+    nps_v_rows = [
+        _coerce_table_row(
+            NpsValuation.__table__,
+            r,
+            overrides={"holder_id": holder_id_map[int(r["holder_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("nps_valuations") or [])
+        if r.get("holder_id") is not None and int(r["holder_id"]) in holder_id_map
+    ]
+    if nps_v_rows:
+        await db.execute(NpsValuation.__table__.insert(), nps_v_rows)
+
+    # 8. Loans + Rate Changes + Prepayments
+    loan_id_map: dict[int, int] = {}
+    for rl in data.get("loans") or []:
+        nh = holder_id_map.get(int(rl["holder_id"])) if rl.get("holder_id") is not None else None
+        if nh is None:
+            continue
+        old_lid = rl.get("id")
+        l_obj = Loan(**_coerce_table_row(Loan.__table__, rl, overrides={"holder_id": nh}, exclude_cols={"id"}))
+        db.add(l_obj)
+        await db.flush()
+        if old_lid is not None:
+            loan_id_map[int(old_lid)] = l_obj.id
+    counts["loans"] = len(loan_id_map)
+
+    lr_rows = [
+        _coerce_table_row(
+            LoanRateChange.__table__,
+            r,
+            overrides={"loan_id": loan_id_map[int(r["loan_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("loan_rate_changes") or [])
+        if r.get("loan_id") is not None and int(r["loan_id"]) in loan_id_map
+    ]
+    if lr_rows:
+        await db.execute(LoanRateChange.__table__.insert(), lr_rows)
+    lp_rows = [
+        _coerce_table_row(
+            LoanPrepayment.__table__,
+            r,
+            overrides={"loan_id": loan_id_map[int(r["loan_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("loan_prepayments") or [])
+        if r.get("loan_id") is not None and int(r["loan_id"]) in loan_id_map
+    ]
+    if lp_rows:
+        await db.execute(LoanPrepayment.__table__.insert(), lp_rows)
+
+    # 9. Goals + Goal Allocations
+    goal_id_map: dict[int, int] = {}
+    for rg in data.get("goals") or []:
+        old_gid = rg.get("id")
+        nh = holder_id_map.get(int(rg["holder_id"])) if rg.get("holder_id") is not None else None
+        g_obj = Goal(**_coerce_table_row(Goal.__table__, rg, overrides={"user_id": uid, "holder_id": nh}, exclude_cols={"id"}))
+        db.add(g_obj)
+        await db.flush()
+        if old_gid is not None:
+            goal_id_map[int(old_gid)] = g_obj.id
+    counts["goals"] = len(goal_id_map)
+
+    ga_rows = []
+    for rga in data.get("goal_allocations") or []:
+        ng = goal_id_map.get(int(rga["goal_id"])) if rga.get("goal_id") is not None else None
+        if ng is None:
+            continue
+        ga_rows.append(
+            _coerce_table_row(
+                GoalAllocation.__table__,
+                rga,
+                overrides={
+                    "goal_id": ng,
+                    "holder_id": holder_id_map.get(int(rga["holder_id"])) if rga.get("holder_id") is not None else None,
+                    "asset_id": asset_id_map.get(int(rga["asset_id"])) if rga.get("asset_id") is not None else None,
+                    "fixed_deposit_id": fd_id_map.get(int(rga["fixed_deposit_id"])) if rga.get("fixed_deposit_id") is not None else None,
+                    "ppf_epf_account_id": ppf_id_map.get(int(rga["ppf_epf_account_id"])) if rga.get("ppf_epf_account_id") is not None else None,
+                    "bank_account_id": bank_id_map.get(int(rga["bank_account_id"])) if rga.get("bank_account_id") is not None else None,
+                },
+                exclude_cols={"id"},
+            )
+        )
+    if ga_rows:
+        await db.execute(GoalAllocation.__table__.insert(), ga_rows)
+
+    # 10. Tax Manual Incomes & Taxes Paid
+    tmi_rows = [
+        _coerce_table_row(
+            TaxManualIncome.__table__,
+            r,
+            overrides={"holder_id": holder_id_map[int(r["holder_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("tax_manual_incomes") or [])
+        if r.get("holder_id") is not None and int(r["holder_id"]) in holder_id_map
+    ]
+    if tmi_rows:
+        await db.execute(TaxManualIncome.__table__.insert(), tmi_rows)
+    tp_rows = [
+        _coerce_table_row(
+            TaxPaid.__table__,
+            r,
+            overrides={"holder_id": holder_id_map[int(r["holder_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("taxes_paid") or [])
+        if r.get("holder_id") is not None and int(r["holder_id"]) in holder_id_map
+    ]
+    if tp_rows:
+        await db.execute(TaxPaid.__table__.insert(), tp_rows)
+    counts["taxes_paid"] = len(tp_rows)
+
+    # 11. MF Watchlist
+    wl_rows = [
+        _coerce_table_row(MfWatchlist.__table__, r, overrides={"user_id": uid}, exclude_cols={"id"})
+        for r in (data.get("mf_watchlist") or [])
+    ]
+    if wl_rows:
+        await db.execute(MfWatchlist.__table__.insert(), wl_rows)
+
+    # 12. User-scoped settings
+    raw_settings = data.get("settings")
+    if isinstance(raw_settings, dict):
+        for base_key in _USER_SETTINGS_KEYS:
+            if base_key in raw_settings and raw_settings[base_key] is not None:
+                skey = f"{base_key}:u{uid}"
+                existing = await db.get(AppSetting, skey)
+                if existing:
+                    existing.value_json = raw_settings[base_key]
+                else:
+                    db.add(AppSetting(key=skey, value_json=raw_settings[base_key]))
+
+    await record_audit_log(
+        db,
+        "USER_IMPORT_FINANCE_DATA",
+        actor=current_user,
+        request=request,
+        details=f"Imported personal wealth data ({counts['holders']} holders, {counts['transactions']} transactions)",
+    )
+    await invalidate_response_cache(db, user_id=uid)
+    return {"imported": True, "counts": counts}
+
+
+@router.post("/delete/my-data")
+async def delete_my_user_data(
+    payload: DeleteMyDataRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Delete strictly the current user's finance/tax/goal data (clean slate) without touching account credentials."""
+    if payload.confirm_text.strip().upper() != "DELETE":
+        raise HTTPException(status_code=422, detail='Please type "DELETE" to confirm erasing your finance data.')
+
+    counts = await _wipe_user_finance_data(db, current_user.id)
+    await record_audit_log(
+        db,
+        "USER_DELETE_FINANCE_DATA",
+        actor=current_user,
+        request=request,
+        details=f"Reset personal finance workspace to clean slate ({sum(counts.values())} records removed)",
+    )
+    await invalidate_response_cache(db, user_id=current_user.id)
+    return {"deleted": True, "counts": counts}
+
+
+async def _apply_restore_auth_cookie(
+    db: AsyncSession,
+    response: Response,
+    restored_actor: User | None,
+) -> bool:
+    if restored_actor is not None and restored_actor.is_active:
+        secret = await get_or_create_session_secret(db)
+        token = create_user_session_token(restored_actor, secret)
+        response.set_cookie(
+            SESSION_COOKIE_NAME,
+            token,
+            httponly=True,
+            samesite="lax",
+            path="/",
+            max_age=SESSION_TTL_SECONDS,
+        )
+        return False
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return True
+
+
+def _resolve_sqlite_db_path(db: AsyncSession) -> Path | None:
+    bind = db.get_bind()
+    url = getattr(bind, "url", None) or make_url(settings.database_url)
+    if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+        return None
+    return Path(url.database)
+
+
+@router.post("/restore/sqlite")
+async def restore_sqlite_backup(
+    request: Request,
+    response: Response,
+    file: UploadFile = File(...),
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Validate and atomically restore a full SQLite .db snapshot onto the active file-backed SQLite database."""
+    db_path = _resolve_sqlite_db_path(db)
+    if db_path is None:
+        raise HTTPException(
+            status_code=400,
+            detail="SQLite .db restore is only available when running against a file-backed SQLite database.",
+        )
+
+    raw_bytes = await file.read()
+    if len(raw_bytes) < 100 or not raw_bytes.startswith(b"SQLite format 3\x00"):
+        raise HTTPException(status_code=400, detail="Invalid SQLite database file (missing SQLite format 3 header).")
+
+    actor_id = admin.id
+    actor_email = admin.email
+
+    tmp_dir = tempfile.mkdtemp(prefix="koshx_sqlite_restore_")
+    uploaded_path = Path(tmp_dir) / "uploaded.db"
+    safety_path = Path(tmp_dir) / "safety_pre_restore.db"
+    try:
+        uploaded_path.write_bytes(raw_bytes)
+        check_conn = sqlite3.connect(str(uploaded_path))
+        try:
+            integrity = check_conn.execute("PRAGMA integrity_check;").fetchone()
+            if not integrity or str(integrity[0]).lower() != "ok":
+                raise HTTPException(status_code=400, detail="SQLite file failed integrity_check.")
+            tables = {
+                row[0]
+                for row in check_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            missing = sorted(_REQUIRED_RESTORE_TABLES - tables)
+            if missing:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Not a valid KoshX database snapshot (missing tables: {', '.join(missing)}).",
+                )
+            # Clear cached response snapshots inside the uploaded file so restored data starts fresh
+            check_conn.execute("DELETE FROM app_settings WHERE key LIKE ?", (f"{EP_KEY_PREFIX}%",))
+            check_conn.execute("DELETE FROM app_settings WHERE key = ?", (EPOCH_SETTING_KEY,))
+            check_conn.commit()
+        except sqlite3.DatabaseError as exc:
+            raise HTTPException(status_code=400, detail=f"Corrupt or unreadable SQLite file: {exc}") from exc
+        finally:
+            check_conn.close()
+
+        # Keep a quick pre-restore snapshot for rollback safety
+        if db_path.exists():
+            s_src = sqlite3.connect(str(db_path))
+            s_dst = sqlite3.connect(str(safety_path))
+            try:
+                s_src.backup(s_dst)
+            finally:
+                s_dst.close()
+                s_src.close()
+
+        # Release current session & pooled SQLite connections before overwriting target file
+        raw_bind = db.get_bind()
+        await db.close()
+        if str(getattr(raw_bind, "url", "")) == str(default_engine.url):
+            await default_engine.dispose()
+        elif raw_bind is not None and hasattr(raw_bind, "dispose"):
+            await greenlet_spawn(raw_bind.dispose)
+
+        for suffix in ("-wal", "-shm"):
+            Path(f"{db_path}{suffix}").unlink(missing_ok=True)
+
+        try:
+            src_conn = sqlite3.connect(str(uploaded_path))
+            dst_conn = sqlite3.connect(str(db_path))
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
+        except Exception as exc:
+            if safety_path.exists():
+                shutil.copy2(str(safety_path), str(db_path))
+            raise HTTPException(status_code=500, detail=f"Failed to replace SQLite database: {exc}") from exc
+
+        await invalidate_response_cache(None, global_scope=True)
+        temp_engine = create_engine_from_url(f"sqlite+aiosqlite:///{db_path}")
+        try:
+            temp_factory = async_sessionmaker(bind=temp_engine, class_=AsyncSession, expire_on_commit=False)
+            async with temp_factory() as fresh_db:
+                restored_actor = (
+                    await fresh_db.execute(select(User).where(User.id == actor_id))
+                ).scalars().first()
+                if restored_actor is None and actor_email:
+                    restored_actor = (
+                        await fresh_db.execute(select(User).where(User.email == actor_email))
+                    ).scalars().first()
+                await record_audit_log(
+                    fresh_db,
+                    "ADMIN_RESTORE_SQLITE",
+                    actor=restored_actor,
+                    actor_email=actor_email,
+                    request=request,
+                    details=f"Restored full SQLite .db snapshot ({len(raw_bytes):,} bytes)",
+                )
+                await invalidate_response_cache(fresh_db, global_scope=True)
+                reauth_required = await _apply_restore_auth_cookie(fresh_db, response, restored_actor)
+        finally:
+            await temp_engine.dispose()
+
+        return {
+            "restored": True,
+            "format": "sqlite",
+            "size_bytes": len(raw_bytes),
+            "reauth_required": reauth_required,
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @router.post("/restore/json")
@@ -355,6 +953,10 @@ async def restore_json_backup(
 
         parsed_rows = []
         for r in rows:
+            if table.name == "app_settings":
+                key_val = str(r.get("key") or "")
+                if key_val.startswith(EP_KEY_PREFIX) or key_val == EPOCH_SETTING_KEY:
+                    continue
             clean = {}
             for col_name, kind in col_specs:
                 val = r.get(col_name)
@@ -367,6 +969,8 @@ async def restore_json_backup(
                         val = Decimal(str(val))
                 clean[col_name] = val
             parsed_rows.append(clean)
+        if not parsed_rows:
+            continue
 
         # Keep SQLite bind parameters safely under limits while minimizing round-trips
         batch_size = max(100, min(2000, 25000 // max(len(col_specs), 1)))
@@ -392,24 +996,9 @@ async def restore_json_backup(
         request=request,
         details=f"Restored full JSON backup ({sum(restored_counts.values())} rows)",
     )
-    await db.commit()
+    await invalidate_response_cache(db, global_scope=True)
 
-    reauth_required = True
-    if restored_actor is not None and restored_actor.is_active:
-        secret = await get_or_create_session_secret(db)
-        token = create_user_session_token(restored_actor, secret)
-        response.set_cookie(
-            SESSION_COOKIE_NAME,
-            token,
-            httponly=True,
-            samesite="lax",
-            path="/",
-            max_age=SESSION_TTL_SECONDS,
-        )
-        reauth_required = False
-    else:
-        response.delete_cookie(SESSION_COOKIE_NAME, path="/")
-
+    reauth_required = await _apply_restore_auth_cookie(db, response, restored_actor)
     return {"restored": True, "counts": restored_counts, "reauth_required": reauth_required}
 
 

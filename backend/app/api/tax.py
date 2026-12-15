@@ -13,6 +13,7 @@ from app.api.deps import assert_holder_owned, get_current_user, require_admin
 from app.database import get_db
 from app.engine.tax_rules import get_fy, today_ist
 from app.models import FyTaxRule, Holder, TaxManualIncome, TaxPaid, User
+from app.services.response_cache import get_or_compute_cached
 from app.services.tax_center import (
     compute_capital_gains_matrix,
     compute_holder_tax_summary,
@@ -106,7 +107,13 @@ async def get_capital_gains_matrix(
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await compute_capital_gains_matrix(db, holder_id=holder_id, user_id=current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="capital_gains_matrix",
+        user_id=current_user.id,
+        params={"holder_id": holder_id},
+        compute_fn=lambda: compute_capital_gains_matrix(db, holder_id=holder_id, user_id=current_user.id),
+    )
 
 
 @router.get("/summary")
@@ -117,7 +124,13 @@ async def get_tax_summary(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     await assert_holder_owned(db, holder_id, current_user.id)
-    res = await compute_holder_tax_summary(db, holder_id=holder_id, fy=fy)
+    res = await get_or_compute_cached(
+        db,
+        namespace="tax_summary",
+        user_id=current_user.id,
+        params={"holder_id": holder_id, "fy": fy},
+        compute_fn=lambda: compute_holder_tax_summary(db, holder_id=holder_id, fy=fy),
+    )
     if not res:
         raise HTTPException(status_code=404, detail="Holder not found")
     return res

@@ -18,8 +18,8 @@ from app.services.mf_research_svc import (
     QUANT_REFRESH_INTERVAL_DAYS,
     _enrich_active_set,
     _enrich_queued_set,
-    _is_quant_fresh,
-    _serialize_catalog_row,
+    _is_quant_fresh_ts,
+    _serialize_catalog_projection,
     build_scheme_factsheet,
     compare_schemes_service,
     enqueue_screener_enrichment,
@@ -30,6 +30,7 @@ from app.services.mf_research_svc import (
     sync_mf_research_catalog,
 )
 from app.services.portfolio import _load_price_series_map
+from app.services.response_cache import get_or_compute_cached
 
 router = APIRouter(prefix="/mf-research", tags=["mf-research"])
 
@@ -73,49 +74,97 @@ class HoldingsImportRequest(BaseModel):
     source: str = "AMC_PORTFOLIO"
 
 
+_CATALOG_SUMMARY_COLS = (
+    MfCatalog.scheme_code,
+    MfCatalog.isin_growth,
+    MfCatalog.scheme_name,
+    MfCatalog.amc,
+    MfCatalog.broad_category,
+    MfCatalog.sebi_category,
+    MfCatalog.plan,
+    MfCatalog.option,
+    MfCatalog.latest_nav,
+    MfCatalog.nav_date,
+    MfCatalog.kuvera_code,
+    MfCatalog.return_1y,
+    MfCatalog.return_3y,
+    MfCatalog.return_5y,
+    MfCatalog.return_inception,
+    MfCatalog.volatility,
+    MfCatalog.expense_ratio,
+    MfCatalog.aum_cr,
+    MfCatalog.fund_manager,
+    MfCatalog.fund_rating,
+    MfCatalog.crisil_rating,
+    MfCatalog.inception_date,
+    MfCatalog.portfolio_turnover,
+    MfCatalog.quant_score,
+    func.json_extract(MfCatalog.details_json, "$.full_scheme_name").label("full_scheme_name"),
+    func.json_extract(MfCatalog.details_json, "$.option_label").label("option_label"),
+    func.json_extract(MfCatalog.details_json, "$.quant_computed_at").label("quant_computed_at"),
+    func.json_array_length(func.json_extract(MfCatalog.holdings_json, "$.holdings")).label("holdings_len"),
+)
+
+
 @router.get("/filters")
 async def get_research_filters(
     broad_category: str = Query(default=""),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
-    amc_stmt = select(MfCatalog.amc).where(MfCatalog.amc.is_not(None))
-    sebi_stmt = select(MfCatalog.sebi_category).where(MfCatalog.sebi_category.is_not(None))
-    if broad_category.strip():
-        bc = broad_category.strip()
-        amc_stmt = amc_stmt.where(MfCatalog.broad_category == bc)
-        sebi_stmt = sebi_stmt.where(MfCatalog.broad_category == bc)
-    amcs = [r for r in (await db.execute(amc_stmt.distinct().order_by(MfCatalog.amc))).scalars().all() if r]
-    broad_cats = [
-        r
-        for r in (
+    bc = broad_category.strip()
+
+    async def _compute_filters() -> dict[str, Any]:
+        total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
+        amc_stmt = select(MfCatalog.amc).where(MfCatalog.amc.is_not(None))
+        sebi_stmt = select(MfCatalog.sebi_category).where(MfCatalog.sebi_category.is_not(None))
+        if bc:
+            amc_stmt = amc_stmt.where(MfCatalog.broad_category == bc)
+            sebi_stmt = sebi_stmt.where(MfCatalog.broad_category == bc)
+        amcs = [r for r in (await db.execute(amc_stmt.distinct().order_by(MfCatalog.amc))).scalars().all() if r]
+        broad_cats = [
+            r
+            for r in (
+                await db.execute(
+                    select(MfCatalog.broad_category)
+                    .where(MfCatalog.broad_category.is_not(None))
+                    .distinct()
+                    .order_by(MfCatalog.broad_category)
+                )
+            ).scalars().all()
+            if r
+        ]
+        sebi_cats = [
+            r for r in (await db.execute(sebi_stmt.distinct().order_by(MfCatalog.sebi_category))).scalars().all() if r
+        ]
+        last_sync = (
             await db.execute(
-                select(MfCatalog.broad_category).where(MfCatalog.broad_category.is_not(None)).distinct().order_by(MfCatalog.broad_category)
+                select(SyncLog)
+                .where(SyncLog.source == "MF_RESEARCH_CATALOG", SyncLog.status == "SUCCESS")
+                .order_by(desc(SyncLog.started_at))
+                .limit(1)
             )
-        ).scalars().all()
-        if r
-    ]
-    sebi_cats = [r for r in (await db.execute(sebi_stmt.distinct().order_by(MfCatalog.sebi_category))).scalars().all() if r]
-    last_sync = (
-        await db.execute(
-            select(SyncLog)
-            .where(SyncLog.source == "MF_RESEARCH_CATALOG", SyncLog.status == "SUCCESS")
-            .order_by(desc(SyncLog.started_at))
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    watch_count = int(
-        (await db.execute(select(func.count(MfWatchlist.id)).where(MfWatchlist.user_id == current_user.id))).scalar() or 0
+        ).scalar_one_or_none()
+        return {
+            "catalog_count": total,
+            "last_synced_at": last_sync.started_at.isoformat() if last_sync and last_sync.started_at else None,
+            "amcs": amcs,
+            "broad_categories": broad_cats,
+            "sebi_categories": sebi_cats,
+        }
+
+    base_data = await get_or_compute_cached(
+        db,
+        namespace="mf_research_filters",
+        user_id=None,
+        params={"broad_category": bc},
+        compute_fn=_compute_filters,
     )
-    return {
-        "catalog_count": total,
-        "last_synced_at": last_sync.started_at.isoformat() if last_sync and last_sync.started_at else None,
-        "amcs": amcs,
-        "broad_categories": broad_cats,
-        "sebi_categories": sebi_cats,
-        "watchlist_count": watch_count,
-    }
+    watch_count = int(
+        (await db.execute(select(func.count(MfWatchlist.id)).where(MfWatchlist.user_id == current_user.id))).scalar()
+        or 0
+    )
+    return {**base_data, "watchlist_count": watch_count}
 
 
 @router.post("/catalog/sync")
@@ -149,6 +198,7 @@ async def _build_filtered_screener_stmt(
     held_only: bool = False,
     holder_id: int | None = None,
     exclude_closed_segregated: bool = True,
+    columns: tuple[Any, ...] | None = None,
 ):
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, user_id)
@@ -159,7 +209,7 @@ async def _build_filtered_screener_stmt(
         (await db.execute(select(MfWatchlist.scheme_code).where(MfWatchlist.user_id == user_id))).scalars().all()
     )
 
-    stmt = select(MfCatalog)
+    stmt = select(*(columns or _CATALOG_SUMMARY_COLS))
     if q.strip():
         like = f"%{q.strip()}%"
         stmt = stmt.where(
@@ -245,9 +295,29 @@ async def list_screener_schemes(
         exclude_closed_segregated=exclude_closed_segregated,
     )
 
-    total = int((await db.execute(select(func.count()).select_from(stmt.subquery()))).scalar() or 0)
-    scored_stmt = stmt.where(MfCatalog.quant_score.is_not(None))
-    scored_count = int((await db.execute(select(func.count()).select_from(scored_stmt.subquery()))).scalar() or 0)
+    count_stmt, _, _, _ = await _build_filtered_screener_stmt(
+        db,
+        current_user.id,
+        q=q,
+        broad_category=broad_category,
+        sebi_category=sebi_category,
+        amc=amc,
+        plan=plan,
+        option=option,
+        min_3y=min_3y,
+        min_5y=min_5y,
+        max_ter=max_ter,
+        watchlist_only=watchlist_only,
+        held_only=held_only,
+        holder_id=holder_id,
+        exclude_closed_segregated=exclude_closed_segregated,
+        columns=(MfCatalog.id,),
+    )
+    total = int((await db.execute(select(func.count()).select_from(count_stmt.subquery()))).scalar() or 0)
+    scored_count = int(
+        (await db.execute(select(func.count()).select_from(count_stmt.where(MfCatalog.quant_score.is_not(None)).subquery()))).scalar()
+        or 0
+    )
 
     sort_col_map = {
         "return_1y": MfCatalog.return_1y,
@@ -266,9 +336,9 @@ async def list_screener_schemes(
     else:
         stmt = stmt.order_by(col.desc().nulls_last(), MfCatalog.scheme_name.asc())
 
-    rows = (await db.execute(stmt.offset(offset).limit(limit))).scalars().all()
+    rows = (await db.execute(stmt.offset(offset).limit(limit))).all()
     items = [
-        _serialize_catalog_row(
+        _serialize_catalog_projection(
             r,
             is_held=(r.scheme_code in held_codes or (r.isin_growth in held_isins if r.isin_growth else False)),
             is_watched=(r.scheme_code in watch_codes),
@@ -314,13 +384,20 @@ async def enqueue_filtered_screener_scores(
         held_only=payload.held_only,
         holder_id=payload.holder_id,
         exclude_closed_segregated=payload.exclude_closed_segregated,
+        columns=(
+            MfCatalog.scheme_code,
+            MfCatalog.quant_score,
+            func.json_extract(MfCatalog.details_json, "$.quant_computed_at").label("quant_computed_at"),
+        ),
     )
     matching = (
         await db.execute(
             stmt.order_by(MfCatalog.return_3y.desc().nulls_last(), MfCatalog.scheme_name.asc())
         )
-    ).scalars().all()
-    stale_codes = [r.scheme_code for r in matching if not _is_quant_fresh(r)][: payload.max_items]
+    ).all()
+    stale_codes = [
+        r.scheme_code for r in matching if not _is_quant_fresh_ts(r.quant_score, r.quant_computed_at)
+    ][: payload.max_items]
     enq = await enqueue_screener_enrichment(db, stale_codes, max_codes=payload.max_items)
     return {
         **enq,
@@ -347,9 +424,9 @@ async def get_screener_enrich_status(
     watch_codes = set(
         (await db.execute(select(MfWatchlist.scheme_code).where(MfWatchlist.user_id == current_user.id))).scalars().all()
     )
-    rows = (await db.execute(select(MfCatalog).where(MfCatalog.scheme_code.in_(clean_codes)))).scalars().all()
+    rows = (await db.execute(select(*_CATALOG_SUMMARY_COLS).where(MfCatalog.scheme_code.in_(clean_codes)))).all()
     items = [
-        _serialize_catalog_row(
+        _serialize_catalog_projection(
             r,
             is_held=(r.scheme_code in held_codes or (r.isin_growth in held_isins if r.isin_growth else False)),
             is_watched=(r.scheme_code in watch_codes),

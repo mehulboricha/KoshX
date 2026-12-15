@@ -7,6 +7,7 @@ from app.api.deps import assert_holder_owned, get_current_user
 from app.database import get_db
 from app.models import User
 from app.services.portfolio import compute_gold_summary
+from app.services.response_cache import get_or_compute_cached
 
 router = APIRouter(prefix="/gold", tags=["gold"])
 
@@ -20,4 +21,12 @@ async def get_gold_summary(
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await compute_gold_summary(db, holder_id=holder_id, timeframe=timeframe, user_id=current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="gold_summary",
+        user_id=current_user.id,
+        params={"holder_id": holder_id, "timeframe": timeframe},
+        compute_fn=lambda: compute_gold_summary(
+            db, holder_id=holder_id, timeframe=timeframe, user_id=current_user.id
+        ),
+    )

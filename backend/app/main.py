@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -7,6 +8,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import (
@@ -34,6 +36,7 @@ from app.services.auth import ensure_default_admin_user
 from app.services.cas_importer import reconcile_misclassified_mf_assets
 from app.services.mf_research_svc import prewarm_mf_research_scores, sync_mf_research_catalog
 from app.services.price_sync import sync_all_sources
+from app.services.response_cache import invalidate_response_cache, prewarm_portfolio_caches
 from app.services.valuation_cache import ensure_valuation_cache
 
 logger = logging.getLogger(__name__)
@@ -50,13 +53,33 @@ _AUTH_EXEMPT_PATHS = frozenset({
 })
 
 
+_CACHE_EXEMPT_MUTATION_PREFIXES = (
+    "/api/auth/",
+    "/api/system/auth/",
+    "/api/system/preferences",
+    "/api/mf-research/",
+    "/api/sync/",
+)
+
+
 async def _nightly_price_sync_job() -> None:
     async with AsyncSessionLocal() as db:
         try:
             await sync_all_sources(db, force=True)
             await ensure_valuation_cache(db)
+            await invalidate_response_cache(db, global_scope=True)
+            await prewarm_portfolio_caches(db)
         except Exception:
             logger.exception("Nightly price sync failed")
+
+
+async def _periodic_cache_prewarm_job() -> None:
+    async with AsyncSessionLocal() as db:
+        try:
+            await ensure_valuation_cache(db)
+            await prewarm_portfolio_caches(db)
+        except Exception:
+            logger.exception("Periodic portfolio cache prewarm failed")
 
 
 def _nightly_backup_job() -> None:
@@ -104,7 +127,14 @@ async def lifespan(_app: FastAPI):
             id="nightly_mf_research_prewarm",
             replace_existing=True,
         )
+        scheduler.add_job(
+            _periodic_cache_prewarm_job,
+            trigger=CronTrigger(hour="*/4", minute=10, timezone=IST),
+            id="periodic_portfolio_cache_prewarm",
+            replace_existing=True,
+        )
         scheduler.start()
+        asyncio.create_task(_periodic_cache_prewarm_job())
     try:
         yield
     finally:
@@ -140,8 +170,38 @@ def create_app() -> FastAPI:
                 if not verify_session_token(token, secret):
                     return JSONResponse(status_code=401, content={"detail": "Authentication required"})
 
-        return await call_next(request)
+        response = await call_next(request)
+        if (
+            request.method in {"POST", "PUT", "PATCH", "DELETE"}
+            and 200 <= response.status_code < 400
+            and path.startswith("/api")
+            and not path.startswith(_CACHE_EXEMPT_MUTATION_PREFIXES)
+            and not path.endswith(("/simulate", "/preview"))
+        ):
+            try:
+                override = app.dependency_overrides.get(get_db)
+                if override is not None:
+                    gen = override()
+                    db_session = await anext(gen)
+                    try:
+                        await invalidate_response_cache(db_session, global_scope=True)
+                    finally:
+                        try:
+                            await gen.aclose()
+                        except Exception:
+                            pass
+                else:
+                    async with AsyncSessionLocal() as db_session:
+                        await invalidate_response_cache(db_session, global_scope=True)
+            except Exception:
+                logger.debug("Response cache invalidation middleware skipped for %s", path, exc_info=True)
+        return response
 
+    app.add_middleware(
+        GZipMiddleware,
+        minimum_size=1024,
+        compresslevel=4,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,

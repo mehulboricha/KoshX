@@ -626,14 +626,32 @@ export default function GoldPage() {
               {formatINR(data?.total_value_inr ?? 0)}
             </CardTitle>
           </CardHeader>
-          <CardContent className={cn("text-xs text-[var(--muted-foreground)] flex flex-wrap gap-2", blur)}>
-            <span>Cost: {formatINRCompact(data?.total_invested_inr ?? 0)}</span>
-            {typeof data?.total_gain_inr === "number" && (
-              <span className={data.total_gain_inr >= 0 ? "text-emerald-500 font-medium" : "text-rose-500 font-medium"}>
-                {formatINRCompact(data.total_gain_inr)}
-                {data.total_return_pct != null ? ` (${formatPercent(data.total_return_pct)})` : ""}
+          <CardContent className={cn("space-y-1.5 text-xs text-[var(--muted-foreground)]", blur)}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>Cost: {formatINRCompact(data?.total_invested_inr ?? 0)}</span>
+              {typeof data?.total_gain_inr === "number" && (
+                <span className={data.total_gain_inr >= 0 ? "text-emerald-500 font-medium" : "text-rose-500 font-medium"}>
+                  {formatINRCompact(data.total_gain_inr)}
+                  {data.total_return_pct != null ? ` (${formatPercent(data.total_return_pct)})` : ""}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center justify-between border-t border-[var(--border)]/60 pt-1">
+              <span>1D Change</span>
+              <span
+                className={cn(
+                  "font-mono-num font-medium",
+                  (data?.value_1d_change ?? 0) > 0
+                    ? "text-emerald-500"
+                    : (data?.value_1d_change ?? 0) < 0
+                      ? "text-rose-500"
+                      : "text-[var(--muted-foreground)]",
+                )}
+              >
+                {formatINRCompact(data?.value_1d_change ?? 0, true)}
+                {data?.value_1d_change_pct != null ? ` (${formatPercent(data.value_1d_change_pct)})` : ""}
               </span>
-            )}
+            </div>
           </CardContent>
         </Card>
 

@@ -204,6 +204,40 @@ export interface MfSchemeGroup {
   folios: MfHolding[];
 }
 
+export interface MfHoldingsSummary {
+  total_invested: number;
+  total_current_value: number;
+  unrealized_gain: number;
+  realized_gain: number;
+  current_xirr_pct: number | null;
+  all_time_xirr_pct: number | null;
+  value_1d_change: number;
+  value_1d_change_pct: number | null;
+}
+
+export interface MfTimelinePoint {
+  date: string;
+  invested: number;
+  current_value: number;
+}
+
+export interface MfTimelineStats {
+  timeframe: string;
+  start_date: string | null;
+  end_date: string | null;
+  value_change: number;
+  value_change_pct: number | null;
+  window_xirr_pct: number | null;
+}
+
+export interface MfHoldingsResponse {
+  holdings: MfHolding[];
+  scheme_groups?: MfSchemeGroup[];
+  summary?: MfHoldingsSummary;
+  timeline?: MfTimelinePoint[];
+  timeline_stats?: MfTimelineStats;
+}
+
 export interface MfDeepDive {
   asset: {
     id: number;
@@ -341,6 +375,8 @@ export interface GoldSummary {
   total_24k_grams: number;
   total_invested_inr?: number;
   total_value_inr: number;
+  value_1d_change?: number;
+  value_1d_change_pct?: number | null;
   total_gain_inr?: number;
   total_return_pct?: number | null;
   combined_xirr_pct?: number | null;
@@ -436,30 +472,119 @@ export interface SyncStatusResponse {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "same-origin",
-    headers: {
-      ...(isForm ? {} : { "Content-Type": "application/json" }),
-      ...(init?.headers || {}),
-    },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    let msg = text;
-    try {
-      const parsed = JSON.parse(text);
-      if (parsed && typeof parsed.detail === "string") msg = parsed.detail;
-    } catch {
-      // keep raw text
-    }
-    throw new Error(msg || `API error ${res.status}`);
+const _API_GET_CACHE = new Map<string, { data: unknown; expiresAt: number }>();
+const _API_INFLIGHT_GETS = new Map<string, Promise<unknown>>();
+const _MAX_CLIENT_CACHE_ENTRIES = 120;
+
+export function clearApiClientCache(): void {
+  _API_GET_CACHE.clear();
+}
+
+function _clientCacheTtlMs(path: string): number {
+  if (
+    path.startsWith("/auth/") ||
+    path.startsWith("/health") ||
+    path.startsWith("/sync/") ||
+    path.startsWith("/cas/import/status") ||
+    path.startsWith("/system/backup") ||
+    path.startsWith("/system/export") ||
+    path.startsWith("/admin/audit-logs") ||
+    path.startsWith("/mf-research/screener/enrich-status")
+  ) {
+    return 0;
   }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  if (
+    path.startsWith("/mf-research/filters") ||
+    path.startsWith("/assets") ||
+    path.startsWith("/tax/rules")
+  ) {
+    return 300_000;
+  }
+  return 90_000;
+}
+
+function _shouldInvalidateClientCache(path: string, method: string): boolean {
+  if (method === "GET" || method === "HEAD") return false;
+  if (
+    path.startsWith("/auth/pin/verify") ||
+    path.startsWith("/system/preferences") ||
+    path.startsWith("/mf-research/compare") ||
+    path.startsWith("/mf-research/screener/enrich") ||
+    (path.startsWith("/mf-research/schemes/") && path.endsWith("/backtest")) ||
+    (path.startsWith("/loans/") && path.endsWith("/simulate"))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function _setClientCache(key: string, data: unknown, ttlMs: number): void {
+  if (ttlMs <= 0) return;
+  if (_API_GET_CACHE.size >= _MAX_CLIENT_CACHE_ENTRIES) {
+    const oldestKey = _API_GET_CACHE.keys().next().value;
+    if (oldestKey !== undefined) _API_GET_CACHE.delete(oldestKey);
+  }
+  _API_GET_CACHE.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const ttlMs = method === "GET" && !init?.signal ? _clientCacheTtlMs(path) : 0;
+
+  if (ttlMs > 0) {
+    const cached = _API_GET_CACHE.get(path);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data as T;
+    }
+    if (cached) {
+      _API_GET_CACHE.delete(path);
+    }
+    const inflight = _API_INFLIGHT_GETS.get(path);
+    if (inflight) {
+      return (await inflight) as T;
+    }
+  }
+
+  const run = (async (): Promise<T> => {
+    const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      credentials: "same-origin",
+      headers: {
+        ...(isForm ? {} : { "Content-Type": "application/json" }),
+        ...(init?.headers || {}),
+      },
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let msg = text;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed && typeof parsed.detail === "string") msg = parsed.detail;
+      } catch {
+        // keep raw text
+      }
+      throw new Error(msg || `API error ${res.status}`);
+    }
+    const data = res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+    if (_shouldInvalidateClientCache(path, method)) {
+      clearApiClientCache();
+    } else if (ttlMs > 0) {
+      _setClientCache(path, data, ttlMs);
+    }
+    return data;
+  })();
+
+  if (ttlMs > 0) {
+    _API_INFLIGHT_GETS.set(path, run);
+    try {
+      return await run;
+    } finally {
+      _API_INFLIGHT_GETS.delete(path);
+    }
+  }
+  return await run;
 }
 
 export const fetchHealth = () => apiFetch<HealthResponse>("/health");
@@ -483,13 +608,19 @@ export const fetchDashboardSummary = (params: {
   return apiFetch<DashboardSummary>(`/portfolio/summary?${q.toString()}`);
 };
 
-export const fetchMfHoldings = (holderId?: number | null, includeExited = true, includeEquity = false) => {
+export const fetchMfHoldings = (
+  holderId?: number | null,
+  includeExited = true,
+  includeEquity = false,
+  timeframe = "ALL",
+) => {
   const q = new URLSearchParams({
     include_exited: String(includeExited),
     include_equity: String(includeEquity),
   });
   if (holderId) q.set("holder_id", String(holderId));
-  return apiFetch<{ holdings: MfHolding[]; scheme_groups?: MfSchemeGroup[] }>(`/mutual-funds/holdings?${q.toString()}`);
+  if (timeframe) q.set("timeframe", timeframe);
+  return apiFetch<MfHoldingsResponse>(`/mutual-funds/holdings?${q.toString()}`);
 };
 
 export const fetchMfDeepDive = (assetId: number, holderId?: number | null, benchmark = "^NSEI") => {
@@ -555,13 +686,14 @@ export async function triggerSyncAll(
   onProgress?.(initial);
   let current = initial;
   while (current.status === "RUNNING") {
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 600));
     current = await fetchSyncJobStatus(current.job_id);
     onProgress?.(current);
   }
   if (current.status === "FAILED") {
     throw new Error(current.error || current.message || "Price sync failed");
   }
+  clearApiClientCache();
   return current.result ?? { results: [] };
 }
 
@@ -588,13 +720,14 @@ export async function uploadCasFile(
   onProgress?.(initial);
   let current = initial;
   while (current.status === "RUNNING") {
-    await new Promise((r) => setTimeout(r, 350));
+    await new Promise((r) => setTimeout(r, 600));
     current = await fetchCasImportStatus(current.job_id);
     onProgress?.(current);
   }
   if (current.status === "FAILED" || !current.result) {
     throw new Error(current.error || current.message || "CAS import failed");
   }
+  clearApiClientCache();
   return current.result;
 }
 
@@ -1332,6 +1465,7 @@ export interface AuthUser {
   role: "ADMIN" | "USER";
   is_active: boolean;
   totp_enabled: boolean;
+  pin_enabled?: boolean;
   backup_codes_remaining: number;
   last_login_at: string | null;
   created_at: string | null;
@@ -1385,6 +1519,21 @@ export const confirm2fa = (code: string) =>
   });
 export const disable2fa = (body: { password: string; code: string }) =>
   apiFetch<{ totp_enabled: boolean }>("/auth/2fa/disable", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+export const setupUserPin = (body: { pin: string; password: string }) =>
+  apiFetch<{ pin_enabled: boolean; timeout_minutes: number }>("/auth/pin/setup", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+export const verifyUserPin = (pin: string) =>
+  apiFetch<{ unlocked: boolean; pin_enabled: boolean; timeout_minutes: number }>("/auth/pin/verify", {
+    method: "POST",
+    body: JSON.stringify({ pin }),
+  });
+export const disableUserPin = (body: { password?: string; pin?: string }) =>
+  apiFetch<{ pin_enabled: boolean }>("/auth/pin/disable", {
     method: "POST",
     body: JSON.stringify(body),
   });
@@ -1452,6 +1601,33 @@ export const restoreJsonBackup = (file: File) => {
     },
   );
 };
+
+export const restoreSqliteBackup = (file: File) => {
+  const fd = new FormData();
+  fd.append("file", file);
+  return apiFetch<{ restored: boolean; format: string; size_bytes: number; reauth_required?: boolean }>(
+    "/system/restore/sqlite",
+    {
+      method: "POST",
+      body: fd,
+    },
+  );
+};
+
+export const importMyDataJson = (file: File) => {
+  const fd = new FormData();
+  fd.append("file", file);
+  return apiFetch<{ imported: boolean; counts: Record<string, number> }>("/system/import/my-data", {
+    method: "POST",
+    body: fd,
+  });
+};
+
+export const deleteMyFinanceData = (confirm_text: string) =>
+  apiFetch<{ deleted: boolean; counts: Record<string, number> }>("/system/delete/my-data", {
+    method: "POST",
+    body: JSON.stringify({ confirm_text }),
+  });
 
 // --- Mutual Fund Research & Quant Screener ---
 export interface MfCatalogScheme {
@@ -1882,6 +2058,8 @@ export interface UserUiPreferences {
   pan_legend?: Record<string, boolean>;
   gold_timeframe?: string;
   gold_chart_mode?: "IBJA" | "PORTFOLIO";
+  mf_timeframe?: string;
+  mf_cost_overlay?: boolean;
   mf_deep_timeframe?: string;
   [key: string]: unknown;
 }

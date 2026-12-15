@@ -15,8 +15,11 @@ import {
   Plus,
   Search,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Upload,
 } from "lucide-react";
+import { EChartBox } from "@/components/charts/echart-box";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
 import { useAppTheme } from "@/components/theme-provider";
@@ -42,21 +45,34 @@ import {
   type CasImportResult,
   type JobStatusResponse,
   type MfHolding,
+  type MfHoldingsSummary,
   type MfSchemeGroup,
+  type MfTimelinePoint,
+  type MfTimelineStats,
   type TransactionItem,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatPercent } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, formatPercent } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
+import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
+
+const MF_TIMEFRAMES = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"] as const;
 
 function MutualFundsInner() {
   const router = useRouter();
   const { selectedHolderId, holders, refreshHolders } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
+  const { prefs, updatePrefs } = useUserPreferences();
+  const mfTimeframe = typeof prefs.mf_timeframe === "string" ? prefs.mf_timeframe : "ALL";
+  const showCostOverlay = prefs.mf_cost_overlay !== false;
   const [holdings, setHoldings] = React.useState<MfHolding[]>([]);
   const [schemeGroups, setSchemeGroups] = React.useState<MfSchemeGroup[]>([]);
+  const [mfSummary, setMfSummary] = React.useState<MfHoldingsSummary | null>(null);
+  const [mfTimeline, setMfTimeline] = React.useState<MfTimelinePoint[]>([]);
+  const [mfTimelineStats, setMfTimelineStats] = React.useState<MfTimelineStats | null>(null);
   const [assets, setAssets] = React.useState<AssetItem[]>([]);
   const [txs, setTxs] = React.useState<TransactionItem[]>([]);
+  const [txsLoading, setTxsLoading] = React.useState(false);
   const [viewMode, setViewMode] = useUrlParam<"active" | "exited" | "ledger">("view", "active", [
     "active",
     "exited",
@@ -104,15 +120,23 @@ function MutualFundsInner() {
   });
 
   const load = React.useCallback(async () => {
-    const [hRes, aRes, tRes] = await Promise.allSettled([
-      fetchMfHoldings(selectedHolderId, true, true),
+    const reqs: [
+      Promise<Awaited<ReturnType<typeof fetchMfHoldings>>>,
+      Promise<Awaited<ReturnType<typeof fetchAssets>>>,
+      Promise<TransactionItem[] | null>,
+    ] = [
+      fetchMfHoldings(selectedHolderId, true, true, mfTimeframe),
       fetchAssets(),
-      fetchTransactions(selectedHolderId),
-    ]);
+      viewMode === "ledger" ? fetchTransactions(selectedHolderId) : Promise.resolve(null),
+    ];
+    const [hRes, aRes, tRes] = await Promise.allSettled(reqs);
     const errors: string[] = [];
     if (hRes.status === "fulfilled") {
       setHoldings(hRes.value.holdings);
       setSchemeGroups(hRes.value.scheme_groups ?? []);
+      setMfSummary(hRes.value.summary ?? null);
+      setMfTimeline(hRes.value.timeline ?? []);
+      setMfTimelineStats(hRes.value.timeline_stats ?? null);
     } else {
       errors.push(
         hRes.reason instanceof Error ? hRes.reason.message : "Failed to load MF holdings",
@@ -123,9 +147,9 @@ function MutualFundsInner() {
     } else {
       errors.push(aRes.reason instanceof Error ? aRes.reason.message : "Failed to load assets");
     }
-    if (tRes.status === "fulfilled") {
+    if (tRes.status === "fulfilled" && tRes.value !== null) {
       setTxs(tRes.value);
-    } else {
+    } else if (tRes.status === "rejected") {
       errors.push(
         tRes.reason instanceof Error ? tRes.reason.message : "Failed to load transactions",
       );
@@ -133,7 +157,26 @@ function MutualFundsInner() {
     if (errors.length > 0) {
       setTxErr(errors.join(" | "));
     }
-  }, [selectedHolderId]);
+  }, [selectedHolderId, mfTimeframe, viewMode]);
+
+  React.useEffect(() => {
+    if (viewMode !== "ledger") return;
+    let active = true;
+    setTxsLoading(true);
+    fetchTransactions(selectedHolderId)
+      .then((rows) => {
+        if (active) setTxs(rows);
+      })
+      .catch((err) => {
+        if (active) setTxErr(err instanceof Error ? err.message : "Failed to load transactions");
+      })
+      .finally(() => {
+        if (active) setTxsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [viewMode, selectedHolderId]);
 
   const runSyncForAssetClass = React.useCallback(
     async (assetClass?: string) => {
@@ -516,8 +559,223 @@ function MutualFundsInner() {
     [blur, load],
   );
 
+  const mfChartOption = React.useMemo(() => {
+    const pts = mfTimeline;
+    const fv = (n: number) => (privacyMode ? "•••••" : formatINR(n));
+    const series: Array<Record<string, unknown>> = [
+      {
+        name: "Market Value",
+        type: "line" as const,
+        showSymbol: false,
+        smooth: true,
+        lineStyle: { width: 2.2, color: "#10b981" },
+        itemStyle: { color: "#10b981" },
+        areaStyle: { opacity: 0.2, color: "#10b981" },
+        data: pts.map((p) => p.current_value),
+      },
+    ];
+    if (showCostOverlay) {
+      series.push({
+        name: "Invested Cost",
+        type: "line" as const,
+        showSymbol: false,
+        smooth: true,
+        lineStyle: { type: "dashed" as const, width: 1.8, color: "#94a3b8" },
+        itemStyle: { color: "#94a3b8" },
+        data: pts.map((p) => p.invested),
+      });
+    }
+    return {
+      tooltip: {
+        trigger: "axis" as const,
+        formatter: (params: unknown) => {
+          const items = Array.isArray(params) ? params : [];
+          if (!items.length) return "";
+          const idx = (items[0] as { dataIndex?: number }).dataIndex ?? 0;
+          const pt = pts[idx];
+          if (!pt) return "";
+          const gain = pt.current_value - pt.invested;
+          const pct = pt.invested > 0 ? (gain / pt.invested) * 100 : 0;
+          return [
+            `<div style="font-weight:600;margin-bottom:4px">${formatDateIN(pt.date)}</div>`,
+            `<div><span style="color:#10b981">●</span> Market Value: <b>${fv(pt.current_value)}</b></div>`,
+            `<div><span style="color:#94a3b8">●</span> Invested Cost: <b>${fv(pt.invested)}</b></div>`,
+            `<div>Gain: <b>${privacyMode ? "•••••" : `${formatINR(gain, { showSign: true })} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`}</b></div>`,
+          ].join("");
+        },
+      },
+      legend: { top: 0, textStyle: { fontSize: 11 } },
+      grid: { left: 56, right: 16, top: 32, bottom: 28 },
+      xAxis: {
+        type: "category" as const,
+        data: pts.map((p) => p.date),
+        axisLabel: { fontSize: 10, formatter: (v: string) => formatDateIN(v) },
+      },
+      yAxis: {
+        type: "value" as const,
+        axisLabel: { fontSize: 10, formatter: (v: number) => (privacyMode ? "•••" : formatINRCompact(v)) },
+      },
+      series,
+    };
+  }, [mfTimeline, showCostOverlay, privacyMode]);
+
   return (
     <AppShell onDataMutated={load}>
+      {mfSummary && (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>Total Invested (Active)</CardDescription>
+              <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+                {formatINR(mfSummary.total_invested)}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="text-xs text-[var(--muted-foreground)]">
+              Across {activeGroups.length || holdings.filter((h) => !h.is_exited).length} active schemes
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>Current Value &amp; 1D Change</CardDescription>
+              <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>
+                {formatINR(mfSummary.total_current_value)}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-1.5 text-xs">
+              <div className="flex items-center justify-between text-[var(--muted-foreground)]">
+                <span>Unrealized</span>
+                <span
+                  className={cn(
+                    "font-mono-num inline-flex items-center gap-1 font-medium",
+                    mfSummary.unrealized_gain >= 0 ? "text-emerald-500" : "text-rose-500",
+                    blur,
+                  )}
+                >
+                  {mfSummary.unrealized_gain >= 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
+                  {formatINRCompact(mfSummary.unrealized_gain, true)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between border-t border-[var(--border)]/60 pt-1 text-[var(--muted-foreground)]">
+                <span>1D Change</span>
+                <span
+                  className={cn(
+                    "font-mono-num font-medium",
+                    mfSummary.value_1d_change > 0
+                      ? "text-emerald-500"
+                      : mfSummary.value_1d_change < 0
+                        ? "text-rose-500"
+                        : "text-[var(--muted-foreground)]",
+                    blur,
+                  )}
+                >
+                  {formatINRCompact(mfSummary.value_1d_change, true)}
+                  {mfSummary.value_1d_change_pct != null ? ` (${formatPercent(mfSummary.value_1d_change_pct)})` : ""}
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>Total Return (Unrealized + Realized)</CardDescription>
+              <CardTitle
+                className={cn(
+                  "font-mono-num text-2xl",
+                  mfSummary.unrealized_gain + mfSummary.realized_gain >= 0 ? "text-emerald-500" : "text-rose-500",
+                  blur,
+                )}
+              >
+                {formatINR(mfSummary.unrealized_gain + mfSummary.realized_gain, { showSign: true })}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>Realized (All-Time)</span>
+              <span
+                className={cn(
+                  "font-mono-num font-medium",
+                  mfSummary.realized_gain >= 0 ? "text-emerald-500" : "text-rose-500",
+                  blur,
+                )}
+              >
+                {formatINRCompact(mfSummary.realized_gain, true)}
+              </span>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-1">
+              <CardDescription>MF Portfolio XIRR (Current / All-Time)</CardDescription>
+              <CardTitle
+                className={cn(
+                  "font-mono-num text-2xl",
+                  (mfSummary.current_xirr_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
+                )}
+              >
+                {formatPercent(mfSummary.current_xirr_pct)}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span>All-Time XIRR</span>
+              <span className="font-mono-num font-medium text-[var(--foreground)]">
+                {formatPercent(mfSummary.all_time_xirr_pct)}
+              </span>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {mfTimeline.length > 1 && (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+            <div>
+              <CardTitle className="text-base">Mutual Funds Portfolio Timeline</CardTitle>
+              <CardDescription className="flex flex-wrap items-center gap-2 pt-0.5">
+                <span>Invested Amount vs. Market Value across {mfTimeframe} window</span>
+                {mfTimelineStats && (
+                  <>
+                    <Badge
+                      variant={mfTimelineStats.value_change >= 0 ? "emerald" : "rose"}
+                      className={cn("font-mono-num text-[11px]", blur)}
+                    >
+                      {mfTimeframe} Change: {formatINRCompact(mfTimelineStats.value_change, true)}
+                      {mfTimelineStats.value_change_pct != null ? ` (${formatPercent(mfTimelineStats.value_change_pct)})` : ""}
+                    </Badge>
+                    {mfTimelineStats.window_xirr_pct != null && (
+                      <Badge variant="outline" className="font-mono-num text-[11px]">
+                        {mfTimeframe} XIRR: {formatPercent(mfTimelineStats.window_xirr_pct)}
+                      </Badge>
+                    )}
+                  </>
+                )}
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                variant={showCostOverlay ? "secondary" : "outline"}
+                onClick={() => updatePrefs({ mf_cost_overlay: !showCostOverlay })}
+              >
+                Cost Overlay
+              </Button>
+              {MF_TIMEFRAMES.map((tf) => (
+                <Button
+                  key={tf}
+                  size="sm"
+                  variant={mfTimeframe === tf ? "default" : "outline"}
+                  onClick={() => updatePrefs({ mf_timeframe: tf })}
+                >
+                  {tf}
+                </Button>
+              ))}
+            </div>
+          </CardHeader>
+          <CardContent>
+            <EChartBox option={mfChartOption} height={300} />
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
           <div>
@@ -721,7 +979,7 @@ function MutualFundsInner() {
               Exited ({exitedGroups.length || holdings.filter((h) => h.is_exited).length})
             </Button>
             <Button size="sm" variant={viewMode === "ledger" ? "default" : "outline"} onClick={() => setViewMode("ledger")}>
-              Transaction Ledger ({txs.length})
+              {txsLoading ? "Transaction Ledger..." : txs.length > 0 ? `Transaction Ledger (${txs.length})` : "Transaction Ledger"}
             </Button>
           </div>
         </CardHeader>

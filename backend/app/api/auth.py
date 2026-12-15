@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, resolve_session_users
 from app.database import get_db
 from app.models import User
+from app.models.cache import AppSetting
 from app.services.auth import (
     SESSION_COOKIE_NAME,
     SESSION_TTL_SECONDS,
@@ -68,7 +69,30 @@ class TwoFaDisableRequest(BaseModel):
     code: str = Field(min_length=4, max_length=32)
 
 
-def _user_out(user: User) -> dict[str, Any]:
+class UserPinSetupRequest(BaseModel):
+    pin: str = Field(min_length=4, max_length=12)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class UserPinVerifyRequest(BaseModel):
+    pin: str = Field(min_length=4, max_length=12)
+
+
+class UserPinDisableRequest(BaseModel):
+    password: str | None = Field(default=None, max_length=256)
+    pin: str | None = Field(default=None, max_length=12)
+
+
+def _pin_setting_key(user_id: int) -> str:
+    return f"user_pin_lock:u{user_id}"
+
+
+async def _is_user_pin_enabled(db: AsyncSession, user_id: int) -> bool:
+    row = await db.get(AppSetting, _pin_setting_key(user_id))
+    return bool(row and isinstance(row.value_json, dict) and row.value_json.get("enabled") and row.value_json.get("pin_hash"))
+
+
+def _user_out(user: User, *, pin_enabled: bool = False) -> dict[str, Any]:
     return {
         "id": user.id,
         "email": user.email,
@@ -76,6 +100,7 @@ def _user_out(user: User) -> dict[str, Any]:
         "role": user.role,
         "is_active": user.is_active,
         "totp_enabled": user.totp_enabled,
+        "pin_enabled": pin_enabled,
         "backup_codes_remaining": len(user.backup_codes_json or []),
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "created_at": user.created_at.isoformat() if user.created_at else None,
@@ -97,10 +122,11 @@ def _set_session_cookie(response: Response, token: str) -> None:
 async def get_auth_me(request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     user_count = int((await db.execute(select(func.count(User.id)))).scalar() or 0)
     user, impersonator = await resolve_session_users(request, db)
+    pin_enabled = await _is_user_pin_enabled(db, user.id) if user else False
     return {
         "authenticated": user is not None,
         "setup_required": user_count == 0,
-        "user": _user_out(user) if user else None,
+        "user": _user_out(user, pin_enabled=pin_enabled) if user else None,
         "impersonating": impersonator is not None,
         "impersonator": _user_out(impersonator) if impersonator else None,
     }
@@ -222,7 +248,8 @@ async def login(
     await db.commit()
     token = create_user_session_token(user, secret)
     _set_session_cookie(response, token)
-    return {"authenticated": True, "requires_2fa": False, "user": _user_out(user)}
+    pin_enabled = await _is_user_pin_enabled(db, user.id)
+    return {"authenticated": True, "requires_2fa": False, "user": _user_out(user, pin_enabled=pin_enabled)}
 
 
 @router.post("/verify-2fa")
@@ -287,7 +314,8 @@ async def verify_login_2fa(
     await db.commit()
     token = create_user_session_token(user, secret)
     _set_session_cookie(response, token)
-    return {"authenticated": True, "user": _user_out(user)}
+    pin_enabled = await _is_user_pin_enabled(db, user.id)
+    return {"authenticated": True, "user": _user_out(user, pin_enabled=pin_enabled)}
 
 
 @router.post("/logout")
@@ -428,3 +456,105 @@ async def disable_2fa(
     )
     await db.commit()
     return {"totp_enabled": False}
+
+
+@router.post("/pin/setup")
+async def setup_user_pin(
+    payload: UserPinSetupRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    clean_pin = payload.pin.strip()
+    if not clean_pin.isdigit() or not (4 <= len(clean_pin) <= 8):
+        raise HTTPException(status_code=422, detail="PIN must be 4 to 8 numeric digits")
+    if not verify_password(payload.password, current_user.password_hash):
+        raise HTTPException(status_code=401, detail="Incorrect account password")
+
+    key = _pin_setting_key(current_user.id)
+    pin_payload = {"enabled": True, "pin_hash": hash_password(clean_pin), "timeout_minutes": 30}
+    row = await db.get(AppSetting, key)
+    if row:
+        row.value_json = pin_payload
+    else:
+        db.add(AppSetting(key=key, value_json=pin_payload))
+    await record_audit_log(
+        db,
+        "PIN_LOCK_ENABLED",
+        actor=current_user,
+        request=request,
+        details="Configured personal 30-minute per-device PIN lock",
+    )
+    await db.commit()
+    return {"pin_enabled": True, "timeout_minutes": 30}
+
+
+@router.post("/pin/verify")
+async def verify_user_pin(
+    payload: UserPinVerifyRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    client_ip = extract_client_ip(request)
+    rate_key = f"user_pin:{client_ip}:{current_user.id}"
+    allowed, retry_after = auth_rate_limiter.check_allowed(rate_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many incorrect PIN attempts. Try again in {max(1, retry_after // 60)} minute(s).",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    row = await db.get(AppSetting, _pin_setting_key(current_user.id))
+    cfg = row.value_json if row and isinstance(row.value_json, dict) else {}
+    pin_hash = str(cfg.get("pin_hash") or "")
+    if not cfg.get("enabled") or not pin_hash:
+        auth_rate_limiter.clear(rate_key)
+        return {"unlocked": True, "pin_enabled": False, "timeout_minutes": 30}
+
+    if not verify_password(payload.pin.strip(), pin_hash):
+        auth_rate_limiter.record_failure(rate_key)
+        await record_audit_log(
+            db,
+            "PIN_LOCK_FAILED",
+            actor=current_user,
+            request=request,
+            details="Failed per-device PIN unlock attempt",
+        )
+        await db.commit()
+        raise HTTPException(status_code=401, detail="Invalid PIN")
+
+    auth_rate_limiter.clear(rate_key)
+    return {"unlocked": True, "pin_enabled": True, "timeout_minutes": 30}
+
+
+@router.post("/pin/disable")
+async def disable_user_pin(
+    payload: UserPinDisableRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    key = _pin_setting_key(current_user.id)
+    row = await db.get(AppSetting, key)
+    if not row:
+        return {"pin_enabled": False}
+
+    cfg = row.value_json if isinstance(row.value_json, dict) else {}
+    pin_hash = str(cfg.get("pin_hash") or "")
+    pw_ok = bool(payload.password and verify_password(payload.password, current_user.password_hash))
+    pin_ok = bool(payload.pin and pin_hash and verify_password(payload.pin.strip(), pin_hash))
+    if not pw_ok and not pin_ok:
+        raise HTTPException(status_code=401, detail="Provide your valid account password or current PIN to disable PIN lock")
+
+    await db.delete(row)
+    await record_audit_log(
+        db,
+        "PIN_LOCK_DISABLED",
+        actor=current_user,
+        request=request,
+        details="Disabled personal PIN lock",
+    )
+    await db.commit()
+    return {"pin_enabled": False}

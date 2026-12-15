@@ -58,12 +58,12 @@ _enrich_failed_until: dict[str, datetime] = {}
 _enrich_worker_task: asyncio.Task[None] | None = None
 
 
-def _is_quant_fresh(row: MfCatalog, ttl_days: int = QUANT_REFRESH_INTERVAL_DAYS) -> bool:
-    if row.quant_score is None:
-        return False
-    details = row.details_json or {}
-    ts_str = details.get("quant_computed_at")
-    if not ts_str:
+def _is_quant_fresh_ts(
+    quant_score: float | None,
+    ts_str: Any,
+    ttl_days: int = QUANT_REFRESH_INTERVAL_DAYS,
+) -> bool:
+    if quant_score is None or not ts_str:
         return False
     try:
         dt = datetime.fromisoformat(str(ts_str))
@@ -72,6 +72,11 @@ def _is_quant_fresh(row: MfCatalog, ttl_days: int = QUANT_REFRESH_INTERVAL_DAYS)
         return (datetime.now(UTC) - dt) < timedelta(days=ttl_days)
     except Exception:
         return False
+
+
+def _is_quant_fresh(row: MfCatalog, ttl_days: int = QUANT_REFRESH_INTERVAL_DAYS) -> bool:
+    details = row.details_json or {}
+    return _is_quant_fresh_ts(row.quant_score, details.get("quant_computed_at"), ttl_days=ttl_days)
 
 _STOP_WORDS = frozenset({
     "FUND",
@@ -473,6 +478,9 @@ async def sync_mf_research_catalog(
         )
         await db.commit()
         await sync_mf_asset_allocations(db)
+        from app.services.response_cache import invalidate_response_cache
+
+        await invalidate_response_cache(db, global_scope=True)
         return {
             "status": "SUCCESS",
             "inserted": inserted,
@@ -491,6 +499,9 @@ async def sync_mf_research_catalog(
         )
         await db.commit()
         await sync_mf_asset_allocations(db)
+        from app.services.response_cache import invalidate_response_cache
+
+        await invalidate_response_cache(db, global_scope=True)
         return {"status": "ERROR", "message": str(exc)}
     finally:
         if own_client:
@@ -1261,6 +1272,46 @@ def _serialize_catalog_row(r: MfCatalog, *, is_held: bool = False, is_watched: b
         "quant_stale": not _is_quant_fresh(r),
         "quant_computed_at": details.get("quant_computed_at"),
         "has_holdings": bool(r.holdings_json and (r.holdings_json.get("holdings") or [])),
+        "is_held": is_held,
+        "is_watched": is_watched,
+    }
+
+
+def _serialize_catalog_projection(row: Any, *, is_held: bool = False, is_watched: bool = False) -> dict[str, Any]:
+    """Serialize lightweight column-projected MfCatalog row without decoding multi-MB nav_points JSON."""
+    option = row.option
+    option_label = row.option_label or ("Growth Option" if option == "GROWTH" else "IDCW Option")
+    q_ts = row.quant_computed_at
+    return {
+        "scheme_code": row.scheme_code,
+        "isin_growth": row.isin_growth,
+        "scheme_name": row.scheme_name,
+        "full_scheme_name": row.full_scheme_name,
+        "amc": row.amc,
+        "broad_category": row.broad_category,
+        "sebi_category": row.sebi_category,
+        "plan": row.plan,
+        "option": option,
+        "option_label": option_label,
+        "latest_nav": float(row.latest_nav) if row.latest_nav is not None else None,
+        "nav_date": row.nav_date.isoformat() if row.nav_date else None,
+        "kuvera_code": row.kuvera_code,
+        "return_1y": row.return_1y,
+        "return_3y": row.return_3y,
+        "return_5y": row.return_5y,
+        "return_inception": row.return_inception,
+        "volatility": row.volatility,
+        "expense_ratio": row.expense_ratio,
+        "aum_cr": row.aum_cr,
+        "fund_manager": row.fund_manager,
+        "fund_rating": row.fund_rating,
+        "crisil_rating": row.crisil_rating,
+        "inception_date": row.inception_date.isoformat() if row.inception_date else None,
+        "portfolio_turnover": row.portfolio_turnover,
+        "quant_score": row.quant_score,
+        "quant_stale": not _is_quant_fresh_ts(row.quant_score, q_ts),
+        "quant_computed_at": q_ts,
+        "has_holdings": bool(row.holdings_len and int(row.holdings_len) > 0),
         "is_held": is_held,
         "is_watched": is_watched,
     }

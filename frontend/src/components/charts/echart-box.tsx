@@ -20,8 +20,10 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
 
   React.useEffect(() => {
     if (!ref.current) return;
+    const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
     const instance = echarts.init(ref.current, theme === "dark" ? "dark" : undefined, {
       renderer: "canvas",
+      devicePixelRatio: dpr,
     });
     chartRef.current = instance;
 
@@ -32,10 +34,25 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
       }
     });
 
-    const ro = new ResizeObserver(() => instance.resize());
+    let lastW = ref.current.clientWidth;
+    let lastH = ref.current.clientHeight;
+    let rafId = 0;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      const w = rect ? Math.round(rect.width) : (ref.current?.clientWidth ?? 0);
+      const h = rect ? Math.round(rect.height) : (ref.current?.clientHeight ?? 0);
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        instance.resize();
+      });
+    });
     ro.observe(ref.current);
 
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       instance.dispose();
       chartRef.current = null;
@@ -44,12 +61,35 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
 
   React.useEffect(() => {
     if (!chartRef.current) return;
+    const rawSeries = Array.isArray(option.series)
+      ? option.series
+      : option.series
+        ? [option.series]
+        : null;
+    const optimizedSeries = rawSeries
+      ? rawSeries.map((s) => {
+          if (
+            s &&
+            typeof s === "object" &&
+            (s as { type?: string }).type === "line" &&
+            Array.isArray((s as { data?: unknown[] }).data) &&
+            (s as { data: unknown[] }).data.length > 250 &&
+            !(s as { sampling?: string }).sampling
+          ) {
+            return { ...s, sampling: "lttb" as const };
+          }
+          return s;
+        })
+      : undefined;
+
     chartRef.current.setOption(
       {
         backgroundColor: "transparent",
+        animation: false,
         ...option,
+        ...(optimizedSeries ? { series: optimizedSeries } : {}),
       },
-      { notMerge: true },
+      { notMerge: true, lazyUpdate: true },
     );
   }, [option, theme]);
 

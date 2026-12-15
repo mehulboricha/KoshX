@@ -44,6 +44,10 @@ def create_engine_from_url(database_url: str | None = None) -> AsyncEngine:
             cursor.execute("PRAGMA foreign_keys=ON;")
             cursor.execute("PRAGMA synchronous=NORMAL;")
             cursor.execute("PRAGMA busy_timeout=5000;")
+            cursor.execute("PRAGMA temp_store=MEMORY;")
+            cursor.execute("PRAGMA cache_size=-16384;")
+            cursor.execute("PRAGMA mmap_size=67108864;")
+            cursor.execute("PRAGMA wal_autocheckpoint=1000;")
             cursor.close()
 
     return engine

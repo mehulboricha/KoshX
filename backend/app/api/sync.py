@@ -17,6 +17,7 @@ from app.services.price_sync import (
     sync_all_sources,
     upsert_price_points,
 )
+from app.services.response_cache import invalidate_response_cache, prewarm_portfolio_caches
 from app.services.valuation_cache import ensure_valuation_cache
 
 router = APIRouter(prefix="/sync", tags=["sync"])
@@ -84,7 +85,10 @@ async def trigger_sync(
         request=request,
         details=f"Shared price sync (sources={sources or 'ALL'}, force={force})",
     )
-    await db.commit()
+    if any(int(r.get("prices_inserted", 0)) > 0 for r in results):
+        await invalidate_response_cache(db, global_scope=True)
+    else:
+        await db.commit()
     return {"results": results}
 
 
@@ -113,10 +117,18 @@ async def _run_sync_job(
                 update_job(
                     job_id,
                     stage="BUILDING_CACHE",
-                    percent=92,
+                    percent=90,
                     message=f"Inserted {total_inserted:,} new shared price points. Updating valuation cache...",
                 )
                 await ensure_valuation_cache(db)
+                await invalidate_response_cache(db, global_scope=True)
+                update_job(
+                    job_id,
+                    stage="WARMING_CACHE",
+                    percent=96,
+                    message="Pre-warming portfolio dashboard caches...",
+                )
+                await prewarm_portfolio_caches(db)
             if total_inserted == 0 and skipped > 0 and skipped == len(results):
                 msg = "Shared prices already synced recently (cooldown active). Using latest shared NAVs."
             else:
@@ -207,5 +219,7 @@ async def import_ibja_csv(
     if total_upserted > 0:
         earliest_pt = min(d for d, _ in points)
         await _invalidate_dependent_gold_cache(db, earliest_pt)
-    await db.commit()
+        await invalidate_response_cache(db, global_scope=True)
+    else:
+        await db.commit()
     return {"imported_points": len(points), "assets_updated": len(targets), "rows_upserted": total_upserted}

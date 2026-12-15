@@ -10,6 +10,7 @@ from app.database import get_db
 from app.models import User
 from app.services.demo_seed import seed_demo_family_data
 from app.services.portfolio import compute_dashboard_summary
+from app.services.response_cache import get_or_compute_cached
 from app.services.valuation_cache import compute_fy_end_snapshots, compute_pan_timeline
 
 router = APIRouter(tags=["portfolio"])
@@ -25,12 +26,18 @@ async def get_portfolio_summary(
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await compute_dashboard_summary(
+    return await get_or_compute_cached(
         db,
-        holder_id=holder_id,
-        liquid_only=liquid_only,
-        timeframe=timeframe,
+        namespace="dashboard_summary",
         user_id=current_user.id,
+        params={"holder_id": holder_id, "liquid_only": liquid_only, "timeframe": timeframe},
+        compute_fn=lambda: compute_dashboard_summary(
+            db,
+            holder_id=holder_id,
+            liquid_only=liquid_only,
+            timeframe=timeframe,
+            user_id=current_user.id,
+        ),
     )
 
 
@@ -42,12 +49,18 @@ async def get_pan_timeline(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    return await compute_pan_timeline(
+    return await get_or_compute_cached(
         db,
-        start_date=start_date,
-        end_date=end_date,
-        timeframe=timeframe,
+        namespace="pan_timeline",
         user_id=current_user.id,
+        params={"start_date": start_date, "end_date": end_date, "timeframe": timeframe},
+        compute_fn=lambda: compute_pan_timeline(
+            db,
+            start_date=start_date,
+            end_date=end_date,
+            timeframe=timeframe,
+            user_id=current_user.id,
+        ),
     )
 
 
@@ -56,7 +69,13 @@ async def get_fy_snapshots(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    return await compute_fy_end_snapshots(db, user_id=current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="fy_snapshots",
+        user_id=current_user.id,
+        params={},
+        compute_fn=lambda: compute_fy_end_snapshots(db, user_id=current_user.id),
+    )
 
 
 @router.post("/demo/seed")

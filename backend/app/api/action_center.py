@@ -14,6 +14,7 @@ from app.database import get_db
 from app.engine.tax_rules import get_fy, now_ist, today_ist
 from app.models import AppSetting, Holder, User
 from app.services.portfolio import compute_gold_summary, compute_ltcg_harvesting
+from app.services.response_cache import get_or_compute_cached
 from app.services.tax_center import compute_holder_tax_summary
 
 router = APIRouter(tags=["action-center"])
@@ -48,11 +49,10 @@ async def _set_read_map(db: AsyncSession, user_id: int, read_map: dict[str, str]
     await db.commit()
 
 
-@router.get("/action-center")
-async def get_action_center(
-    holder_id: int | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+async def _compute_action_center_uncached(
+    holder_id: int | None,
+    current_user: User,
+    db: AsyncSession,
 ) -> dict[str, Any]:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
@@ -186,6 +186,23 @@ async def get_action_center(
         "read_count": len(read_alerts),
         "read_alerts": read_alerts,
     }
+
+
+@router.get("/action-center")
+async def get_action_center(
+    holder_id: int | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    if holder_id is not None:
+        await assert_holder_owned(db, holder_id, current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="action_center",
+        user_id=current_user.id,
+        params={"holder_id": holder_id},
+        compute_fn=lambda: _compute_action_center_uncached(holder_id, current_user, db),
+    )
 
 
 @router.post("/action-center/read")

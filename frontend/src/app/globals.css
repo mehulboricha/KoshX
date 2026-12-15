@@ -51,6 +51,7 @@
     color: var(--foreground);
     font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
+    overscroll-behavior-y: contain;
   }
 }
 
@@ -62,5 +63,12 @@
 .privacy-blur {
   filter: blur(7px);
   user-select: none;
-  transition: filter 150ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

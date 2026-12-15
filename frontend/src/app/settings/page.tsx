@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, Copy, Download, KeyRound, Lock, Pencil, Plus, ShieldCheck, Smartphone, Unlock, Upload, X } from "lucide-react";
+import { Check, Copy, Download, KeyRound, Lock, Pencil, Plus, ShieldCheck, Smartphone, Trash2, Unlock, Upload, X } from "lucide-react";
 import { useAuth } from "@/components/auth-context";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
@@ -12,11 +12,16 @@ import {
   changePassword,
   confirm2fa,
   createHolder,
+  deleteMyFinanceData,
   disable2fa,
+  disableUserPin,
   fetchSyncStatus,
   fetchTargetAllocation,
+  importMyDataJson,
   restoreJsonBackup,
+  restoreSqliteBackup,
   setup2fa,
+  setupUserPin,
   updateHolder,
   updateTargetAllocation,
   type Holder,
@@ -24,7 +29,7 @@ import {
 } from "@/lib/api";
 
 export default function SettingsPage() {
-  const { user, refreshAuth } = useAuth();
+  const { user, refreshAuth, lockNow, recordPinUnlock } = useAuth();
   const { holders, refreshHolders } = useGlobalFilters();
   const [syncStatus, setSyncStatus] = React.useState<SyncStatusResponse | null>(null);
   const [alloc, setAlloc] = React.useState({
@@ -53,6 +58,19 @@ export default function SettingsPage() {
   const [disableCode, setDisableCode] = React.useState("");
 
   const restoreRef = React.useRef<HTMLInputElement | null>(null);
+  const restoreSqliteRef = React.useRef<HTMLInputElement | null>(null);
+  const importMyDataRef = React.useRef<HTMLInputElement | null>(null);
+
+  // Per-user 30-min PIN lock state
+  const [pinNew, setPinNew] = React.useState("");
+  const [pinSetupPw, setPinSetupPw] = React.useState("");
+  const [pinDisableSecret, setPinDisableSecret] = React.useState("");
+
+  // Manage personal data state
+  const [showDeleteConfirm, setShowDeleteConfirm] = React.useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = React.useState("");
+  const [personalBusy, setPersonalBusy] = React.useState(false);
+  const [sqliteRestoring, setSqliteRestoring] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
   const [errMsg, setErrMsg] = React.useState<string | null>(null);
   const [editingHolder, setEditingHolder] = React.useState<{
@@ -582,34 +600,124 @@ export default function SettingsPage() {
         </Card>
       </div>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2">
+              <Lock className="h-4 w-4 text-emerald-500" />
+              App PIN Lock (30-Min Per Device)
+            </span>
+            <Badge variant={user?.pin_enabled ? "emerald" : "outline"}>
+              {user?.pin_enabled ? "PIN Enabled" : "PIN Disabled"}
+            </Badge>
+          </CardTitle>
+          <CardDescription>
+            Require a 4–8 digit numeric PIN every 30 minutes even when logged in. Each browser/device keeps its own independent 30-minute unlock timer.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-4 lg:grid-cols-2 text-xs">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setMsg(null);
+              setErrMsg(null);
+              try {
+                await setupUserPin({ pin: pinNew, password: pinSetupPw });
+                setPinNew("");
+                setPinSetupPw("");
+                await refreshAuth();
+                recordPinUnlock();
+                setMsg("Personal 30-minute PIN lock saved. This device is unlocked for the next 30 minutes.");
+              } catch (err) {
+                setErrMsg(err instanceof Error ? err.message : "Failed to save PIN lock");
+              }
+            }}
+            className="flex flex-wrap items-center gap-2"
+          >
+            <input
+              type="password"
+              inputMode="numeric"
+              required
+              minLength={4}
+              maxLength={8}
+              value={pinNew}
+              onChange={(e) => setPinNew(e.target.value.replace(/\D+/g, ""))}
+              placeholder={user?.pin_enabled ? "New 4–8 digit PIN" : "Set 4–8 digit PIN"}
+              className="h-9 w-40 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+            />
+            <input
+              type="password"
+              required
+              value={pinSetupPw}
+              onChange={(e) => setPinSetupPw(e.target.value)}
+              placeholder="Account password"
+              className="h-9 flex-1 min-w-[160px] rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+            />
+            <Button type="submit" size="sm">
+              <Lock className="h-3.5 w-3.5" />
+              {user?.pin_enabled ? "Update PIN" : "Enable PIN Lock"}
+            </Button>
+          </form>
+
+          {user?.pin_enabled && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setMsg(null);
+                setErrMsg(null);
+                const val = pinDisableSecret.trim();
+                try {
+                  await disableUserPin(
+                    /^\d{4,8}$/.test(val) ? { pin: val, password: val } : { password: val },
+                  );
+                  setPinDisableSecret("");
+                  await refreshAuth();
+                  setMsg("App PIN lock disabled for your account.");
+                } catch (err) {
+                  setErrMsg(err instanceof Error ? err.message : "Failed to disable PIN lock");
+                }
+              }}
+              className="flex flex-wrap items-center justify-end gap-2"
+            >
+              <input
+                type="password"
+                required
+                value={pinDisableSecret}
+                onChange={(e) => setPinDisableSecret(e.target.value)}
+                placeholder="Current PIN or account password"
+                className="h-9 flex-1 min-w-[180px] rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+              />
+              <Button type="submit" size="sm" variant="outline">
+                <Unlock className="h-3.5 w-3.5" />
+                Disable PIN
+              </Button>
+              <Button type="button" size="sm" variant="secondary" onClick={lockNow}>
+                <Lock className="h-3.5 w-3.5" />
+                Lock Now
+              </Button>
+            </form>
+          )}
+        </CardContent>
+      </Card>
+
       <div className={user?.role === "ADMIN" ? "grid gap-4 lg:grid-cols-2" : undefined}>
         <Card>
           <CardHeader>
-            <CardTitle>Personal Data Export</CardTitle>
-            <CardDescription>Download a portable JSON export of your own PANs, holdings, tax &amp; goals</CardDescription>
+            <CardTitle>Manage Personal Data</CardTitle>
+            <CardDescription>
+              Export, restore/import, or reset all of your personal PANs, holdings, bank accounts, loans, tax entries, and goals
+            </CardDescription>
           </CardHeader>
-          <CardContent>
-            <a href="/api/system/export/my-data" download="koshx-my-data.json">
-              <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />Download My Data (JSON)</Button>
-            </a>
-          </CardContent>
-        </Card>
-
-        {user?.role === "ADMIN" && (
-          <Card>
-            <CardHeader>
-              <CardTitle>Admin System Backup &amp; Restore</CardTitle>
-              <CardDescription>Full multi-user SQLite snapshot, complete JSON archive, and restore</CardDescription>
-            </CardHeader>
-            <CardContent className="flex flex-wrap items-center gap-2">
-              <a href="/api/system/backup/sqlite" download="koshx-backup.db">
-                <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />SQLite .db Backup</Button>
-              </a>
-              <a href="/api/system/backup/json" download="koshx-backup.json">
-                <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />Full JSON Backup</Button>
+          <CardContent className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <a href="/api/system/export/my-data" download="koshx-my-data.json">
+                <Button size="sm" variant="outline" disabled={personalBusy}>
+                  <Download className="h-3.5 w-3.5" />
+                  Export My Data (JSON)
+                </Button>
               </a>
               <input
-                ref={restoreRef}
+                ref={importMyDataRef}
                 type="file"
                 accept=".json"
                 className="hidden"
@@ -618,24 +726,184 @@ export default function SettingsPage() {
                   e.target.value = "";
                   if (!file) return;
                   setMsg(null);
+                  setErrMsg(null);
+                  setPersonalBusy(true);
                   try {
-                    const res = await restoreJsonBackup(file);
-                    await refreshAuth();
-                    if (res.reauth_required) {
-                      setMsg("JSON backup restored. Please sign in with your restored account.");
-                      return;
-                    }
+                    const res = await importMyDataJson(file);
                     await refreshHolders();
                     await load();
-                    setMsg("JSON backup restored.");
+                    setMsg(
+                      `Personal data imported (${res.counts.holders ?? 0} PAN holders, ${res.counts.transactions ?? 0} transactions).`,
+                    );
                   } catch (err) {
-                    setMsg(err instanceof Error ? err.message : "Failed to restore JSON backup.");
+                    setErrMsg(err instanceof Error ? err.message : "Failed to import personal data");
+                  } finally {
+                    setPersonalBusy(false);
                   }
                 }}
               />
-              <Button size="sm" onClick={() => restoreRef.current?.click()}>
-                <Upload className="h-3.5 w-3.5" />Restore JSON
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={personalBusy}
+                onClick={() => importMyDataRef.current?.click()}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                Import My Data (JSON)
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={personalBusy}
+                className="border-rose-500/40 text-rose-400 hover:bg-rose-500/10"
+                onClick={() => {
+                  setShowDeleteConfirm((prev) => !prev);
+                  setDeleteConfirmText("");
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Finance Data
+              </Button>
+            </div>
+
+            {showDeleteConfirm && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setMsg(null);
+                  setErrMsg(null);
+                  setPersonalBusy(true);
+                  try {
+                    await deleteMyFinanceData(deleteConfirmText);
+                    setShowDeleteConfirm(false);
+                    setDeleteConfirmText("");
+                    await refreshHolders();
+                    await load();
+                    setMsg("All personal finance data wiped. Your account is now a clean slate.");
+                  } catch (err) {
+                    setErrMsg(err instanceof Error ? err.message : "Failed to delete finance data");
+                  } finally {
+                    setPersonalBusy(false);
+                  }
+                }}
+                className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 space-y-2"
+              >
+                <p className="text-rose-300">
+                  This permanently erases all of your PAN holders, holdings, transactions, bank accounts, FDs, PPF, NPS, loans, goals, and tax records. Your login, 2FA, PIN lock, and shared prices remain untouched. Type <span className="font-mono-num font-bold">DELETE</span> to confirm:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={deleteConfirmText}
+                    onChange={(e) => setDeleteConfirmText(e.target.value)}
+                    placeholder="Type DELETE to confirm"
+                    className="h-8 w-44 rounded border border-rose-500/40 bg-[var(--background)] px-2.5 font-mono-num"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={personalBusy || deleteConfirmText.trim().toUpperCase() !== "DELETE"}
+                    className="bg-rose-600 hover:bg-rose-700 text-white"
+                  >
+                    {personalBusy ? "Erasing..." : "Confirm Clean Slate"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setShowDeleteConfirm(false);
+                      setDeleteConfirmText("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+
+        {user?.role === "ADMIN" && (
+          <Card>
+            <CardHeader>
+              <CardTitle>Admin System Backup &amp; Restore</CardTitle>
+              <CardDescription>
+                Full multi-user SQLite (.db) snapshot (fast binary restore for SQLite instances) &amp; portable JSON archive
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <a href="/api/system/backup/sqlite" download="koshx-backup.db">
+                  <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />SQLite .db Backup</Button>
+                </a>
+                <input
+                  ref={restoreSqliteRef}
+                  type="file"
+                  accept=".db,.sqlite,.sqlite3"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setMsg(null);
+                    setErrMsg(null);
+                    setSqliteRestoring(true);
+                    try {
+                      const res = await restoreSqliteBackup(file);
+                      await refreshAuth();
+                      if (res.reauth_required) {
+                        setMsg("SQLite backup restored. Please sign in with your restored account.");
+                        return;
+                      }
+                      await refreshHolders();
+                      await load();
+                      setMsg(`SQLite backup restored (${(res.size_bytes / (1024 * 1024)).toFixed(2)} MB).`);
+                    } catch (err) {
+                      setErrMsg(err instanceof Error ? err.message : "Failed to restore SQLite backup.");
+                    } finally {
+                      setSqliteRestoring(false);
+                    }
+                  }}
+                />
+                <Button size="sm" disabled={sqliteRestoring} onClick={() => restoreSqliteRef.current?.click()}>
+                  <Upload className="h-3.5 w-3.5" />
+                  {sqliteRestoring ? "Restoring .db..." : "Restore SQLite (.db)"}
+                </Button>
+                <a href="/api/system/backup/json" download="koshx-backup.json">
+                  <Button size="sm" variant="outline"><Download className="h-3.5 w-3.5" />Full JSON Backup</Button>
+                </a>
+                <input
+                  ref={restoreRef}
+                  type="file"
+                  accept=".json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setMsg(null);
+                    setErrMsg(null);
+                    try {
+                      const res = await restoreJsonBackup(file);
+                      await refreshAuth();
+                      if (res.reauth_required) {
+                        setMsg("JSON backup restored. Please sign in with your restored account.");
+                        return;
+                      }
+                      await refreshHolders();
+                      await load();
+                      setMsg("JSON backup restored.");
+                    } catch (err) {
+                      setErrMsg(err instanceof Error ? err.message : "Failed to restore JSON backup.");
+                    }
+                  }}
+                />
+                <Button size="sm" variant="outline" onClick={() => restoreRef.current?.click()}>
+                  <Upload className="h-3.5 w-3.5" />Restore JSON
+                </Button>
+              </div>
             </CardContent>
           </Card>
         )}

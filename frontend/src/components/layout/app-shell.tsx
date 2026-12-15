@@ -15,6 +15,7 @@ import {
   EyeOff,
   Landmark,
   LayoutDashboard,
+  Lock,
   LogOut,
   Moon,
   ReceiptIndianRupee,
@@ -102,13 +103,16 @@ export function AppShell({
   onDataMutated?: () => void;
 }) {
   const pathname = usePathname();
-  const { authLoading, authenticated, user, impersonating, impersonator, signOut, exitImpersonation } = useAuth();
+  const { authLoading, authenticated, user, impersonating, impersonator, pinLocked, unlockPin, lockNow, signOut, exitImpersonation } = useAuth();
   const { theme, toggleTheme, privacyMode, togglePrivacyMode } = useAppTheme();
   const { holders, selectedHolderId, setSelectedHolderId, liquidOnly, setLiquidOnly, refreshHolders } =
     useGlobalFilters();
   const [syncing, setSyncing] = React.useState(false);
   const [syncProgress, setSyncProgress] = React.useState<JobStatusResponse | null>(null);
   const [seeding, setSeeding] = React.useState(false);
+  const [pinInput, setPinInput] = React.useState("");
+  const [pinErr, setPinErr] = React.useState<string | null>(null);
+  const [pinUnlocking, setPinUnlocking] = React.useState(false);
 
   const navGroups = React.useMemo(
     () =>
@@ -125,6 +129,71 @@ export function AppShell({
         <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
           <ShieldCheck className="h-4 w-4 text-emerald-500 animate-pulse" />
           Checking authentication...
+        </div>
+      </div>
+    );
+  }
+
+  if (user?.pin_enabled && !impersonating && pinLocked) {
+    return (
+      <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex items-center justify-center p-4">
+        <div className="w-full max-w-sm rounded-xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-xl space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
+              <Lock className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base font-semibold">KoshX PIN Locked</h1>
+              <p className="text-xs text-[var(--muted-foreground)] truncate">
+                {user.name} ({user.email})
+              </p>
+            </div>
+          </div>
+          <p className="text-xs text-[var(--muted-foreground)]">
+            Enter your personal 4–8 digit PIN to unlock this device for the next 30 minutes.
+          </p>
+          {pinErr && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+              {pinErr}
+            </div>
+          )}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setPinErr(null);
+              setPinUnlocking(true);
+              try {
+                await unlockPin(pinInput);
+                setPinInput("");
+              } catch (err) {
+                setPinErr(err instanceof Error ? err.message : "Invalid PIN");
+              } finally {
+                setPinUnlocking(false);
+              }
+            }}
+            className="space-y-3"
+          >
+            <input
+              type="password"
+              inputMode="numeric"
+              autoFocus
+              required
+              minLength={4}
+              maxLength={8}
+              value={pinInput}
+              onChange={(e) => setPinInput(e.target.value.replace(/\D+/g, ""))}
+              placeholder="Enter 4–8 digit PIN"
+              className="h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-center text-base font-mono-num tracking-[0.35em] outline-none focus:border-emerald-500"
+            />
+            <div className="flex items-center gap-2">
+              <Button type="submit" size="sm" className="flex-1" disabled={pinUnlocking || pinInput.length < 4}>
+                {pinUnlocking ? "Verifying..." : "Unlock (30 min)"}
+              </Button>
+              <Button type="button" size="sm" variant="outline" onClick={signOut}>
+                Sign Out
+              </Button>
+            </div>
+          </form>
         </div>
       </div>
     );
@@ -222,10 +291,18 @@ export function AppShell({
               </div>
               <Badge variant={user.role === "ADMIN" ? "amber" : "outline"}>{user.role}</Badge>
             </div>
-            <Button type="button" size="sm" variant="outline" className="w-full justify-start" onClick={signOut}>
-              <LogOut className="h-3.5 w-3.5" />
-              Sign Out
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {user.pin_enabled && !impersonating && (
+                <Button type="button" size="sm" variant="outline" className="flex-1 justify-start" onClick={lockNow}>
+                  <Lock className="h-3.5 w-3.5" />
+                  Lock
+                </Button>
+              )}
+              <Button type="button" size="sm" variant="outline" className="flex-1 justify-start" onClick={signOut}>
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </Button>
+            </div>
           </div>
         )}
       </aside>
@@ -241,7 +318,7 @@ export function AppShell({
             </Button>
           </div>
         )}
-        <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--card)]/90 backdrop-blur-md">
+        <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--card)]">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
             <div className="flex flex-wrap items-center gap-2">
               <select
@@ -292,6 +369,11 @@ export function AppShell({
               <Button variant="outline" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
                 {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </Button>
+              {user?.pin_enabled && !impersonating && (
+                <Button variant="outline" size="icon" onClick={lockNow} className="md:hidden" aria-label="Lock app">
+                  <Lock className="h-4 w-4" />
+                </Button>
+              )}
               <Button variant="outline" size="icon" onClick={signOut} className="md:hidden" aria-label="Sign out">
                 <LogOut className="h-4 w-4" />
               </Button>

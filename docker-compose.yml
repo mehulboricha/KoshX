@@ -8,10 +8,16 @@ services:
       KOSHX_DATABASE_URL: ${KOSHX_DATABASE_URL:-sqlite+aiosqlite:////app/data/koshx.db}
       KOSHX_TIMEZONE: Asia/Kolkata
       KOSHX_CORS_ORIGINS: '["http://localhost:8001","http://127.0.0.1:8001"]'
+      MALLOC_ARENA_MAX: "2"
     volumes:
       - koshx_data:/app/data
     ports:
       - "8002:8002"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/api/health')"]
       interval: 30s
@@ -33,6 +39,11 @@ services:
         condition: service_healthy
     ports:
       - "8001:8001"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   koshx_data:

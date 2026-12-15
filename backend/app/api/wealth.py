@@ -63,6 +63,7 @@ from app.schemas.wealth import (
     QuickBalanceBatch,
 )
 from app.services.portfolio import _get_asset_price_locf, _get_ibja_999_series, _load_price_series_map
+from app.services.response_cache import get_or_compute_cached
 
 router = APIRouter(tags=["wealth"])
 
@@ -81,8 +82,24 @@ async def list_bank_accounts(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    if holder_id is not None:
-        await assert_holder_owned(db, holder_id, current_user.id)
+    hid = holder_id if isinstance(holder_id, int) else None
+    if hid is not None:
+        await assert_holder_owned(db, hid, current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="wealth_bank_accounts",
+        user_id=current_user.id,
+        params={"holder_id": hid},
+        compute_fn=lambda: _list_bank_accounts_uncached(hid, current_user, db),
+        persist=False,
+    )
+
+
+async def _list_bank_accounts_uncached(
+    holder_id: int | None,
+    current_user: User,
+    db: AsyncSession,
+) -> dict:
     today = today_ist()
     stmt = (
         select(BankAccount, Holder)
@@ -395,8 +412,26 @@ async def list_fixed_deposits(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    if holder_id is not None:
-        await assert_holder_owned(db, holder_id, current_user.id)
+    hid = holder_id if isinstance(holder_id, int) else None
+    mtr = float(marginal_tax_rate) if isinstance(marginal_tax_rate, (int, float)) else 0.30
+    if hid is not None:
+        await assert_holder_owned(db, hid, current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="wealth_fixed_deposits",
+        user_id=current_user.id,
+        params={"holder_id": hid, "marginal_tax_rate": mtr},
+        compute_fn=lambda: _list_fixed_deposits_uncached(hid, mtr, current_user, db),
+        persist=False,
+    )
+
+
+async def _list_fixed_deposits_uncached(
+    holder_id: int | None,
+    marginal_tax_rate: float,
+    current_user: User,
+    db: AsyncSession,
+) -> dict:
     as_of = today_ist()
     stmt = (
         select(FixedDeposit, Holder)
@@ -573,8 +608,24 @@ async def list_ppf_epf(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    if holder_id is not None:
-        await assert_holder_owned(db, holder_id, current_user.id)
+    hid = holder_id if isinstance(holder_id, int) else None
+    if hid is not None:
+        await assert_holder_owned(db, hid, current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="wealth_ppf_epf",
+        user_id=current_user.id,
+        params={"holder_id": hid},
+        compute_fn=lambda: _list_ppf_epf_uncached(hid, current_user, db),
+        persist=False,
+    )
+
+
+async def _list_ppf_epf_uncached(
+    holder_id: int | None,
+    current_user: User,
+    db: AsyncSession,
+) -> dict:
     stmt = (
         select(PpfEpfAccount, Holder)
         .join(Holder, PpfEpfAccount.holder_id == Holder.id)
@@ -748,8 +799,23 @@ async def get_nps_summary(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    if holder_id is not None:
-        await assert_holder_owned(db, holder_id, current_user.id)
+    hid = holder_id if isinstance(holder_id, int) else None
+    if hid is not None:
+        await assert_holder_owned(db, hid, current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="wealth_nps",
+        user_id=current_user.id,
+        params={"holder_id": hid},
+        compute_fn=lambda: _get_nps_summary_uncached(hid, current_user, db),
+    )
+
+
+async def _get_nps_summary_uncached(
+    holder_id: int | None,
+    current_user: User,
+    db: AsyncSession,
+) -> dict:
     as_of = today_ist()
     stmt = (
         select(Transaction, Asset, Holder)
@@ -1153,8 +1219,23 @@ async def list_loans(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    if holder_id is not None:
-        await assert_holder_owned(db, holder_id, current_user.id)
+    hid = holder_id if isinstance(holder_id, int) else None
+    if hid is not None:
+        await assert_holder_owned(db, hid, current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="wealth_loans",
+        user_id=current_user.id,
+        params={"holder_id": hid},
+        compute_fn=lambda: _list_loans_uncached(hid, current_user, db),
+    )
+
+
+async def _list_loans_uncached(
+    holder_id: int | None,
+    current_user: User,
+    db: AsyncSession,
+) -> dict:
     as_of = today_ist()
     stmt = (
         select(Loan, Holder)
@@ -1453,6 +1534,19 @@ async def list_goals(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
+    return await get_or_compute_cached(
+        db,
+        namespace="wealth_goals",
+        user_id=current_user.id,
+        params={},
+        compute_fn=lambda: _list_goals_uncached(current_user, db),
+    )
+
+
+async def _list_goals_uncached(
+    current_user: User,
+    db: AsyncSession,
+) -> dict:
     goals = (
         await db.execute(
             select(Goal).where(Goal.user_id == current_user.id).order_by(Goal.priority, Goal.target_date)
@@ -1611,8 +1705,23 @@ async def get_nominee_matrix(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    if holder_id is not None:
-        await assert_holder_owned(db, holder_id, current_user.id)
+    hid = holder_id if isinstance(holder_id, int) else None
+    if hid is not None:
+        await assert_holder_owned(db, hid, current_user.id)
+    return await get_or_compute_cached(
+        db,
+        namespace="wealth_nominees",
+        user_id=current_user.id,
+        params={"holder_id": hid},
+        compute_fn=lambda: _get_nominee_matrix_uncached(hid, current_user, db),
+    )
+
+
+async def _get_nominee_matrix_uncached(
+    holder_id: int | None,
+    current_user: User,
+    db: AsyncSession,
+) -> dict:
     rows: list[dict[str, Any]] = []
     holders = {
         h.id: h

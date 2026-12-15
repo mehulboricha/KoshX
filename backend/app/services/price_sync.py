@@ -261,6 +261,8 @@ def build_historical_indian_gold_series(
 
 
 async def _invalidate_dependent_gold_cache(db: AsyncSession, from_date: date) -> None:
+    from app.services.response_cache import invalidate_response_cache
+
     gold_ids = (
         await db.execute(select(Asset.id).where(Asset.asset_class.in_(["SGB", "PHYSICAL_GOLD"])))
     ).scalars().all()
@@ -271,6 +273,7 @@ async def _invalidate_dependent_gold_cache(db: AsyncSession, from_date: date) ->
                 DailyValuationCache.date >= from_date,
             )
         )
+    await invalidate_response_cache(db, global_scope=True, commit=False)
 
 
 async def upsert_price_points(
@@ -346,12 +349,15 @@ async def upsert_price_points(
 
     changed = len(to_insert) + len(to_update)
     if (changed > 0 or removed_demo > 0) and earliest_changed_dt is not None:
+        from app.services.response_cache import invalidate_response_cache
+
         await db.execute(
             delete(DailyValuationCache).where(
                 DailyValuationCache.asset_id == asset_id,
                 DailyValuationCache.date >= earliest_changed_dt,
             )
         )
+        await invalidate_response_cache(db, global_scope=True, commit=False)
     await db.flush()
     return changed
 

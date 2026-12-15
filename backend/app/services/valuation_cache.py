@@ -46,7 +46,9 @@ async def invalidate_valuation_cache(
     if asset_id is not None:
         stmt = stmt.where(DailyValuationCache.asset_id == asset_id)
     res = await db.execute(stmt)
-    await db.flush()
+    from app.services.response_cache import invalidate_response_cache
+
+    await invalidate_response_cache(db, global_scope=True, commit=False)
     return int(res.rowcount or 0)
 
 
@@ -60,6 +62,35 @@ async def ensure_valuation_cache(
     for any missing (holder_id, asset_id, date) points.
     """
     as_of = end_date or today_ist()
+
+    # Fast aggregate warm-check before loading thousands of ORM Transaction/Asset/Price rows.
+    pair_needed_rows = (
+        await db.execute(
+            select(Transaction.holder_id, Transaction.asset_id)
+            .where(Transaction.date <= as_of)
+            .distinct()
+        )
+    ).all()
+    if not pair_needed_rows:
+        return 0
+    needed_pairs = {(hid, aid) for hid, aid in pair_needed_rows}
+
+    pair_max_rows = (
+        await db.execute(
+            select(
+                DailyValuationCache.holder_id,
+                DailyValuationCache.asset_id,
+                func.max(DailyValuationCache.date),
+            ).group_by(DailyValuationCache.holder_id, DailyValuationCache.asset_id)
+        )
+    ).all()
+    pair_max_map: dict[tuple[int, int], date] = {(hid, aid): max_dt for hid, aid, max_dt in pair_max_rows}
+
+    if len(pair_max_map) >= len(needed_pairs) and all(
+        pair_max_map.get(k) is not None and pair_max_map[k] >= as_of for k in needed_pairs
+    ):
+        return 0
+
     tx_rows = (
         await db.execute(
             select(Transaction, Asset)
@@ -92,24 +123,6 @@ async def ensure_valuation_cache(
                 charges=Decimal(str(tx.charges)),
             )
         )
-
-    # Check max cached date per (holder_id, asset_id) so per-asset invalidation
-    # (e.g. after historical NAV backfill for one scheme) still triggers gap fill.
-    pair_max_rows = (
-        await db.execute(
-            select(
-                DailyValuationCache.holder_id,
-                DailyValuationCache.asset_id,
-                func.max(DailyValuationCache.date),
-            ).group_by(DailyValuationCache.holder_id, DailyValuationCache.asset_id)
-        )
-    ).all()
-    pair_max_map: dict[tuple[int, int], date] = {(hid, aid): max_dt for hid, aid, max_dt in pair_max_rows}
-
-    if len(pair_max_map) >= len(by_holder_asset) and all(
-        pair_max_map.get(k) is not None and pair_max_map[k] >= as_of for k in by_holder_asset
-    ):
-        return 0
 
     stale_starts: list[date] = []
     for k in by_holder_asset:
@@ -367,6 +380,35 @@ async def compute_pan_timeline(
         keep_dts.add(sorted_all_dts[-1])
         by_date = {d: by_date[d] for d in sorted(keep_dts)}
 
+    # Pre-group per-holder wealth & loan metadata outside the chart date loop
+    banks_by_holder: dict[int, list[BankAccount]] = defaultdict(list)
+    for ba in bank_accts:
+        banks_by_holder[ba.holder_id].append(ba)
+    mb_by_acct: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+    for mb in manual_balances:
+        mb_by_acct[mb.account_id].append((mb.as_of_date, Decimal(str(mb.balance))))
+    fds_by_holder: dict[int, list[FixedDeposit]] = defaultdict(list)
+    for fd in fds:
+        if not fd.is_closed:
+            fds_by_holder[fd.holder_id].append(fd)
+    ppfs_by_holder: dict[int, list[PpfEpfAccount]] = defaultdict(list)
+    for pa in ppfs:
+        ppfs_by_holder[pa.holder_id].append(pa)
+    ppf_by_acct: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+    for pe in ppf_entries:
+        amt = Decimal(str(pe.amount))
+        signed_amt = -amt if pe.entry_type.upper() == "WITHDRAWAL" else amt
+        ppf_by_acct[pe.account_id].append((pe.date, signed_amt))
+    loans_by_holder: dict[int, list[Loan]] = defaultdict(list)
+    for ln in loans:
+        loans_by_holder[ln.holder_id].append(ln)
+    rc_by_loan: dict[int, list[tuple[date, Any]]] = defaultdict(list)
+    for r in rate_changes:
+        rc_by_loan[r.loan_id].append((r.effective_date, r.interest_rate))
+    pp_by_loan: dict[int, list[tuple[date, Any, str]]] = defaultdict(list)
+    for p in prepays:
+        pp_by_loan[p.loan_id].append((p.date, p.amount, p.mode))
+
     for dt, entry in sorted(by_date.items()):
         extra_cons = Decimal("0")
         extra_inv = Decimal("0")
@@ -374,17 +416,15 @@ async def compute_pan_timeline(
             h_extra = Decimal("0")
             h_nps_mkt = Decimal("0")
             # Bank LOCF <= dt
-            for ba in bank_accts:
-                if ba.holder_id == h.id:
-                    for mb in manual_balances:
-                        if mb.account_id == ba.id and mb.as_of_date <= dt:
-                            bal = Decimal(str(mb.balance))
-                            h_extra += bal
-                            extra_inv += bal
-                            break
+            for ba in banks_by_holder.get(h.id, ()):
+                for mb_dt, bal in mb_by_acct.get(ba.id, ()):
+                    if mb_dt <= dt:
+                        h_extra += bal
+                        extra_inv += bal
+                        break
             # Active FDs <= dt
-            for fd in fds:
-                if fd.holder_id == h.id and not fd.is_closed and fd.start_date <= dt:
+            for fd in fds_by_holder.get(h.id, ()):
+                if fd.start_date <= dt:
                     val = evaluate_fd(
                         fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, dt,
                         compounding_freq=fd.compounding_freq, payout_type=fd.payout_type,
@@ -394,17 +434,11 @@ async def compute_pan_timeline(
                     h_extra += val.current_value
                     extra_inv += val.principal
             # PPF/EPF <= dt
-            for pa in ppfs:
-                if pa.holder_id == h.id:
-                    for pe in ppf_entries:
-                        if pe.account_id == pa.id and pe.date <= dt:
-                            amt = Decimal(str(pe.amount))
-                            if pe.entry_type.upper() == "WITHDRAWAL":
-                                h_extra -= amt
-                                extra_inv -= amt
-                            else:
-                                h_extra += amt
-                                extra_inv += amt
+            for pa in ppfs_by_holder.get(h.id, ()):
+                for pe_dt, signed_amt in ppf_by_acct.get(pa.id, ()):
+                    if pe_dt <= dt:
+                        h_extra += signed_amt
+                        extra_inv += signed_amt
             # Simple Manual NPS <= dt
             for flows_list, vals_list in nps_simple_by_holder.get(h.id, {}).values():
                 nps_dt = evaluate_nps_simple(flows_list, vals_list, dt)
@@ -412,12 +446,11 @@ async def compute_pan_timeline(
                 h_nps_mkt += nps_dt.projected_value
                 extra_inv += nps_dt.invested
             # Minus Loans <= dt
-            for ln in loans:
-                if ln.holder_id == h.id and ln.start_date <= dt:
-                    rc = [(r.effective_date, r.interest_rate) for r in rate_changes if r.loan_id == ln.id]
-                    pp = [(p.date, p.amount, p.mode) for p in prepays if p.loan_id == ln.id]
+            for ln in loans_by_holder.get(h.id, ()):
+                if ln.start_date <= dt:
                     sim = simulate_loan(
-                        ln.principal, ln.interest_rate, ln.start_date, ln.tenure_months, dt, rc, pp,
+                        ln.principal, ln.interest_rate, ln.start_date, ln.tenure_months, dt,
+                        rc_by_loan.get(ln.id, []), pp_by_loan.get(ln.id, []),
                         emi_day=ln.emi_day, first_emi_date=ln.first_emi_date,
                         custom_emi=ln.emi_amount, rate_reset_mode=ln.rate_reset_mode,
                     )

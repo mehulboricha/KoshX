@@ -11,6 +11,7 @@ from app.services.portfolio import (
     compute_mf_deep_dive,
     compute_mf_holdings_with_groups,
 )
+from app.services.response_cache import get_or_compute_cached
 
 router = APIRouter(prefix="/mutual-funds", tags=["mutual-funds"])
 
@@ -20,17 +21,30 @@ async def get_mf_holdings(
     holder_id: int | None = Query(default=None),
     include_exited: bool = Query(default=True),
     include_equity: bool = Query(default=False),
+    timeframe: str = Query(default="ALL", pattern="^(1M|3M|6M|1Y|3Y|5Y|ALL)$"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await compute_mf_holdings_with_groups(
+    return await get_or_compute_cached(
         db,
-        holder_id=holder_id,
-        include_exited=include_exited,
-        include_equity=include_equity,
+        namespace="mf_holdings",
         user_id=current_user.id,
+        params={
+            "holder_id": holder_id,
+            "include_exited": include_exited,
+            "include_equity": include_equity,
+            "timeframe": timeframe,
+        },
+        compute_fn=lambda: compute_mf_holdings_with_groups(
+            db,
+            holder_id=holder_id,
+            include_exited=include_exited,
+            include_equity=include_equity,
+            user_id=current_user.id,
+            timeframe=timeframe,
+        ),
     )
 
 
@@ -43,11 +57,17 @@ async def get_ltcg_harvesting(
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await compute_ltcg_harvesting(
+    return await get_or_compute_cached(
         db,
-        holder_id=holder_id,
-        upcoming_days=upcoming_days,
+        namespace="ltcg_harvesting",
         user_id=current_user.id,
+        params={"holder_id": holder_id, "upcoming_days": upcoming_days},
+        compute_fn=lambda: compute_ltcg_harvesting(
+            db,
+            holder_id=holder_id,
+            upcoming_days=upcoming_days,
+            user_id=current_user.id,
+        ),
     )
 
 
@@ -61,12 +81,19 @@ async def get_mf_deep_dive(
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    data = await compute_mf_deep_dive(
+    data = await get_or_compute_cached(
         db,
-        asset_id=asset_id,
-        holder_id=holder_id,
-        benchmark_symbol=benchmark,
+        namespace="mf_deep_dive",
         user_id=current_user.id,
+        params={"asset_id": asset_id, "holder_id": holder_id, "benchmark": benchmark},
+        compute_fn=lambda: compute_mf_deep_dive(
+            db,
+            asset_id=asset_id,
+            holder_id=holder_id,
+            benchmark_symbol=benchmark,
+            user_id=current_user.id,
+        ),
+        persist=False,
     )
     if not data:
         raise HTTPException(status_code=404, detail="Mutual fund asset not found")

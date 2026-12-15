@@ -156,6 +156,47 @@ def _get_asset_price_locf(
     return None, Decimal("0")
 
 
+def _compute_bucket_1d_delta(
+    asset_fifo_pairs: list[tuple[Asset, Any]],
+    price_map: dict[int, PriceSeries],
+    ibja_series: PriceSeries,
+    as_of: date,
+) -> tuple[Decimal, list[date]]:
+    """Compute previous-trading-day mark-to-market delta (₹) across active holdings."""
+    active_pt_dates: list[date] = []
+    for asset, fifo in asset_fifo_pairs:
+        if fifo and fifo.total_units > Decimal("1e-5"):
+            pt_dt, _ = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
+            if pt_dt is not None:
+                active_pt_dates.append(pt_dt)
+    max_mkt_date = max(active_pt_dates) if active_pt_dates else None
+    active_mkt_cutoff = (max_mkt_date - timedelta(days=7)) if max_mkt_date else None
+
+    mkt_1d_delta = Decimal("0")
+    prev_mkt_dates: list[date] = []
+    for asset, fifo in asset_fifo_pairs:
+        if not fifo or fifo.total_units <= Decimal("1e-5"):
+            continue
+        pt_dt, pt_px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
+        if pt_dt is None or active_mkt_cutoff is None or pt_dt < active_mkt_cutoff:
+            continue
+        prev_dt, prev_px = _get_asset_price_locf(asset, pt_dt - timedelta(days=1), price_map, ibja_series)
+        if prev_dt is None:
+            continue
+        prev_mkt_dates.append(prev_dt)
+        if asset.asset_class == "PHYSICAL_GOLD":
+            purity_k = int((asset.metadata_json or {}).get("purity_karat", 22))
+            scale = Decimal(str(purity_k)) / Decimal("24")
+            pt_px = pt_px * scale
+            prev_px = prev_px * scale
+        eligible_units = sum(
+            (lot.remaining_units for lot in fifo.open_lots if lot.purchase_date < pt_dt),
+            Decimal("0"),
+        )
+        mkt_1d_delta += eligible_units * (pt_px - prev_px)
+    return mkt_1d_delta, prev_mkt_dates
+
+
 async def _compute_mf_holdings_internal(
     db: AsyncSession,
     holder_id: int | None = None,
@@ -163,7 +204,9 @@ async def _compute_mf_holdings_internal(
     include_exited: bool = True,
     include_equity: bool = False,
     user_id: int | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    include_timeline: bool = False,
+    timeframe: str = "ALL",
+) -> dict[str, Any]:
     as_of = eval_date or today_ist()
     classes = ["MF", "EQUITY"] if include_equity else ["MF"]
     stmt = (
@@ -200,24 +243,42 @@ async def _compute_mf_holdings_internal(
         last_dt = max(prev[2], tx.date) if prev else tx.date
         meta_map[key] = (holder, asset, last_dt)
 
-    price_map = await _load_latest_price_map(db, asset_ids, as_of)
+    if include_timeline:
+        price_map = await _load_price_series_map(db, asset_ids, up_to_date=as_of)
+    else:
+        price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
     holdings: list[dict[str, Any]] = []
     group_acc: dict[tuple[int, bool], dict[str, Any]] = {}
+
+    active_pairs: list[tuple[Asset, Any]] = []
+    active_inv_sum = Decimal("0")
+    active_val_sum = Decimal("0")
+    total_realized_sum = Decimal("0")
+    agg_open_flows: list[CashFlow] = []
+    agg_all_flows: list[CashFlow] = []
 
     for key, txs in buckets.items():
         holder, asset, last_txn_date = meta_map[key]
         fifo = run_fifo(txs, as_of_date=as_of, ltcg_months=12)
         units = fifo.total_units
         is_exited = units <= Decimal("1e-5")
-        if is_exited and not include_exited:
-            continue
 
         nav_date, latest_nav = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
         invested = fifo.total_cost_basis
         market_val = units * latest_nav
         unrealized = market_val - invested
         realized = sum((r.gain for r in fifo.realized_lots), Decimal("0"))
+
+        total_realized_sum += realized
+        agg_all_flows.extend(fifo.cash_flows)
+        if not is_exited:
+            active_inv_sum += invested
+            active_val_sum += market_val
+            active_pairs.append((asset, fifo))
+
+        if is_exited and not include_exited:
+            continue
 
         # All-time XIRR includes all historical cashflows + remaining market value
         all_flows = list(fifo.cash_flows)
@@ -234,6 +295,7 @@ async def _compute_mf_holdings_internal(
                 for lot in fifo.open_lots
                 if lot.cost_basis > 0
             ]
+            agg_open_flows.extend(open_lot_flows)
             current_xirr = calculate_xirr([*open_lot_flows, CashFlow(date=as_of, amount=float(market_val))])
 
         abs_ret_pct = float(round((unrealized / invested) * 100, 2)) if invested > 0 else 0.0
@@ -380,7 +442,107 @@ async def _compute_mf_holdings_internal(
         })
 
     scheme_groups.sort(key=lambda g: (g["is_exited"], -g["current_value"], -abs(g["realized_gain"])))
-    return holdings, scheme_groups
+
+    summary: dict[str, Any] = {}
+    timeline: list[dict[str, Any]] = []
+    timeline_stats: dict[str, Any] = {}
+    if include_timeline:
+        mf_1d_delta, _ = _compute_bucket_1d_delta(active_pairs, price_map, ibja_series, as_of)
+        prev_base = active_val_sum - mf_1d_delta
+        mf_1d_pct = float(round((mf_1d_delta / prev_base) * Decimal("100"), 2)) if prev_base > 0 else None
+
+        agg_cur_xirr = (
+            calculate_xirr([*agg_open_flows, CashFlow(date=as_of, amount=float(active_val_sum))])
+            if (agg_open_flows and active_val_sum > 0)
+            else None
+        )
+        agg_all_flows_end = list(agg_all_flows)
+        if active_val_sum > 0:
+            agg_all_flows_end.append(CashFlow(date=as_of, amount=float(active_val_sum)))
+        agg_all_xirr = calculate_xirr(agg_all_flows_end) if agg_all_flows_end else None
+
+        summary = {
+            "total_invested": float(round(active_inv_sum, 2)),
+            "total_current_value": float(round(active_val_sum, 2)),
+            "unrealized_gain": float(round(active_val_sum - active_inv_sum, 2)),
+            "realized_gain": float(round(total_realized_sum, 2)),
+            "current_xirr_pct": round(agg_cur_xirr * 100, 2) if agg_cur_xirr is not None else None,
+            "all_time_xirr_pct": round(agg_all_xirr * 100, 2) if agg_all_xirr is not None else None,
+            "value_1d_change": float(round(mf_1d_delta, 2)),
+            "value_1d_change_pct": mf_1d_pct,
+        }
+
+        all_tx_dates = [tx.date for txs in buckets.values() for tx in txs]
+        tf_cutoff = _timeframe_cutoff(as_of, timeframe)
+        win_xirr_pct = summary["all_time_xirr_pct"]
+        win_change = float(round(active_val_sum - active_inv_sum, 2))
+        win_change_pct = (
+            float(round(((active_val_sum - active_inv_sum) / active_inv_sum) * Decimal("100"), 2))
+            if active_inv_sum > 0
+            else None
+        )
+
+        if all_tx_dates:
+            earliest_mf = min(all_tx_dates)
+            mf_start = max(earliest_mf, tf_cutoff) if tf_cutoff else earliest_mf
+            step_d = 7 if (as_of - mf_start).days <= 400 else 30
+            mf_dates: list[date] = []
+            d_cur = mf_start
+            while d_cur < as_of:
+                mf_dates.append(d_cur)
+                d_cur += timedelta(days=step_d)
+            mf_dates.append(as_of)
+
+            bucket_tls = [(meta_map[k][1], compute_fifo_timeline(txs, mf_dates)) for k, txs in buckets.items()]
+            for dt in mf_dates:
+                val_sum = Decimal("0")
+                cost_sum = Decimal("0")
+                for asset, tl in bucket_tls:
+                    u, c = tl[dt]
+                    if u > Decimal("1e-5"):
+                        _, px = _get_asset_price_locf(asset, dt, price_map, ibja_series)
+                        val_sum += u * px
+                        cost_sum += c
+                timeline.append({
+                    "date": dt.isoformat(),
+                    "invested": float(round(cost_sum, 2)),
+                    "current_value": float(round(val_sum, 2)),
+                })
+
+            if tf_cutoff and timeline:
+                m0_val = Decimal(str(timeline[0]["current_value"]))
+                m0_dt = date.fromisoformat(timeline[0]["date"])
+                win_flows = [CashFlow(date=m0_dt, amount=-float(m0_val))] if m0_val > 0 else []
+                for cf in agg_all_flows:
+                    if m0_dt < cf.date <= as_of:
+                        win_flows.append(cf)
+                if active_val_sum > 0:
+                    win_flows.append(CashFlow(date=as_of, amount=float(active_val_sum)))
+                wx = calculate_xirr(win_flows)
+                win_xirr_pct = round(wx * 100, 2) if wx is not None else None
+                win_change = float(round(active_val_sum - m0_val, 2))
+                win_change_pct = (
+                    float(round(((active_val_sum - m0_val) / m0_val) * Decimal("100"), 2))
+                    if m0_val > 0
+                    else None
+                )
+
+        timeline_stats = {
+            "timeframe": timeframe,
+            "start_date": timeline[0]["date"] if timeline else None,
+            "end_date": timeline[-1]["date"] if timeline else None,
+            "value_change": win_change,
+            "value_change_pct": win_change_pct,
+            "window_xirr_pct": win_xirr_pct,
+        }
+
+    return {
+        "holdings": holdings,
+        "scheme_groups": scheme_groups,
+        "summary": summary,
+        "timeline": timeline,
+        "timeline_stats": timeline_stats,
+    }
 
 
 async def compute_mf_holdings(
@@ -391,15 +553,16 @@ async def compute_mf_holdings(
     include_equity: bool = False,
     user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    holdings, _ = await _compute_mf_holdings_internal(
+    res = await _compute_mf_holdings_internal(
         db,
         holder_id=holder_id,
         eval_date=eval_date,
         include_exited=include_exited,
         include_equity=include_equity,
         user_id=user_id,
+        include_timeline=False,
     )
-    return holdings
+    return res["holdings"]
 
 
 async def compute_mf_holdings_with_groups(
@@ -409,16 +572,18 @@ async def compute_mf_holdings_with_groups(
     include_exited: bool = True,
     include_equity: bool = False,
     user_id: int | None = None,
+    timeframe: str = "ALL",
 ) -> dict[str, Any]:
-    holdings, scheme_groups = await _compute_mf_holdings_internal(
+    return await _compute_mf_holdings_internal(
         db,
         holder_id=holder_id,
         eval_date=eval_date,
         include_exited=include_exited,
         include_equity=include_equity,
         user_id=user_id,
+        include_timeline=True,
+        timeframe=timeframe,
     )
-    return {"holdings": holdings, "scheme_groups": scheme_groups}
 
 
 async def compute_mf_deep_dive(
@@ -932,6 +1097,7 @@ async def compute_gold_summary(
     sgb_raw_flows: list[CashFlow] = []
     phys_raw_flows: list[CashFlow] = []
     etf_raw_flows: list[CashFlow] = []
+    gold_asset_fifo_pairs: list[tuple[Asset, Any]] = []
 
     for key, txs in sgb_buckets.items():
         holder, asset = sgb_meta[key]
@@ -939,6 +1105,7 @@ async def compute_gold_summary(
         fifo_sgb = run_fifo(txs, as_of_date=as_of, ltcg_months=12)
         if fifo_sgb.total_units <= Decimal("1e-5"):
             continue
+        gold_asset_fifo_pairs.append((asset, fifo_sgb))
         _, ref_price = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
         gold_px = ref_price if ref_price > 0 else ibja_999
         for lot in fifo_sgb.open_lots:
@@ -996,6 +1163,7 @@ async def compute_gold_summary(
         fifo_phys = run_fifo(txs, as_of_date=as_of, ltcg_months=24)
         if fifo_phys.total_units <= Decimal("1e-5"):
             continue
+        gold_asset_fifo_pairs.append((asset, fifo_phys))
         grams = fifo_phys.total_units
         purity_k = int(meta.get("purity_karat", 22))
         purity_factor = Decimal(str(purity_k)) / Decimal("24")
@@ -1038,6 +1206,7 @@ async def compute_gold_summary(
         fifo = run_fifo(txs, as_of_date=as_of, ltcg_months=12)
         if fifo.total_units <= Decimal("1e-5"):
             continue
+        gold_asset_fifo_pairs.append((asset, fifo))
         _, px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
         mkt = fifo.total_units * px
         flows = list(fifo.cash_flows)
@@ -1209,6 +1378,14 @@ async def compute_gold_summary(
             if g0_val > 0:
                 portfolio_win_return_pct = float(round(((total_inr - g0_val) / g0_val) * Decimal("100"), 2))
 
+    gold_1d_delta, _ = _compute_bucket_1d_delta(gold_asset_fifo_pairs, price_map, ibja_series, as_of)
+    prev_gold_base = total_inr - gold_1d_delta
+    gold_1d_change_pct = (
+        float(round((gold_1d_delta / prev_gold_base) * Decimal("100"), 2))
+        if prev_gold_base > 0
+        else None
+    )
+
     return {
         "timeframe": timeframe,
         "ibja_999_price": float(round(ibja_999, 2)),
@@ -1224,6 +1401,8 @@ async def compute_gold_summary(
         "total_value_inr": float(round(total_inr, 2)),
         "total_gain_inr": float(round(total_gain_inr, 2)),
         "total_return_pct": total_return_pct,
+        "value_1d_change": float(round(gold_1d_delta, 2)),
+        "value_1d_change_pct": gold_1d_change_pct,
         "combined_xirr_pct": round(combined_gold_xirr * 100, 2) if combined_gold_xirr is not None else None,
         "sgb_xirr_pct": round(sgb_seg_xirr * 100, 2) if sgb_seg_xirr is not None else None,
         "physical_xirr_pct": round(phys_seg_xirr * 100, 2) if phys_seg_xirr is not None else None,
@@ -1571,41 +1750,22 @@ async def compute_dashboard_summary(
 
     # 1-Day (previous trading day) change for Total Net Worth, Current Value, and Portfolio XIRR
     prev_cal_dt = as_of - timedelta(days=1)
-    active_pt_dates: list[date] = []
-    for h in holders:
-        for (_aid, _folio), (asset, _txs) in holder_buckets[h.id].items():
-            fifo = folio_fifo_cache.get((h.id, _aid, _folio))
-            if fifo and fifo.total_units > Decimal("1e-5"):
-                pt_dt, _ = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
-                if pt_dt is not None:
-                    active_pt_dates.append(pt_dt)
+    dash_pairs = [
+        (asset, folio_fifo_cache.get((h.id, _aid, _folio)))
+        for h in holders
+        for (_aid, _folio), (asset, _txs) in holder_buckets[h.id].items()
+    ]
+    mkt_1d_delta, prev_mkt_dates = _compute_bucket_1d_delta(dash_pairs, price_map, ibja_series, as_of)
+    active_pt_dates = [
+        dt for dt, _ in (
+            _get_asset_price_locf(asset, as_of, price_map, ibja_series)
+            for asset, fifo in dash_pairs
+            if fifo and fifo.total_units > Decimal("1e-5")
+        )
+        if dt is not None
+    ]
     max_mkt_date = max(active_pt_dates) if active_pt_dates else None
     active_mkt_cutoff = (max_mkt_date - timedelta(days=7)) if max_mkt_date else None
-
-    mkt_1d_delta = Decimal("0")
-    prev_mkt_dates: list[date] = []
-    for h in holders:
-        for (_aid, _folio), (asset, _txs) in holder_buckets[h.id].items():
-            fifo = folio_fifo_cache.get((h.id, _aid, _folio))
-            if not fifo or fifo.total_units <= Decimal("1e-5"):
-                continue
-            pt_dt, pt_px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
-            if pt_dt is None or active_mkt_cutoff is None or pt_dt < active_mkt_cutoff:
-                continue
-            prev_dt, prev_px = _get_asset_price_locf(asset, pt_dt - timedelta(days=1), price_map, ibja_series)
-            if prev_dt is None:
-                continue
-            prev_mkt_dates.append(prev_dt)
-            if asset.asset_class == "PHYSICAL_GOLD":
-                purity_k = int((asset.metadata_json or {}).get("purity_karat", 22))
-                scale = Decimal(str(purity_k)) / Decimal("24")
-                pt_px = pt_px * scale
-                prev_px = prev_px * scale
-            eligible_units = sum(
-                (lot.remaining_units for lot in fifo.open_lots if lot.purchase_date < pt_dt),
-                Decimal("0"),
-            )
-            mkt_1d_delta += eligible_units * (pt_px - prev_px)
 
     fd_1d_delta = Decimal("0")
     for fd in fds:
@@ -1764,13 +1924,40 @@ async def compute_dashboard_summary(
             d_cur += timedelta(days=step_days)
         sample_dts.append(as_of)
 
-        # Precompute single-pass FIFO timelines per (holder, asset, folio) instead of re-running FIFO on every chart date
+        # Precompute single-pass FIFO timelines and pre-grouped lookup tables once
         bucket_timelines: dict[int, list[tuple[Asset, dict[date, tuple[Decimal, Decimal]]]]] = {}
         for h in holders:
             bucket_timelines[h.id] = [
                 (asset, compute_fifo_timeline(txs, sample_dts))
                 for (_aid, _folio), (asset, txs) in holder_buckets[h.id].items()
             ]
+        banks_by_holder: dict[int, list[BankAccount]] = defaultdict(list)
+        for ba in bank_accounts:
+            if not liquid_only or ba.is_liquid:
+                banks_by_holder[ba.holder_id].append(ba)
+        mb_by_acct: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+        for mb in manual_balances:
+            mb_by_acct[mb.account_id].append((mb.as_of_date, Decimal(str(mb.balance))))
+        fds_by_holder: dict[int, list[FixedDeposit]] = defaultdict(list)
+        for fd in fds:
+            if not fd.is_closed:
+                fds_by_holder[fd.holder_id].append(fd)
+        ppfs_by_holder: dict[int, list[PpfEpfAccount]] = defaultdict(list)
+        for pa in ppfs:
+            ppfs_by_holder[pa.holder_id].append(pa)
+        ppf_by_acct: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+        for e in ppf_entries:
+            amt = Decimal(str(e.amount))
+            ppf_by_acct[e.account_id].append((e.date, -amt if e.entry_type.upper() == "WITHDRAWAL" else amt))
+        loans_by_holder: dict[int, list[Loan]] = defaultdict(list)
+        for ln in loans:
+            loans_by_holder[ln.holder_id].append(ln)
+        rc_by_loan: dict[int, list[tuple[date, Any]]] = defaultdict(list)
+        for r in rate_changes:
+            rc_by_loan[r.loan_id].append((r.effective_date, r.interest_rate))
+        pp_by_loan: dict[int, list[tuple[date, Any, str]]] = defaultdict(list)
+        for p in prepays:
+            pp_by_loan[p.loan_id].append((p.date, p.amount, p.mode))
 
         for idx_dt, dt in enumerate(sample_dts):
             eq_mf = Decimal("0")
@@ -1804,18 +1991,16 @@ async def compute_dashboard_summary(
                         gold_v += mkt * (Decimal(str(asset.gold_pct)) / Decimal("100"))
 
                 # Bank balances <= dt
-                for ba in bank_accounts:
-                    if ba.holder_id == h.id and (not liquid_only or ba.is_liquid):
-                        for mb in manual_balances:
-                            if mb.account_id == ba.id and mb.as_of_date <= dt:
-                                bal = Decimal(str(mb.balance))
-                                bank_cash_v += bal
-                                inv_v += bal
-                                break
+                for ba in banks_by_holder.get(h.id, ()):
+                    for mb_dt, bal in mb_by_acct.get(ba.id, ()):
+                        if mb_dt <= dt:
+                            bank_cash_v += bal
+                            inv_v += bal
+                            break
 
                 # FDs on dt
-                for fd in fds:
-                    if fd.holder_id == h.id and not fd.is_closed and fd.start_date <= dt:
+                for fd in fds_by_holder.get(h.id, ()):
+                    if fd.start_date <= dt:
                         val = evaluate_fd(
                             fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, dt,
                             compounding_freq=fd.compounding_freq, payout_type=fd.payout_type,
@@ -1827,17 +2012,11 @@ async def compute_dashboard_summary(
 
                 # PPF / EPF on dt
                 if not liquid_only:
-                    for pa in ppfs:
-                        if pa.holder_id == h.id:
-                            for e in ppf_entries:
-                                if e.account_id == pa.id and e.date <= dt:
-                                    amt = Decimal(str(e.amount))
-                                    if e.entry_type.upper() == "WITHDRAWAL":
-                                        fd_ppf_v -= amt
-                                        inv_v -= amt
-                                    else:
-                                        fd_ppf_v += amt
-                                        inv_v += amt
+                    for pa in ppfs_by_holder.get(h.id, ()):
+                        for pe_dt, signed_amt in ppf_by_acct.get(pa.id, ()):
+                            if pe_dt <= dt:
+                                fd_ppf_v += signed_amt
+                                inv_v += signed_amt
 
                     # Simple Manual NPS on dt
                     for flows_list, vals_list in nps_simple_by_holder.get(h.id, {}).values():
@@ -1847,18 +2026,16 @@ async def compute_dashboard_summary(
 
                 # Loans on dt
                 if not liquid_only:
-                    for ln in loans:
-                        if ln.holder_id == h.id and ln.start_date <= dt:
-                            rc = [(r.effective_date, r.interest_rate) for r in rate_changes if r.loan_id == ln.id]
-                            pp = [(p.date, p.amount, p.mode) for p in prepays if p.loan_id == ln.id]
+                    for ln in loans_by_holder.get(h.id, ()):
+                        if ln.start_date <= dt:
                             sim = simulate_loan(
                                 ln.principal,
                                 ln.interest_rate,
                                 ln.start_date,
                                 ln.tenure_months,
                                 dt,
-                                rc,
-                                pp,
+                                rc_by_loan.get(ln.id, []),
+                                pp_by_loan.get(ln.id, []),
                                 emi_day=ln.emi_day,
                                 first_emi_date=ln.first_emi_date,
                                 custom_emi=ln.emi_amount,
