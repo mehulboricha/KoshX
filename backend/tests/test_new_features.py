@@ -523,7 +523,7 @@ def test_legacy_single_db_alembic_split_migration(tmp_path: Path, monkeypatch) -
     monkeypatch.setattr(settings, "config_dir", str(config_dir))
     monkeypatch.setattr(settings, "cache_dir", str(cache_dir))
     monkeypatch.setattr(settings, "data_dir", str(config_dir))
-    monkeypatch.setattr(settings, "backup_dir", str(config_dir / "backups"))
+    monkeypatch.setattr(settings, "backup_dir", cache_dir / "backups")
     monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{legacy_db}")
     monkeypatch.setattr(settings, "cache_database_url", f"sqlite+aiosqlite:///{target_cache_db}")
 

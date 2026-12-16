@@ -131,7 +131,7 @@ docker-compose logs -f backend frontend
 
 - **Frontend PWA:** http://localhost:8001 (Login supports `admin@mehulboricha.com` or click **Fill Demo** for `demo` / `demo`)
 - **Backend OpenAPI Docs:** http://localhost:8002/docs
-- **Persistence:** Critical ledger, holdings, tax rules, user accounts, and nightly backups live in `/data/config/` (`koshx_config` volume -> `koshx.db` + `backups/`), while regenerable MF catalog data, historical daily valuation caches, sync logs, and endpoint response caches are isolated in `/data/cache/` (`koshx_cache` volume -> `koshx_cache.db`, SQLite `WAL` mode via `ATTACH DATABASE`). Backing up `/data/config/` alone preserves all user data while keeping backups compact.
+- **Persistence:** Critical ledger, holdings, tax rules, and user accounts live in `/data/config/` (`koshx_config` volume -> `koshx.db`), while regenerable MF catalog data, historical daily valuation caches, sync logs, endpoint response caches, and built-in nightly `.db` snapshots are stored in `/data/cache/` (`koshx_cache` volume -> `koshx_cache.db` + `backups/`, SQLite `WAL` mode via `ATTACH DATABASE`). Backing up `/data/config/` alone preserves all user data while keeping backups compact.
 - **PostgreSQL Switch:** Set `KOSHX_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/koshx`.
 
 ---

@@ -13,14 +13,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     KOSHX_CACHE_DATABASE_URL=sqlite+aiosqlite:////data/cache/koshx_cache.db \
     KOSHX_CONFIG_DIR=/data/config \
     KOSHX_CACHE_DIR=/data/cache \
-    KOSHX_BACKUP_DIR=/data/config/backups
+    KOSHX_BACKUP_DIR=/data/cache/backups
 
 COPY pyproject.toml ./
 COPY app ./app
 COPY alembic.ini ./
 COPY alembic ./alembic
 
-RUN pip install --no-cache-dir . && mkdir -p /data/config/backups /data/cache
+RUN pip install --no-cache-dir . && mkdir -p /data/config /data/cache/backups
 
 EXPOSE 8002
 

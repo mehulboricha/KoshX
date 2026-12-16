@@ -59,7 +59,7 @@ koshx/
 - **Config (`Settings` with `env_prefix="KOSHX_"`):**
   - `KOSHX_DATABASE_URL`: `sqlite+aiosqlite:///./data/config/koshx.db` (Docker default `sqlite+aiosqlite:////data/config/koshx.db`; also accepts `DATABASE_URL`).
   - `KOSHX_CACHE_DATABASE_URL`: `sqlite+aiosqlite:///./data/cache/koshx_cache.db` (Docker default `sqlite+aiosqlite:////data/cache/koshx_cache.db`; auto-maps isolated test DBs to sibling `<stem>_cache.db`).
-  - `KOSHX_CONFIG_DIR`: `./data/config`, `KOSHX_CACHE_DIR`: `./data/cache`, `KOSHX_BACKUP_DIR`: `./data/config/backups` (Docker defaults `/data/config`, `/data/cache`, `/data/config/backups`).
+  - `KOSHX_CONFIG_DIR`: `./data/config`, `KOSHX_CACHE_DIR`: `./data/cache`, `KOSHX_BACKUP_DIR`: `./data/cache/backups` (Docker defaults `/data/config`, `/data/cache`, `/data/cache/backups`).
   - `KOSHX_CORS_ORIGINS`: `["http://localhost:8001", "http://127.0.0.1:8001"]`.
   - `KOSHX_TIMEZONE`: `"Asia/Kolkata"`.
   - `KOSHX_ENABLE_SCHEDULER`: `True` (set `False` in tests).
@@ -72,12 +72,12 @@ koshx/
   - Config DB (`main`, `/data/config/koshx.db`) attaches Cache DB (`CACHE_SCHEMA = "cache_db"`, `/data/cache/koshx_cache.db`) on every connection via `ATTACH DATABASE ... AS cache_db` with `WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `temp_store=MEMORY`, `cache_size=-16384` (16 MB), `mmap_size=67108864` (64 MB), `wal_autocheckpoint=1000`, and `foreign_keys=ON`.
   - `migrate_legacy_single_db_layout()` automatically copies any pre-existing single-volume `/app/data/koshx.db` (+ `backups/`) into `/data/config/` before migrations run.
 - **`backend/Dockerfile` (`python:3.12-slim`):**
-  - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `/data/config/backups` + `/data/cache` directories.
+  - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `/data/config` + `/data/cache/backups` directories.
   - Runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log` (`--workers 1` protects SQLite concurrency + shared in-memory caches/jobs/rate limiter).
 - **`frontend/Dockerfile` (`node:22-alpine`, multi-stage standalone):**
   - `NODE_ENV=production`, `NODE_OPTIONS="--max-old-space-size=384"`, `HOSTNAME=0.0.0.0`, `PORT=8001`, `TZ=Asia/Kolkata`, runs `sh -c "HOSTNAME=0.0.0.0 exec node server.js"` (explicit `HOSTNAME=0.0.0.0` at both image `ENV` and entrypoint guarantees Next.js binds to `0.0.0.0` even when `network_mode: host` injects the Linux host's hostname).
 - **`docker-compose.yml`:**
-  - `koshx-backend` + `koshx-frontend`, two separate named volumes (`koshx_config:/data/config` for critical config/ledger/backups and `koshx_cache:/data/cache` for regenerable caches/catalogs), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
+  - `koshx-backend` + `koshx-frontend`, two separate named volumes (`koshx_config:/data/config` for critical config/ledger and `koshx_cache:/data/cache` for regenerable caches/catalogs/nightly DB snapshots), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
 - **`frontend/next.config.ts`:**
   - `output: "standalone"`, `compress: true`, `poweredByHeader: false`, `images: { unoptimized: true }`, `experimental.middlewareClientMaxBodySize: "512mb"`, `experimental.proxyTimeout: 300_000`, `experimental.optimizePackageImports: ["lucide-react"]`.
 

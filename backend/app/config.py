@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     config_dir: Path = Path("./data/config")
     cache_dir: Path = Path("./data/cache")
     data_dir: Path = Path("./data/config")
-    backup_dir: Path = Path("./data/config/backups")
+    backup_dir: Path = Path("./data/cache/backups")
     database_url: str = Field(
         default="sqlite+aiosqlite:///./data/config/koshx.db",
         validation_alias=AliasChoices("KOSHX_DATABASE_URL", "DATABASE_URL"),
