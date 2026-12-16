@@ -14,8 +14,8 @@ services:
       KOSHX_CORS_ORIGINS: '["http://localhost:8001","http://127.0.0.1:8001"]'
       MALLOC_ARENA_MAX: "2"
     volumes:
-      - koshx_config:/data/config
-      - koshx_cache:/data/cache
+      - ./data/config:/data/config
+      - ./data/cache:/data/cache
     ports:
       - "8002:8002"
     logging:
@@ -49,7 +49,3 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-
-volumes:
-  koshx_config:
-  koshx_cache:

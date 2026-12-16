@@ -77,15 +77,25 @@ async def run_async_migrations() -> None:
         def _attach_on_connect(dbapi_connection, _connection_record) -> None:
             attach_cache_db_sync(dbapi_connection, cache_db_path)
 
+    should_vacuum = False
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
         await connection.commit()
-        if is_sqlite:
+        if is_sqlite and parsed.database and parsed.database != ":memory:":
             freelist = (await connection.execute(text("PRAGMA main.freelist_count;"))).scalar() or 0
-            if int(freelist) > 50:
-                await connection.execution_options(isolation_level="AUTOCOMMIT").execute(text("VACUUM main;"))
+            should_vacuum = int(freelist) > 50
 
     await connectable.dispose()
+
+    if should_vacuum and parsed.database:
+        import sqlite3
+
+        vac_con = sqlite3.connect(parsed.database, isolation_level=None)
+        try:
+            vac_con.execute("PRAGMA busy_timeout=5000;")
+            vac_con.execute("VACUUM;")
+        finally:
+            vac_con.close()
 
 
 def run_migrations_online() -> None:

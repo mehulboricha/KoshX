@@ -71,13 +71,13 @@ koshx/
 - **`backend/app/database.py` SQLite PRAGMAs & Dual-DB Split on connect:**
   - Config DB (`main`, `/data/config/koshx.db`) attaches Cache DB (`CACHE_SCHEMA = "cache_db"`, `/data/cache/koshx_cache.db`) on every connection via `ATTACH DATABASE ... AS cache_db` with `WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `temp_store=MEMORY`, `cache_size=-16384` (16 MB), `mmap_size=67108864` (64 MB), `wal_autocheckpoint=1000`, and `foreign_keys=ON`.
   - `migrate_legacy_single_db_layout()` automatically copies any pre-existing single-volume `/app/data/koshx.db` (+ `backups/`) into `/data/config/` before migrations run.
-- **`backend/Dockerfile` (`python:3.12-slim`):**
+- **`backend/Dockerfile` (`python:3.12-slim` multi-stage `base` / `test` / `runtime`):**
   - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `/data/config` + `/data/cache/backups` directories.
-  - Runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log` (`--workers 1` protects SQLite concurrency + shared in-memory caches/jobs/rate limiter).
+  - `runtime` target omits `tests/` and `[dev]` packages and runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log` (`--workers 1` protects SQLite concurrency + shared in-memory caches/jobs/rate limiter).
 - **`frontend/Dockerfile` (`node:22-alpine`, multi-stage standalone):**
   - `NODE_ENV=production`, `NODE_OPTIONS="--max-old-space-size=384"`, `HOSTNAME=0.0.0.0`, `PORT=8001`, `TZ=Asia/Kolkata`, runs `sh -c "HOSTNAME=0.0.0.0 exec node server.js"` (explicit `HOSTNAME=0.0.0.0` at both image `ENV` and entrypoint guarantees Next.js binds to `0.0.0.0` even when `network_mode: host` injects the Linux host's hostname).
 - **`docker-compose.yml`:**
-  - `koshx-backend` + `koshx-frontend`, two separate named volumes (`koshx_config:/data/config` for critical config/ledger and `koshx_cache:/data/cache` for regenerable caches/catalogs/nightly DB snapshots), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
+  - `koshx-backend` + `koshx-frontend`, bind-mounted host persistence (`./data/config:/data/config` for critical config/ledger and `./data/cache:/data/cache` for regenerable caches/catalogs/nightly DB snapshots), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
 - **`frontend/next.config.ts`:**
   - `output: "standalone"`, `compress: true`, `poweredByHeader: false`, `images: { unoptimized: true }`, `experimental.middlewareClientMaxBodySize: "512mb"`, `experimental.proxyTimeout: 300_000`, `experimental.optimizePackageImports: ["lucide-react"]`.
 
@@ -225,6 +225,6 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
   `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_xirr.py` (6), `test_new_features.py` (6), `test_fifo.py` (5), `test_phase2_apis.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
 - **Frontend (2 files, 13 Node test assertions in `frontend/src/lib/`):**
   `calculators.test.mjs` (8 tests covering Lumpsum, SIP, SWP, IDCW, Loan, SWP vs Loan, Buy vs Rent, XIRR) + `format.test.mjs` (5 tests covering `formatINR`, `formatINRCompact`, `getIndianFY`, `formatDateIN`, `isLtcgEligible`).
-- **Verification Commands:**
-  - Backend: `cd backend && .venv/bin/ruff check app tests && .venv/bin/pytest -v`
-  - Frontend: `cd frontend && npm run test:format && npm run typecheck && npm run build`
+- **Verification Commands (Containerized):**
+  - Backend: `docker build --target test -t koshx-backend-test ./backend && docker run --rm koshx-backend-test sh -c "ruff check app tests && pytest -v"`
+  - Frontend: `docker build --target builder -t koshx-frontend-test ./frontend && docker run --rm koshx-frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"`

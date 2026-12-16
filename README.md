@@ -131,7 +131,7 @@ docker-compose logs -f backend frontend
 
 - **Frontend PWA:** http://localhost:8001 (Login supports `admin@mehulboricha.com` or click **Fill Demo** for `demo` / `demo`)
 - **Backend OpenAPI Docs:** http://localhost:8002/docs
-- **Persistence:** Critical ledger, holdings, tax rules, and user accounts live in `/data/config/` (`koshx_config` volume -> `koshx.db`), while regenerable MF catalog data, historical daily valuation caches, sync logs, endpoint response caches, and built-in nightly `.db` snapshots are stored in `/data/cache/` (`koshx_cache` volume -> `koshx_cache.db` + `backups/`, SQLite `WAL` mode via `ATTACH DATABASE`). Backing up `/data/config/` alone preserves all user data while keeping backups compact.
+- **Persistence:** Critical ledger, holdings, tax rules, and user accounts live in `./data/config` (`/data/config/koshx.db`), while regenerable MF catalog data, historical daily valuation caches, sync logs, endpoint response caches, and built-in nightly `.db` snapshots are stored in `./data/cache` (`/data/cache/koshx_cache.db` + `backups/`, SQLite `WAL` mode via `ATTACH DATABASE`). Backing up `./data/config` alone preserves all user data while keeping backups compact.
 - **PostgreSQL Switch:** Set `KOSHX_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/koshx`.
 
 ---
@@ -159,11 +159,11 @@ npm run dev
 ## Testing & Verification
 
 ```bash
-# Backend static checks + full pytest suite (70 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Smart Action Center, Multi-User Auth, Split DB Migration)
-cd backend && .venv/bin/ruff check app tests && .venv/bin/pytest -v
+# Backend static checks + full pytest suite inside Docker (74 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Smart Action Center, Multi-User Auth, Split DB Migration)
+docker build --target test -t koshx-backend-test ./backend && docker run --rm koshx-backend-test sh -c "ruff check app tests && pytest -v"
 
-# Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build
-cd frontend && npm run test:format && npm run typecheck && npm run build
+# Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build inside Docker
+docker build --target builder -t koshx-frontend-test ./frontend && docker run --rm koshx-frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"
 ```
 
 ---

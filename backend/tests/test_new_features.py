@@ -543,10 +543,14 @@ def test_legacy_single_db_alembic_split_migration(tmp_path: Path, monkeypatch) -
             "INSERT INTO app_settings (key, value_json, updated_at) "
             "VALUES ('rcache:test_key', '{\"val\": 1}', '2026-01-01T00:00:00')"
         )
-        con.execute(
-            "INSERT INTO mf_catalog (id, scheme_code, scheme_name, amc, plan, option, updated_at) "
-            "VALUES (1, '122639', 'Parag Parikh Flexi Cap Fund', 'PPFAS', 'DIRECT', 'GROWTH', '2026-01-01T00:00:00')"
-        )
+        for i in range(1, 350):
+            code = "122639" if i == 1 else str(130000 + i)
+            name = "Parag Parikh Flexi Cap Fund" if i == 1 else f"Test Mutual Fund Scheme {i}"
+            con.execute(
+                "INSERT INTO mf_catalog (id, scheme_code, scheme_name, amc, plan, option, details_json, updated_at) "
+                "VALUES (?, ?, ?, 'PPFAS', 'DIRECT', 'GROWTH', ?, '2026-01-01T00:00:00')",
+                (i, code, name, '{"pad": "' + ("x" * 1200) + '"}'),
+            )
         con.execute(
             "INSERT INTO daily_valuation_cache (id, holder_id, asset_id, date, units, nav_or_price, invested_value, market_value, unrealized_gain, computed_at) "
             "VALUES (1, 1, 1, '2026-01-01', 10, 50, 500, 500, 0, '2026-01-01T00:00:00')"
@@ -578,6 +582,8 @@ def test_legacy_single_db_alembic_split_migration(tmp_path: Path, monkeypatch) -
         assert "sync_logs" not in main_tables
         assert "response_cache" not in main_tables
 
+        freelist_after = cfg_con.execute("PRAGMA freelist_count;").fetchone()[0]
+        assert freelist_after == 0
         holder_count = cfg_con.execute("SELECT COUNT(*) FROM holders").fetchone()[0]
         assert holder_count == 1
         keys = {r[0] for r in cfg_con.execute("SELECT key FROM app_settings").fetchall()}
