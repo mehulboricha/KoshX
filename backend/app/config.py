@@ -16,13 +16,19 @@ class Settings(BaseSettings):
 
     app_name: str = "KoshX"
     app_version: str = "0.1.0"
+    config_dir: Path = Path("./data/config")
+    cache_dir: Path = Path("./data/cache")
+    data_dir: Path = Path("./data/config")
+    backup_dir: Path = Path("./data/config/backups")
     database_url: str = Field(
-        default="sqlite+aiosqlite:///./data/koshx.db",
+        default="sqlite+aiosqlite:///./data/config/koshx.db",
         validation_alias=AliasChoices("KOSHX_DATABASE_URL", "DATABASE_URL"),
     )
+    cache_database_url: str = Field(
+        default="sqlite+aiosqlite:///./data/cache/koshx_cache.db",
+        validation_alias=AliasChoices("KOSHX_CACHE_DATABASE_URL", "CACHE_DATABASE_URL"),
+    )
     timezone: str = "Asia/Kolkata"
-    data_dir: Path = Path("./data")
-    backup_dir: Path = Path("./data/backups")
     cors_origins: list[str] = [
         "http://localhost:8001",
         "http://127.0.0.1:8001",

@@ -101,6 +101,7 @@ async def delete_holder(
     db: AsyncSession = Depends(get_db),
 ):
     holder = await assert_holder_owned(db, holder_id, current_user.id)
+    await db.execute(delete(DailyValuationCache).where(DailyValuationCache.holder_id == holder_id))
     await db.delete(holder)
     await db.commit()
 

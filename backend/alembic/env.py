@@ -4,12 +4,18 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
-from sqlalchemy.engine import Connection
+from sqlalchemy import event, pool, text
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from app.config import settings
-from app.database import _ensure_sqlite_dir
+from app.database import (
+    _ensure_sqlite_dir,
+    attach_cache_db_sync,
+    ensure_cache_tables_sync,
+    migrate_legacy_single_db_layout,
+    resolve_cache_db_path,
+)
 from app.models import Base
 
 config = context.config
@@ -39,6 +45,7 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
+    ensure_cache_tables_sync(connection)
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
@@ -50,8 +57,13 @@ def do_run_migrations(connection: Connection) -> None:
 
 
 async def run_async_migrations() -> None:
+    migrate_legacy_single_db_layout()
     url = get_url()
     _ensure_sqlite_dir(url)
+    parsed = make_url(url)
+    is_sqlite = parsed.get_backend_name() == "sqlite"
+    cache_db_path = resolve_cache_db_path(url) if is_sqlite else None
+
     configuration = config.get_section(config.config_ini_section, {})
     configuration["sqlalchemy.url"] = url
 
@@ -60,9 +72,18 @@ async def run_async_migrations() -> None:
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
     )
+    if is_sqlite:
+        @event.listens_for(connectable.sync_engine, "connect")
+        def _attach_on_connect(dbapi_connection, _connection_record) -> None:
+            attach_cache_db_sync(dbapi_connection, cache_db_path)
 
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
+        await connection.commit()
+        if is_sqlite:
+            freelist = (await connection.execute(text("PRAGMA main.freelist_count;"))).scalar() or 0
+            if int(freelist) > 50:
+                await connection.execution_options(isolation_level="AUTOCOMMIT").execute(text("VACUUM main;"))
 
     await connectable.dispose()
 

@@ -14,7 +14,7 @@ from app.database import create_engine_from_url, get_db
 from app.engine.tax_rules import today_ist
 from app.main import create_app
 from app.models import Asset, Base, MfCatalog, PriceHistory
-from app.models.cache import AppSetting
+from app.models.cache import ResponseCacheEntry
 from app.services.auth import auth_rate_limiter
 
 
@@ -295,7 +295,7 @@ async def test_response_cache_invalidation_and_manage_personal_data_isolation(tm
             assert sum1["kpis"]["total_net_worth"] == pytest.approx(150000.0, abs=0.1)
             async with session_factory() as s:
                 cached_rows = (
-                    await s.execute(select(AppSetting).where(AppSetting.key.like("rcache:%")))
+                    await s.execute(select(ResponseCacheEntry))
                 ).scalars().all()
                 assert len(cached_rows) >= 1
 
@@ -494,3 +494,105 @@ async def test_gzip_response_screener_projection_and_wealth_caching(tmp_path: Pa
             assert b2.json()["total_balance"] == pytest.approx(325000.0, abs=0.1)
     finally:
         await engine.dispose()
+
+
+def test_legacy_single_db_alembic_split_migration(tmp_path: Path, monkeypatch) -> None:
+    """Verify legacy single-DB schema at a1b2c3d4e5f6 migrates cleanly into split config & cache DBs."""
+    import sqlite3
+
+    from alembic.config import Config
+
+    from alembic import command
+    from app.config import settings
+    from app.database import migrate_legacy_single_db_layout
+
+    legacy_dir = tmp_path / "legacy_data"
+    legacy_dir.mkdir(parents=True, exist_ok=True)
+    legacy_db = legacy_dir / "koshx.db"
+
+    config_dir = tmp_path / "config"
+    cache_dir = tmp_path / "cache"
+    target_db = config_dir / "koshx.db"
+    target_cache_db = cache_dir / "koshx_cache.db"
+
+    # Build a legacy single-DB instance up to revision a1b2c3d4e5f6 first
+    backend_root = Path(__file__).resolve().parents[1]
+    alembic_cfg = Config(str(backend_root / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_root / "alembic"))
+
+    monkeypatch.setattr(settings, "config_dir", str(config_dir))
+    monkeypatch.setattr(settings, "cache_dir", str(cache_dir))
+    monkeypatch.setattr(settings, "data_dir", str(config_dir))
+    monkeypatch.setattr(settings, "backup_dir", str(config_dir / "backups"))
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{legacy_db}")
+    monkeypatch.setattr(settings, "cache_database_url", f"sqlite+aiosqlite:///{target_cache_db}")
+
+    command.upgrade(alembic_cfg, "a1b2c3d4e5f6")
+
+    # Seed legacy data into the single DB
+    with sqlite3.connect(legacy_db) as con:
+        con.execute(
+            "INSERT INTO holders (id, user_id, name, pan, is_senior_citizen, holder_type, default_tax_regime, is_custom_name, created_at, updated_at) "
+            "VALUES (1, 1, 'Test Holder', 'ABCDE1234F', 0, 'INDIVIDUAL', 'NEW', 1, '2026-01-01T00:00:00', '2026-01-01T00:00:00')"
+        )
+        con.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at) "
+            "VALUES ('target_allocation', '{\"equity_pct\": 60}', '2026-01-01T00:00:00')"
+        )
+        con.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at) "
+            "VALUES ('rcache:test_key', '{\"val\": 1}', '2026-01-01T00:00:00')"
+        )
+        con.execute(
+            "INSERT INTO mf_catalog (id, scheme_code, scheme_name, amc, plan, option, updated_at) "
+            "VALUES (1, '122639', 'Parag Parikh Flexi Cap Fund', 'PPFAS', 'DIRECT', 'GROWTH', '2026-01-01T00:00:00')"
+        )
+        con.execute(
+            "INSERT INTO daily_valuation_cache (id, holder_id, asset_id, date, units, nav_or_price, invested_value, market_value, unrealized_gain, computed_at) "
+            "VALUES (1, 1, 1, '2026-01-01', 10, 50, 500, 500, 0, '2026-01-01T00:00:00')"
+        )
+        con.execute(
+            "INSERT INTO sync_logs (id, source, status, assets_updated, prices_inserted, started_at) "
+            "VALUES (1, 'AMFI_MF', 'SUCCESS', 10, 10, '2026-01-01T00:00:00')"
+        )
+        con.commit()
+
+    # Now point config to /config/koshx.db + /cache/koshx_cache.db and trigger legacy migration + head upgrade
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{target_db}")
+    migrate_legacy_single_db_layout(search_dirs=(legacy_dir,))
+    assert target_db.exists()
+
+    command.upgrade(alembic_cfg, "head")
+
+    with sqlite3.connect(target_db) as cfg_con:
+        main_tables = {
+            r[0]
+            for r in cfg_con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        assert "holders" in main_tables
+        assert "app_settings" in main_tables
+        assert "mf_catalog" not in main_tables
+        assert "daily_valuation_cache" not in main_tables
+        assert "sync_logs" not in main_tables
+        assert "response_cache" not in main_tables
+
+        holder_count = cfg_con.execute("SELECT COUNT(*) FROM holders").fetchone()[0]
+        assert holder_count == 1
+        keys = {r[0] for r in cfg_con.execute("SELECT key FROM app_settings").fetchall()}
+        assert "target_allocation" in keys
+        assert "rcache:test_key" not in keys
+
+    assert target_cache_db.exists()
+    with sqlite3.connect(target_cache_db) as cache_con:
+        cache_tables = {
+            r[0]
+            for r in cache_con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        assert {"mf_catalog", "daily_valuation_cache", "sync_logs", "response_cache"}.issubset(cache_tables)
+        assert cache_con.execute("SELECT scheme_name FROM mf_catalog WHERE scheme_code='122639'").fetchone()[0] == "Parag Parikh Flexi Cap Fund"
+        assert cache_con.execute("SELECT COUNT(*) FROM daily_valuation_cache").fetchone()[0] == 1
+        assert cache_con.execute("SELECT COUNT(*) FROM sync_logs").fetchone()[0] == 1

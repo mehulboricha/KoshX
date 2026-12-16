@@ -1,6 +1,6 @@
 from app.models.asset import Asset, PriceHistory
 from app.models.base import Base
-from app.models.cache import AppSetting, DailyValuationCache, SyncLog
+from app.models.cache import AppSetting, DailyValuationCache, ResponseCacheEntry, SyncLog
 from app.models.fixed_income import (
     BankAccount,
     FixedDeposit,
@@ -45,6 +45,7 @@ __all__ = [
     "PpfEpfAccount",
     "PpfEpfLedger",
     "PriceHistory",
+    "ResponseCacheEntry",
     "SyncLog",
     "TaxManualIncome",
     "TaxPaid",

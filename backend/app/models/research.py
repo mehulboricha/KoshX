@@ -23,6 +23,7 @@ from app.models.base import Base, utcnow
 
 class MfCatalog(Base):
     __tablename__ = "mf_catalog"
+    __table_args__ = {"schema": "cache_db"}
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     scheme_code: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)

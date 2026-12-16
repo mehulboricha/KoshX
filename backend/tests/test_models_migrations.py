@@ -12,8 +12,10 @@ from app.main import create_app
 @pytest.mark.asyncio
 async def test_all_tables_exist(db_session: AsyncSession) -> None:
     conn = await db_session.connection()
-    tables = await conn.run_sync(lambda sync_conn: set(inspect(sync_conn).get_table_names()))
-    expected = {
+    main_tables = await conn.run_sync(lambda sync_conn: set(inspect(sync_conn).get_table_names()))
+    cache_tables = await conn.run_sync(lambda sync_conn: set(inspect(sync_conn).get_table_names(schema="cache_db")))
+
+    expected_main = {
         "holders",
         "assets",
         "price_history",
@@ -32,15 +34,20 @@ async def test_all_tables_exist(db_session: AsyncSession) -> None:
         "tax_manual_incomes",
         "taxes_paid",
         "fy_tax_rules",
-        "daily_valuation_cache",
-        "sync_logs",
         "app_settings",
         "users",
         "audit_logs",
-        "mf_catalog",
         "mf_watchlist",
     }
-    assert expected.issubset(tables)
+    expected_cache = {
+        "daily_valuation_cache",
+        "sync_logs",
+        "mf_catalog",
+        "response_cache",
+    }
+    assert expected_main.issubset(main_tables)
+    assert expected_cache.issubset(cache_tables)
+    assert expected_cache.isdisjoint(main_tables)
 
 
 @pytest.mark.asyncio

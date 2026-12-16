@@ -11,7 +11,7 @@ from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.engine.tax_rules import today_ist
-from app.models.cache import AppSetting
+from app.models.cache import CACHE_SCHEMA, ResponseCacheEntry
 from app.models.holder import Holder
 from app.models.user import User
 
@@ -41,7 +41,7 @@ def _param_hash(params: dict[str, Any]) -> str:
 
 
 async def _load_epochs_from_db(db: AsyncSession) -> dict[str, int]:
-    row = await db.get(AppSetting, EPOCH_SETTING_KEY)
+    row = await db.get(ResponseCacheEntry, EPOCH_SETTING_KEY)
     if not row or not isinstance(row.value_json, dict):
         return {}
     return {str(k): int(v) for k, v in row.value_json.items() if isinstance(v, (int, float))}
@@ -93,11 +93,11 @@ async def invalidate_response_cache(
                 if k[0] == bid and k[2] in (user_id, None):
                     _MEM_CACHE.pop(k, None)
 
-        row = await db.get(AppSetting, EPOCH_SETTING_KEY)
+        row = await db.get(ResponseCacheEntry, EPOCH_SETTING_KEY)
         if row:
             row.value_json = epochs
         else:
-            db.add(AppSetting(key=EPOCH_SETTING_KEY, value_json=epochs))
+            db.add(ResponseCacheEntry(key=EPOCH_SETTING_KEY, value_json=epochs))
         if commit:
             await db.commit()
         else:
@@ -111,12 +111,17 @@ async def invalidate_response_cache(
 
 async def clear_persisted_response_cache(db: AsyncSession, user_id: int | None = None) -> None:
     if user_id is None:
-        await db.execute(delete(AppSetting).where(AppSetting.key.like(f"{EP_KEY_PREFIX}%")))
-        await db.execute(delete(AppSetting).where(AppSetting.key == EPOCH_SETTING_KEY))
+        await db.execute(delete(ResponseCacheEntry))
         _MEM_CACHE.clear()
         _MEM_EPOCHS.clear()
     else:
-        await db.execute(delete(AppSetting).where(AppSetting.key.like(f"{EP_KEY_PREFIX}u{user_id}:%")))
+        await db.execute(
+            delete(ResponseCacheEntry).where(ResponseCacheEntry.key.like(f"{EP_KEY_PREFIX}u{user_id}:%"))
+        )
+        bid = _bind_id(db)
+        for k in list(_MEM_CACHE.keys()):
+            if k[0] == bid and k[2] == user_id:
+                _MEM_CACHE.pop(k, None)
 
 
 async def get_or_compute_cached(
@@ -140,7 +145,7 @@ async def get_or_compute_cached(
 
     db_key = f"{EP_KEY_PREFIX}u{user_id if user_id is not None else 'all'}:{namespace}:{p_hash}"
     if persist:
-        row = await db.get(AppSetting, db_key)
+        row = await db.get(ResponseCacheEntry, db_key)
         if row and isinstance(row.value_json, dict) and row.value_json.get("epoch") == epoch_token:
             data = row.value_json.get("data")
             if isinstance(data, dict):
@@ -157,15 +162,15 @@ async def get_or_compute_cached(
     if persist:
         try:
             payload = {"epoch": epoch_token, "data": result}
-            existing = await db.get(AppSetting, db_key)
+            existing = await db.get(ResponseCacheEntry, db_key)
             if existing:
                 existing.value_json = payload
             else:
-                db.add(AppSetting(key=db_key, value_json=payload))
+                db.add(ResponseCacheEntry(key=db_key, value_json=payload))
             await db.commit()
         except Exception:
             await db.rollback()
-            logger.debug("Response cache persist skipped for %s", db_key, exc_info=True)
+            logger.debug("Response cache persist skipped for %s:%s", CACHE_SCHEMA, db_key, exc_info=True)
 
     return result
 

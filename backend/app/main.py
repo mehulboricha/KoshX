@@ -29,7 +29,7 @@ from app.api import (
 )
 from app.api.system import SESSION_COOKIE_NAME, run_automated_nightly_backup, verify_session_token
 from app.config import settings
-from app.database import AsyncSessionLocal, engine, get_db
+from app.database import AsyncSessionLocal, engine, ensure_cache_tables, get_db, migrate_legacy_single_db_layout
 from app.engine.tax_rules import IST
 from app.models.cache import AppSetting
 from app.services.auth import ensure_default_admin_user
@@ -100,6 +100,11 @@ async def _nightly_mf_research_prewarm_job() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    try:
+        migrate_legacy_single_db_layout()
+        await ensure_cache_tables(engine)
+    except Exception:
+        logger.exception("Cache/layout initialization skipped")
     async with AsyncSessionLocal() as db:
         try:
             await ensure_default_admin_user(db)

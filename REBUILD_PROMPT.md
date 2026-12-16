@@ -57,26 +57,27 @@ koshx/
 ### Runtime, Ports & Environment Variables (`.env.example`, `backend/app/config.py`)
 - **Ports:** Frontend on `8001`, Backend API on `8002` (proxied seamlessly via Next.js rewrite `/api/:path* -> ${KOSHX_BACKEND_URL || http://localhost:8002}/api/:path*`).
 - **Config (`Settings` with `env_prefix="KOSHX_"`):**
-  - `KOSHX_DATABASE_URL`: `sqlite+aiosqlite:///./data/koshx.db` (Docker default `sqlite+aiosqlite:////app/data/koshx.db`; also accepts `DATABASE_URL`).
-  - `KOSHX_TIMEZONE`: `"Asia/Kolkata"`.
-  - `KOSHX_DATA_DIR`: `./data`, `KOSHX_BACKUP_DIR`: `./data/backups`.
+  - `KOSHX_DATABASE_URL`: `sqlite+aiosqlite:///./data/config/koshx.db` (Docker default `sqlite+aiosqlite:////data/config/koshx.db`; also accepts `DATABASE_URL`).
+  - `KOSHX_CACHE_DATABASE_URL`: `sqlite+aiosqlite:///./data/cache/koshx_cache.db` (Docker default `sqlite+aiosqlite:////data/cache/koshx_cache.db`; auto-maps isolated test DBs to sibling `<stem>_cache.db`).
+  - `KOSHX_CONFIG_DIR`: `./data/config`, `KOSHX_CACHE_DIR`: `./data/cache`, `KOSHX_BACKUP_DIR`: `./data/config/backups` (Docker defaults `/data/config`, `/data/cache`, `/data/config/backups`).
   - `KOSHX_CORS_ORIGINS`: `["http://localhost:8001", "http://127.0.0.1:8001"]`.
+  - `KOSHX_TIMEZONE`: `"Asia/Kolkata"`.
   - `KOSHX_ENABLE_SCHEDULER`: `True` (set `False` in tests).
   - `KOSHX_DEFAULT_ADMIN_EMAIL` / `KOSHX_DEFAULT_ADMIN_PASSWORD`: initial bootstrap admin credentials (`admin@mehulboricha.com` / `admin@123`).
   - `KOSHX_SYNC_COOLDOWN_MINUTES`: `30`.
   - `KOSHX_LOGIN_RATE_LIMIT_MAX_ATTEMPTS`: `5`, `KOSHX_LOGIN_RATE_LIMIT_WINDOW_SECONDS`: `900`.
 
 ### Raspberry Pi 4 & Docker Tuning
-- **`backend/app/database.py` SQLite PRAGMAs on connect:**
-  - `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA synchronous=NORMAL;`, `PRAGMA busy_timeout=5000;`
-  - Performance tuning: `PRAGMA temp_store=MEMORY;`, `PRAGMA cache_size=-16384;` (16 MB page cache), `PRAGMA mmap_size=67108864;` (64 MB mmap), `PRAGMA wal_autocheckpoint=1000;`.
+- **`backend/app/database.py` SQLite PRAGMAs & Dual-DB Split on connect:**
+  - Config DB (`main`, `/data/config/koshx.db`) attaches Cache DB (`CACHE_SCHEMA = "cache_db"`, `/data/cache/koshx_cache.db`) on every connection via `ATTACH DATABASE ... AS cache_db` with `WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `temp_store=MEMORY`, `cache_size=-16384` (16 MB), `mmap_size=67108864` (64 MB), `wal_autocheckpoint=1000`, and `foreign_keys=ON`.
+  - `migrate_legacy_single_db_layout()` automatically copies any pre-existing single-volume `/app/data/koshx.db` (+ `backups/`) into `/data/config/` before migrations run.
 - **`backend/Dockerfile` (`python:3.12-slim`):**
-  - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`.
+  - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `/data/config/backups` + `/data/cache` directories.
   - Runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log` (`--workers 1` protects SQLite concurrency + shared in-memory caches/jobs/rate limiter).
 - **`frontend/Dockerfile` (`node:22-alpine`, multi-stage standalone):**
   - `NODE_ENV=production`, `NODE_OPTIONS="--max-old-space-size=384"`, `HOSTNAME=0.0.0.0`, `PORT=8001`, `TZ=Asia/Kolkata`, runs `sh -c "HOSTNAME=0.0.0.0 exec node server.js"` (explicit `HOSTNAME=0.0.0.0` at both image `ENV` and entrypoint guarantees Next.js binds to `0.0.0.0` even when `network_mode: host` injects the Linux host's hostname).
 - **`docker-compose.yml`:**
-  - `koshx-backend` + `koshx-frontend`, named volume `koshx_data:/app/data`, healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
+  - `koshx-backend` + `koshx-frontend`, two separate named volumes (`koshx_config:/data/config` for critical config/ledger/backups and `koshx_cache:/data/cache` for regenerable caches/catalogs), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
 - **`frontend/next.config.ts`:**
   - `output: "standalone"`, `compress: true`, `poweredByHeader: false`, `images: { unoptimized: true }`, `experimental.middlewareClientMaxBodySize: "512mb"`, `experimental.proxyTimeout: 300_000`, `experimental.optimizePackageImports: ["lucide-react"]`.
 
@@ -84,7 +85,7 @@ koshx/
 
 ## 2. Database Schema & Migrations (`backend/app/models/*.py` & `alembic/`)
 
-All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`render_as_batch=True`, 10 revisions). Market prices & MF research catalog are **shared globally**; user holdings, PAN holders, bank/FD/PPF/NPS/loans, tax data, goals, and watchlists are **strictly isolated by `user_id`**.
+All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`render_as_batch=True`, 11 revisions; revision `b2c3d4e5f6a7` migrates regenerable cache tables into `CACHE_SCHEMA = "cache_db"` and `VACUUM`s `main`). Market prices & MF research catalog are **shared globally**; user holdings, PAN holders, bank/FD/PPF/NPS/loans, tax data, goals, and watchlists are **strictly isolated by `user_id`**.
 
 1. **`users`**: `id` (PK), `email` (unique idx), `name`, `password_hash`, `role` (`ADMIN`|`USER`), `is_active`, `totp_secret`, `totp_pending_secret`, `totp_enabled`, `backup_codes_json`, `token_version` (int default 1), `last_login_at`, `created_at`, `updated_at`.
 2. **`audit_logs`**: `id` (PK), `actor_user_id` (FK `users.id` SET NULL), `actor_email`, `target_user_id` (FK `users.id` SET NULL), `target_email`, `action` (idx), `ip_address`, `user_agent`, `details`, `metadata_json`, `created_at` (idx).
@@ -110,13 +111,14 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 13. **`nps_contributions`** & **`nps_valuations`** (simple manual NPS mode):
     - `nps_contributions`: `id`, `holder_id` (CASCADE), `pran`, `date`, `entry_type`, `amount`, `notes`, `created_at`.
     - `nps_valuations`: `id`, `holder_id` (CASCADE), `pran`, `as_of_date`, `value`, `notes`, `created_at`.
-14. **`daily_valuation_cache`**: `id`, `holder_id` (CASCADE), `asset_id` (CASCADE), `date`, `units`, `nav_or_price`, `invested_value`, `market_value`, `unrealized_gain`, `computed_at`. Unique index `(holder_id, asset_id, date)`.
-15. **`sync_logs`**: `id`, `source`, `status`, `assets_updated`, `prices_inserted`, `error_message`, `started_at`, `finished_at`.
-16. **`app_settings`**: `key` (PK String(100)), `value_json`, `updated_at`. Stores per-user/global configs (`target_allocation:u{id}`, `india_cpi_by_fy:u{id}`, `action_center_read:u{id}`, `ui_preferences:u{id}`, `user_pin_lock:u{id}`, `auth_session_secret`, `auth_pin_config`, `perf_cache_epochs`, `rcache:*`).
-17. **`mf_catalog`** & **`mf_watchlist`**:
+14. **`daily_valuation_cache`** (`cache_db` schema): `id`, `holder_id` (indexed int), `asset_id` (indexed int), `date`, `units`, `nav_or_price`, `invested_value`, `market_value`, `unrealized_gain`, `computed_at`. Unique index `(holder_id, asset_id, date)`.
+15. **`sync_logs`** (`cache_db` schema): `id`, `source`, `status`, `assets_updated`, `prices_inserted`, `error_message`, `started_at`, `finished_at`.
+16. **`app_settings`** (config `main` schema): `key` (PK String(100)), `value_json`, `updated_at`. Stores per-user/global configs (`target_allocation:u{id}`, `india_cpi_by_fy:u{id}`, `action_center_read:u{id}`, `ui_preferences:u{id}`, `user_pin_lock:u{id}`, `auth_session_secret`, `auth_pin_config`).
+17. **`response_cache`** (`cache_db` schema, `ResponseCacheEntry`): `key` (PK String(128)), `value_json`, `updated_at`. Stores regenerable JSON endpoint response caches (`rcache:*`) and invalidation epochs (`perf_cache_epochs`) outside the config DB.
+18. **`mf_catalog`** (`cache_db` schema) & **`mf_watchlist`** (config `main` schema):
     - `mf_catalog`: `id`, `scheme_code` (unique idx), `isin_growth` (idx), `isin_reinvest`, `scheme_name`, `amc`, `broad_category`, `sebi_category`, `plan` (`DIRECT`|`REGULAR`), `option` (`GROWTH`|`IDCW`), `latest_nav`, `nav_date`, `kuvera_code`, `return_1y`/`3y`/`5y`/`inception`, `volatility`, `expense_ratio`, `aum_cr`, `fund_manager`, `fund_rating`, `crisil_rating`, `inception_date`, `portfolio_turnover`, `quant_score`, `details_json` (stores `nav_points`, `option_label`, `full_scheme_name`, `quant_computed_at`, timestamps), `holdings_json` (imported AMC holdings), `updated_at`.
     - `mf_watchlist`: `id`, `user_id` (CASCADE), `scheme_code`, `notes`, `created_at`. Unique `(user_id, scheme_code)`.
-18. **`tax_manual_incomes`**, **`taxes_paid`**, **`fy_tax_rules`**:
+19. **`tax_manual_incomes`**, **`taxes_paid`**, **`fy_tax_rules`**:
     - `tax_manual_incomes`: `id`, `holder_id` (CASCADE), `fy`, `savings_interest`, `salary_income`, `pension_income`, `gross_rent`, `municipal_tax`, `home_loan_interest_24b`, `is_house_self_occupied`, `other_income`, `deduction_80c`, `deduction_80d`, `deduction_80ccd_1b`, `deduction_80ccd_2`, `deduction_80tta_ttb`, `other_deductions`, `bf_stcl`, `bf_ltcl`, `notes`, `updated_at`. Unique `(holder_id, fy)`.
     - `taxes_paid`: `id`, `holder_id` (CASCADE), `fy`, `date`, `tax_type` (`TDS`|`ADVANCE_TAX`|`SELF_ASSESSMENT`), `source_or_challan`, `bsr_code`, `amount`, `notes`, `created_at`. Index `(holder_id, fy)`.
     - `fy_tax_rules`: `id`, `fy` (unique idx), `rules_json`, `updated_at`.
@@ -170,7 +172,7 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
   - Versioned `fy_tax_rules` (FY 2023-24 through FY 2026-27), modeling July 23, 2024 rate changes (STCG 15%->20%, LTCG 10%->12.5%, LTCG exemption ₹1L->₹1.25L), Sec 50AA debt rule & April 1, 2025 Intl/Gold FoF carve-out (`>24m` LTCG), pre-TDS gross IDCW recovery (`@ Rs.X per unit` parsing before whole-rupee Sec 194K TDS), FY 2025-26 New Regime slabs (0%..30% above ₹24L, ₹75k std deduction, 87A ₹12L/₹60k excl. special-rate CG + marginal relief), Old Regime age brackets + Chapter VI-A + Sec 24(b) (max ₹2L self-occupied), loss set-off & carry-forward, basic exemption shift, surcharge caps (15% CG cap, 25% New Regime cap), 4% cess, Advance Tax installments (15/45/75/100%) + Sec 234C interest, and multi-FY × Holder Capital Gains & Dividend matrix.
 - **Multi-Layer Caching & Scheduler (`valuation_cache.py`, `response_cache.py`, `main.py`)**:
   - `DailyValuationCache` stores weekly + Mar 31 FIFO valuations with fast `GROUP BY` warm-check.
-  - `response_cache.py` caches JSON payloads in memory (512 cap) + DB (`rcache:*` in `app_settings`) keyed by `today_ist()` & global/user epochs (`perf_cache_epochs`), automatically invalidated on HTTP mutations (`main.py` middleware), price sync/upserts, cache invalidation, and restore; stripped from backups/exports.
+  - `response_cache.py` caches JSON payloads in memory (512 cap) + `cache_db.response_cache` (`ResponseCacheEntry`) keyed by `today_ist()` & global/user epochs (`perf_cache_epochs`), automatically invalidated on HTTP mutations (`main.py` middleware), price sync/upserts, cache invalidation, and restore; excluded from `/data/config` and JSON/SQLite backups (legacy SQLite snapshots have `mf_catalog`/`daily_valuation_cache`/`sync_logs`/`rcache:%` stripped and `VACUUM`ed on restore).
   - `APScheduler(IST)` runs daily `23:00` price sync, `23:15` SQLite backup (keeps 14 rolling `.db` snapshots), `23:30` MF Research catalog sync + score prewarm, and `*/4:10` portfolio cache prewarm.
 
 ---
@@ -217,10 +219,10 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 
 ---
 
-## 7. Automated Test Suite Blueprint (86 Tests Total)
+## 7. Automated Test Suite Blueprint (87 Tests Total)
 
-- **Backend (14 files, 73 tests in `backend/tests/`):**
-  `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_xirr.py` (6), `test_fifo.py` (5), `test_new_features.py` (5), `test_phase2_apis.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
+- **Backend (14 files, 74 tests in `backend/tests/`):**
+  `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_xirr.py` (6), `test_new_features.py` (6), `test_fifo.py` (5), `test_phase2_apis.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
 - **Frontend (2 files, 13 Node test assertions in `frontend/src/lib/`):**
   `calculators.test.mjs` (8 tests covering Lumpsum, SIP, SWP, IDCW, Loan, SWP vs Loan, Buy vs Rent, XIRR) + `format.test.mjs` (5 tests covering `formatINR`, `formatINRCompact`, `getIndianFY`, `formatDateIN`, `isLtcgEligible`).
 - **Verification Commands:**

@@ -25,7 +25,7 @@ from starlette.background import BackgroundTask
 
 from app.api.deps import get_current_user, require_admin
 from app.config import settings
-from app.database import create_engine_from_url, get_db
+from app.database import create_engine_from_url, ensure_cache_tables, get_db
 from app.database import engine as default_engine
 from app.engine.tax_rules import now_ist
 from app.models import (
@@ -51,7 +51,7 @@ from app.models import (
     Transaction,
     User,
 )
-from app.models.cache import AppSetting
+from app.models.cache import CACHE_SCHEMA, AppSetting, ResponseCacheEntry
 from app.services.auth import (
     create_user_session_token,
     get_or_create_session_secret,
@@ -192,6 +192,8 @@ async def export_json_backup(
 ) -> dict[str, Any]:
     tables_dump: dict[str, list[dict[str, Any]]] = {}
     for table in Base.metadata.sorted_tables:
+        if table.schema == CACHE_SCHEMA:
+            continue
         stmt = select(table)
         if table.name == "app_settings":
             stmt = stmt.where(
@@ -832,10 +834,17 @@ async def restore_sqlite_backup(
                     status_code=400,
                     detail=f"Not a valid KoshX database snapshot (missing tables: {', '.join(missing)}).",
                 )
-            # Clear cached response snapshots inside the uploaded file so restored data starts fresh
+            # Strip any legacy cache tables/rows from pre-split snapshots & vacuum so config DB stays lean
+            for legacy_tbl in ("daily_valuation_cache", "mf_catalog", "sync_logs", "response_cache"):
+                check_conn.execute(f"DROP TABLE IF EXISTS {legacy_tbl}")
             check_conn.execute("DELETE FROM app_settings WHERE key LIKE ?", (f"{EP_KEY_PREFIX}%",))
             check_conn.execute("DELETE FROM app_settings WHERE key = ?", (EPOCH_SETTING_KEY,))
+            if "alembic_version" in tables:
+                ver_row = check_conn.execute("SELECT version_num FROM alembic_version LIMIT 1").fetchone()
+                if ver_row and ver_row[0] == "a1b2c3d4e5f6":
+                    check_conn.execute("UPDATE alembic_version SET version_num = 'b2c3d4e5f6a7'")
             check_conn.commit()
+            check_conn.execute("VACUUM")
         except sqlite3.DatabaseError as exc:
             raise HTTPException(status_code=400, detail=f"Corrupt or unreadable SQLite file: {exc}") from exc
         finally:
@@ -878,8 +887,11 @@ async def restore_sqlite_backup(
         await invalidate_response_cache(None, global_scope=True)
         temp_engine = create_engine_from_url(f"sqlite+aiosqlite:///{db_path}")
         try:
+            await ensure_cache_tables(temp_engine)
             temp_factory = async_sessionmaker(bind=temp_engine, class_=AsyncSession, expire_on_commit=False)
             async with temp_factory() as fresh_db:
+                await fresh_db.execute(delete(DailyValuationCache))
+                await fresh_db.execute(delete(ResponseCacheEntry))
                 restored_actor = (
                     await fresh_db.execute(select(User).where(User.id == actor_id))
                 ).scalars().first()
@@ -935,6 +947,8 @@ async def restore_json_backup(
 
     restored_counts: dict[str, int] = {}
     for table in Base.metadata.sorted_tables:
+        if table.schema == CACHE_SCHEMA:
+            continue
         rows = tables_data.get(table.name) or []
         if not rows:
             continue

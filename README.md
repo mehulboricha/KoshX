@@ -131,7 +131,7 @@ docker-compose logs -f backend frontend
 
 - **Frontend PWA:** http://localhost:8001 (Login supports `admin@mehulboricha.com` or click **Fill Demo** for `demo` / `demo`)
 - **Backend OpenAPI Docs:** http://localhost:8002/docs
-- **Persistence:** SQLite database (`WAL` mode) and nightly backups reside in the `koshx_data` Docker volume (`/app/data/`).
+- **Persistence:** Critical ledger, holdings, tax rules, user accounts, and nightly backups live in `/data/config/` (`koshx_config` volume -> `koshx.db` + `backups/`), while regenerable MF catalog data, historical daily valuation caches, sync logs, and endpoint response caches are isolated in `/data/cache/` (`koshx_cache` volume -> `koshx_cache.db`, SQLite `WAL` mode via `ATTACH DATABASE`). Backing up `/data/config/` alone preserves all user data while keeping backups compact.
 - **PostgreSQL Switch:** Set `KOSHX_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/koshx`.
 
 ---
@@ -159,7 +159,7 @@ npm run dev
 ## Testing & Verification
 
 ```bash
-# Backend static checks + full pytest suite (68 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Smart Action Center, Multi-User Auth)
+# Backend static checks + full pytest suite (70 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Smart Action Center, Multi-User Auth, Split DB Migration)
 cd backend && .venv/bin/ruff check app tests && .venv/bin/pytest -v
 
 # Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build
