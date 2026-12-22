@@ -32,10 +32,19 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 | :---: | :---: | :---: |
 | ![NPS Tracker](docs/screenshots/13-nps-tracker.png) | ![Loans & Simulator](docs/screenshots/14-loans-simulator.png) | ![FY-Wise Wealth](docs/screenshots/15-fy-snapshots.png) |
 
-### Tax Center & Wealth Calculators
-| Indian Income Tax Center | SWP vs. Loan Comparator | Buy Home (Loan) vs. Renting |
+### Tax Center, Recurring Incomes & Wealth Calculators
+| Indian Income Tax Center | Recurring Incomes & Tax Integration | SWP vs. Loan & Home vs. Rent |
 | :---: | :---: | :---: |
-| ![Tax Center](docs/screenshots/16-tax-center.png) | ![SWP vs. Loan](docs/screenshots/17-calculators-swp-vs-loan.png) | ![Home vs. Rent](docs/screenshots/18-calculators-buy-vs-rent.png) |
+| ![Tax Center](docs/screenshots/16-tax-center.png) | ![Recurring Incomes](docs/screenshots/19-recurring-incomes.png) | ![Home vs. Rent](docs/screenshots/18-calculators-buy-vs-rent.png) |
+
+### Credit Cards ("Cards") & Vehicles ("Garage") — Isolated Trackers
+| Credit Cards Hub & Waiver Pacing | Card Detail & Monthly Ledger | Garage Overview & Quick Refuel |
+| :---: | :---: | :---: |
+| ![Credit Cards Hub](docs/screenshots/20-credit-cards.png) | ![Card Detail Ledger](docs/screenshots/21-credit-card-detail.png) | ![Vehicles Garage](docs/screenshots/22-vehicles-garage.png) |
+
+| Vehicle Workspace, Tank-to-Tank Mileage & Service Intervals |
+| :---: |
+| ![Vehicle Workspace](docs/screenshots/23-vehicle-detail.png) |
 
 ---
 
@@ -56,7 +65,7 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 ## Module Highlights
 
 ### 1. Master Net Worth & Family Dashboard (`/`)
-- **Global Context Bar & 4K Layout:** Responsive layout expanding cleanly up to `1840px` on 4K displays without changing 13" laptop sizing; switch between **Consolidated Family** or individual **PAN Holders**, toggle **Liquid vs. Total Net Worth**, activate **Privacy Mode** (blurs `₹` figures across all views), and toggle dark/light themes. All filter/chart preferences persist per user in PostgreSQL/SQLite (`ui_preferences`) with instant local caching.
+- **Global Context Bar & 4K Layout:** Responsive layout expanding cleanly up to `1840px` on 4K displays without changing 13" laptop sizing; switch between **Consolidated Family** or individual **PAN Holders**, toggle **Liquid vs. Total Net Worth**, activate **Privacy Mode** (blurs `₹` amounts, Gold grams/weights, and MF/NPS units across all views), and toggle dark/light themes. All filter/chart preferences persist per user in PostgreSQL/SQLite (`ui_preferences`) with instant local caching.
 - **KPI Strip with 1D Changes:** Net Worth, Invested vs. Current Value (with **1D Mark-to-Market P&L `₹` & `%`**), Portfolio XIRR (Current / All-Time with **1D XIRR shift** & Absolute Return), and Liquid Emergency Fund Runway (months).
 - **Interactive Stacked Net Worth & PAN Timelines:** Apache ECharts stacked area & per-PAN curves powered by `daily_valuation_cache` (with per-pair LOCF carry-forward across sparse dates), persisted `1M`, `6M`, `1Y`, `3Y`, `5Y`, and `ALL` range filters, **Window Change & Window XIRR** badges, Invested Cost overlays, and live **Selected PAN(s) Combined Net Worth & XIRR** computed directly as you check/uncheck PANs in the legend.
 - **Asset Allocation & Rebalancing:** Current vs. Target allocation breakdown across Equity, Debt, Gold, and Cash/Fixed Income with exact `₹` rebalance suggestions.
@@ -73,7 +82,7 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 
 ### 3. Mutual Fund Research & Quant Lab (`/mutual-funds/explore`)
 - **All-India AMFI & Kuvera Screener:** Filter 14,500+ AMFI schemes by Broad/SEBI sub-category, AMC, Plan (`Direct` / `Regular`), Option (`Growth` / `IDCW`), Watchlist, or **My Current Holdings** (synced with top-bar PAN scope), with deep-linkable URL query state across tabs and scheme pages.
-- **Async Viewport Quant Enrichment:** Visible and filtered schemes automatically queue background quant scoring (`TER`, `AUM`, `Fund Manager`, `Volatility`, `KoshX Quant Score`) cached with a 7-day staleness interval so browsing stays responsive.
+- **Async Viewport Quant Enrichment:** Visible and filtered schemes automatically queue background quant scoring (`TER`, `AUM`, `Fund Manager`, `Volatility`, `KoshX Quant Score`) cached with a **30-day** staleness interval so browsing stays responsive.
 - **Quant Factsheet, Peer Discovery & Holdings Link:** Full scheme factsheet with `1Y/3Y/5Y` rolling return distributions vs. benchmark, `Sharpe`, `Sortino`, `Alpha`, `Beta`, `Max Drawdown`, `Capture Ratios`, **IDCW Payout Sustainability Analysis** (payout frequency, payout `%` of NAV, annual yield consistency), underlying **Stock & Sector Holdings**, **Portfolio Overlap `%`** against existing holdings, **Top Funds in Same Category** with one-click `+ Compare`, and a **Switch to Portfolio Holding** shortcut when you hold the scheme.
 - **Multi-Fund Comparator & Historical SIP Backtester:** Compare up to 4 schemes side by side with human-readable fund names across **Selected Funds**, **Return Correlation & Stock Overlap Matrix**, **Your Current Portfolio Correlation Matrix**, and normalized performance curves, or backtest historical **Lumpsum / Step-Up SIP** cash flows on real NAV history.
 
@@ -92,8 +101,9 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **Goals (`/goals`):** Allocate mutual fund folios, FDs, SGBs, PPF/EPF, or bank accounts toward family goals with funded vs. target progress.
 - **Wealth & Strategy Calculators (`/calculators`):** Dedicated suite for **Lumpsum**, **SIP (+ Lumpsum)**, **SWP (with exportable monthly ledger)**, **IDCW vs. Growth**, **Loan EMI**, **SWP vs. Loan Strategy Comparator** (post-tax corpus retention vs. borrowing cost), and **Buying a Home (via Loan) vs. Renting** (down payment, stamp duty, Sec 24(b) deduction, rent escalation, surplus investing parity, post-exit LTCG/brokerage, inflation-adjusted real wealth, and break-even appreciation rate).
 
-### 7. FY-Wise Wealth (`/fy-snapshots`), Nominees (`/nominees`) & Indian Tax Center (`/tax`)
-- **FY-Wise Wealth Matrix:** Year-by-year March 31 portfolio & net worth snapshots (consolidated and per-PAN) using strict March 31 LOCF prices/balances, showing YoY growth (`₹` & `%`), fresh capital vs. market gain attribution, and benchmark Nifty 50 / Sensex / India CPI context.
+### 7. FY-Wise Wealth (`/fy-snapshots`), Nominees (`/nominees`), Recurring Incomes (`/tax/recurring-incomes`) & Tax Center (`/tax`)
+- **FY-Wise Wealth Matrix & XIRR INR Returns:** Year-by-year March 31 portfolio & net worth snapshots (consolidated and per-PAN) using strict March 31 LOCF prices/balances, YoY growth (`₹` & `%`), fresh capital vs. market gain attribution, benchmark Nifty 50 / Sensex / India CPI context, and an **XIRR-Implied Portfolio Return (INR)** card (`1Y`, `3Y`, `5Y`, `7Y` default, `All Time`) showing Avg Annual (`₹/yr`) & Avg Monthly (`₹/mo`) returns.
+- **Recurring Incomes (`/tax/recurring-incomes`):** Configure recurring Rent, Pension, Salary & Other income streams (Monthly/Quarterly/Half-Yearly/Annual with optional end dates) that prorate cleanly per FY and auto-feed into Tax Center (including 30% Sec 24(a) standard deduction on Rent).
 - **Capital Gains & Dividend Matrix:** Pivot matrix (`FY × Holder`) covering Equity STCG/LTCG, Debt/Sec 50AA STCG/LTCG, and gross IDCW dividends with trade-level drilldown and CSV export.
 - **Income Tax Calculator & Ledger:** Auto-aggregates Capital Gains, IDCW, SGB interest, and FD interest alongside manual inputs (Salary, Pension, Rental with 30% Std Deduction & Sec 24b, Savings Interest with auto `80TTA/80TTB`, Old Regime deductions, brought-forward losses) for side-by-side **Old vs. New Regime** comparisons, **Advance Tax Milestone Tracking** (`15% / 45% / 75% / 100%`), and a **Taxes Paid Ledger** (`TDS / TCS / Advance / Self-Assessment`).
 - **Nominee Registry:** Cross-asset audit highlighting missing nominations across bank accounts, folios, FDs, PPF/EPF, and SGBs with active/exited filtering and inline editing.
@@ -103,6 +113,11 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **Google Authenticator (TOTP 2FA):** Per-user QR provisioning, single-use recovery backup codes, and Admin 2FA reset.
 - **Admin Console (`/users`):** Create/edit/enable/disable users, **Impersonate** any user without their password/2FA to inspect their view, and review an immutable **Audit Log** of sign-ins, 2FA events, impersonations, exports, and backups.
 - **Shared Market Price Sync & Backups:** Background APScheduler nightly sync (`23:00 IST`) + shared market price cache with 30-minute multi-user cooldown across `mfapi.in`, AMFI, Yahoo Finance, and IBJA 999. Nightly automated SQLite backups (`23:15 IST`), per-user JSON export (`/api/system/export/my-data`), and full Admin JSON/SQLite backup & restore.
+
+### 9. Credit Cards ("Cards" — `/credit-cards`) & Vehicles ("Garage" — `/vehicles`)
+- **Strictly Isolated Modules:** Both modules live outside Net Worth, Assets, Liabilities, FY Snapshots, Action Center, and Tax calculations while sharing KoshX's theme, `en-IN` formatting, Privacy Mode blur, and backup/restore pipeline.
+- **Credit Cards (`/credit-cards`, `/credit-cards/[id]`):** Track Active vs. Closed cards (`•••• 4860`), renewal cycles & monthly spend pacing (`"Spend ₹X/mo for next N mo to waive ₹Y fee"`), dual reward currencies (Points + Secondary Coins + Cashback), friend giveaway deductions, annual fee + 18% GST net ARR %, point devaluation history, spend milestones, a **Quick-Log Month Matrix** across all active cards, and dry-run CSV import/export.
+- **Vehicles Garage (`/vehicles`, `/vehicles/[id]`):** Multi-vehicle cards + **Quick Refuel** with a live **2-of-3 Fuel Calculator** (`ROUND_HALF_UP`), deterministic tank-to-tank mileage accumulation across partial fills, weighted Yearly / Indian FY / All-Time `km/L` summaries, FASTag & annual passes, parent-child Service Visits with negative discount/claim lines and auto-numbered `#1, #2` component intervals, Accessories, Shared Trip Recoveries (Gross vs. Net `₹/km`), and pinned/tagged Notes.
 
 ---
 
@@ -159,7 +174,7 @@ npm run dev
 ## Testing & Verification
 
 ```bash
-# Backend static checks + full pytest suite inside Docker (74 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Smart Action Center, Multi-User Auth, Split DB Migration)
+# Backend static checks + full pytest suite inside Docker (80 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles, Smart Action Center, Multi-User Auth, Split DB Migration)
 docker build --target test -t koshx_backend-test ./backend && docker run --rm koshx_backend-test sh -c "ruff check app tests && pytest -v"
 
 # Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build inside Docker

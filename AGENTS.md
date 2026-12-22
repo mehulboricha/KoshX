@@ -37,24 +37,24 @@ koshx/
 │   ├── Dockerfile                  # Multi-stage: base -> test (dev/pytest/ruff) & runtime
 │   ├── pyproject.toml
 │   ├── alembic.ini
-│   ├── alembic/versions/           # 12 sequential migrations (batch mode for SQLite)
+│   ├── alembic/versions/           # 13 sequential migrations (batch mode for SQLite)
 │   ├── app/
 │   │   ├── config.py
 │   │   ├── database.py
 │   │   ├── main.py
-│   │   ├── models/                 # base, user, holder, asset, ledger, fixed_income, cache, research, tax
+│   │   ├── models/                 # base, user, holder, asset, ledger, fixed_income, cache, research, tax, credit_card, vehicle
 │   │   ├── schemas/                # core, wealth, tax Pydantic models
-│   │   ├── engine/                 # pure deterministic math/tax engines (zero DB calls)
+│   │   ├── engine/                 # pure deterministic math/tax/card/vehicle engines (zero DB calls)
 │   │   ├── services/               # DB-backed orchestration, auth, sync, parsers, caching
 │   │   └── api/                    # FastAPI routers mounted at /api
-│   └── tests/                      # 14 pytest modules (75 async & unit tests)
+│   └── tests/                      # 15 pytest modules (80 async & unit tests)
 └── frontend/
     ├── Dockerfile
     ├── next.config.ts
     ├── package.json
     ├── public/                     # manifest.json, sw.js (koshx-static-v2), logo.png, icon-64.png, icon-192.png, icon-512.png, apple-touch-icon.png
     └── src/
-        ├── app/                    # 20 App Router pages + layout.tsx + globals.css
+        ├── app/                    # 24 App Router pages + layout.tsx + globals.css
         ├── components/             # AppShell, AuthProvider, FilterProvider, ThemeProvider, PwaRegister, EChartBox, ui/*
         └── lib/                    # api.ts, calculators.ts, format.ts, url-state.ts, user-prefs.ts, utils.ts + Node tests
 ```
@@ -91,7 +91,7 @@ koshx/
 
 ## 2. Database Schema & Migrations (`backend/app/models/*.py` & `alembic/`)
 
-All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`render_as_batch=True`, 12 revisions; revision `b2c3d4e5f6a7` migrates regenerable cache tables into `CACHE_SCHEMA = "cache_db"` and `VACUUM`s `main`; revision `c3d4e5f6a7b8` adds `recurring_incomes`). Market prices & MF research catalog are **shared globally**; user holdings, PAN holders, bank/FD/PPF/NPS/loans, tax data, recurring incomes, goals, and watchlists are **strictly isolated by `user_id`**.
+All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`render_as_batch=True`, 13 revisions; revision `b2c3d4e5f6a7` migrates regenerable cache tables into `CACHE_SCHEMA = "cache_db"` and `VACUUM`s `main`; revision `c3d4e5f6a7b8` adds `recurring_incomes`; revision `d4e5f6a7b8c9` adds `credit_card_*` and `vehicle_*` isolated modules). Market prices & MF research catalog are **shared globally**; user holdings, PAN holders, bank/FD/PPF/NPS/loans, tax data, recurring incomes, goals, watchlists, credit cards, and vehicles are **strictly isolated by `user_id`**.
 
 1. **`users`**: `id` (PK), `email` (unique idx), `name`, `password_hash`, `role` (`ADMIN`|`USER`), `is_active`, `totp_secret`, `totp_pending_secret`, `totp_enabled`, `backup_codes_json`, `token_version` (int default 1), `last_login_at`, `created_at`, `updated_at`.
 2. **`audit_logs`**: `id` (PK), `actor_user_id` (FK `users.id` SET NULL), `actor_email`, `target_user_id` (FK `users.id` SET NULL), `target_email`, `action` (idx), `ip_address`, `user_agent`, `details`, `metadata_json`, `created_at` (idx).
@@ -129,6 +129,15 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
     - `recurring_incomes`: `id`, `holder_id` (CASCADE), `title`, `income_type` (`RENT`|`PENSION`|`SALARY`|`OTHER_INCOME`), `frequency` (`MONTHLY`|`QUARTERLY`|`HALF_YEARLY`|`ANNUAL`), `amount` (`Numeric(20,6)`), `start_date`, `end_date` (nullable), `is_active`, `notes`, `created_at`, `updated_at`. Index `ix_recurring_incomes_holder_active(holder_id, is_active)`.
     - `taxes_paid`: `id`, `holder_id` (CASCADE), `fy`, `date`, `tax_type` (`TDS`|`ADVANCE_TAX`|`SELF_ASSESSMENT`), `source_or_challan`, `bsr_code`, `amount`, `notes`, `created_at`. Index `(holder_id, fy)`.
     - `fy_tax_rules`: `id`, `fy` (unique idx), `rules_json`, `updated_at`.
+20. **Isolated Credit Cards (`credit_cards`, `credit_card_point_value_history`, `credit_card_monthly_logs`, `credit_card_milestones`)** (excluded from Net Worth, Liabilities & Tax):
+    - `credit_cards`: `id`, `user_id` (CASCADE), `holder_id` (SET NULL), `name`, `issuer_bank`, `network`, `last_4_digits`, `issuance_or_renewal_date`, `statement_day`, `due_day`, `is_ltf`, `annual_fee`, `include_gst_on_fee`, `annual_waiver_target`, `primary_reward_name`, `primary_point_value_inr`, `secondary_reward_name`, `secondary_point_value_inr`, `status` (`ACTIVE`|`CLOSED`), `closed_date`, `closed_reason`, `notes`, `card_color`, timestamps.
+    - `credit_card_point_value_history`: `id`, `card_id` (CASCADE), `currency_slot` (`PRIMARY`|`SECONDARY`), `value_inr`, `effective_from_month` (`YYYY-MM`). Unique `(card_id, currency_slot, effective_from_month)`.
+    - `credit_card_monthly_logs`: `id`, `card_id` (CASCADE), `year_month`, `total_debits`, `reward_points_earned`, `secondary_coins_earned`, `cashback_earned_inr`, `reward_points_given_to_friends`, `cashback_given_to_friends_inr`, `annual_fee_charged_inr`, `notes`, timestamps. Unique `(card_id, year_month)`.
+    - `credit_card_milestones`: `id`, `card_id` (CASCADE), `label`, `target_spend`, `period_type`, `reward_description`.
+21. **Isolated Vehicles / Garage (`vehicles`, `fuel_logs`, `fastag_logs`, `service_visits`, `service_line_items`, `vehicle_accessories`, `vehicle_shared_reimbursements`, `vehicle_notes`)** (excluded from Net Worth & Action Center):
+    - `vehicles`: `id`, `user_id` (CASCADE), `name`, `registration_no`, `make`, `model`, `year`, `fuel_type` (`PETROL`|`DIESEL`|`CNG`|`EV`), `tank_capacity`, `purchase_date`, `purchase_odometer`, `is_archived`, `metadata_json`, timestamps.
+    - `fuel_logs`: `id`, `vehicle_id` (CASCADE), `date`, `odometer`, `litres`, `total_cost`, `price_per_litre`, `is_full_tank`, `missed_previous_fill`, `notes`.
+    - `fastag_logs`, `service_visits`, `service_line_items` (supports `component_key` + negative offsets), `vehicle_accessories`, `vehicle_shared_reimbursements`, `vehicle_notes` (`is_pinned`, `tag`).
 
 ---
 
@@ -155,6 +164,9 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
   - Trailing LOCF returns (`1M/3M/6M` abs, `1Y/3Y/5Y/10Y/Inception` CAGR), FY-by-FY table vs benchmark, Max Drawdown & recovery days, 3Y monthly Risk Metrics (`Rf = 6.5%`: Volatility, Downside Deviation, Sharpe, Sortino, Beta, Alpha, R², Tracking Error, Information Ratio, Up/Down Capture), 1Y/3Y/5Y Rolling Return distributions, Correlation Matrix, Stock Overlap % (`sum(min(w_a, w_b))`), Holdings Sector/Cap/P/E summary.
   - **100-pt KoshX Quant Score**: Consistency (30) + Risk-Adjusted Alpha/Sortino (25) + Downside/Drawdown (20) + Cost Efficiency/Direct-vs-Regular & TER (15) + Longevity (10) + Closet-Index flag (`R² >= 92`, `alpha <= 0`, `TER >= 0.45`).
   - **IDCW Analytics**: reconstructs ex-date payouts from Growth-twin vs IDCW NAV ratios, builds TRI series, checks capital erosion, and simulates 3Y IDCW vs Growth+SWP tax drag across tax slabs.
+- **Credit Cards Engine (`credit_cards.py`) & Vehicles Engine (`vehicles.py`)**:
+  - `credit_cards.py`: resolves point devaluation history by `YYYY-MM`, computes `gross_reward_inr`, `friend_giveaway_inr`, `net_reward_inr`, `gross_arr_pct`, `net_arr_pct` (safe 0.0 on zero spend), membership-year bounds (`get_membership_cycle_bounds`, 12 distinct months), remaining waiver spend, and monthly pacing (`required_monthly_spend`, `LTF`/`WAIVER_HIT`/`ON_TRACK`/`ACTION_NEEDED`/`CLOSED`).
+  - `vehicles.py`: `resolve_fuel_math` 2-of-3 `Decimal` (`ROUND_HALF_UP`) calculator, deterministic `(date, odometer, id)` sorting, tank-to-tank mileage accumulation across partial fills + `missed_previous_fill` resets + weighted (`Total KMs / Total Litres`) Yearly/FY/All-Time summaries, and `evaluate_service_intervals` (`#1, #2`, km & days since previous occurrence).
 
 ---
 
@@ -195,16 +207,19 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 - **MF Research (`/api/mf-research`)**: `/filters`, `/catalog/sync`, `/screener` (column-projected without `nav_points`/`holdings_json` blobs), `/screener/enrich`, `/screener/enrich-filtered`, `/screener/enrich-status`, `/schemes/{code}`, `/schemes/{code}/backtest`, `/schemes/{code}/holdings`, `/compare`, `/portfolio-overlap`, `/watchlist/{code}` (POST/DELETE).
 - **Wealth (`/api`)**: `/bank-accounts` (+ current/fy/quick balance routes), `/fixed-deposits`, `/ppf-epf` (+ ledger), `/nps/summary` (+ contributions & valuations), `/fy-snapshots/inflation`, `/loans` (+ rate-changes, prepayments, `/simulate`), `/goals` (+ `/allocations`), `/nominees` (GET/PATCH).
 - **Tax & Action Center (`/api`)**: `/tax/rules`, `/tax/rules/{fy}`, `/tax/capital-gains-matrix`, `/tax/summary`, `/tax/manual-income`, `/tax/recurring-incomes` (GET/POST/PATCH/DELETE), `/tax/taxes-paid`, `/action-center`, `/action-center/read`, `/action-center/unread`.
-- **System, Backup & Personal Data (`/api/system`)**: `/backup/sqlite`, `/backup/json`, `/export/my-data`, `/import/my-data` (full FK remapping into `current_user.id`, incl. `recurring_incomes`), `/delete/my-data` (requires `confirm_text == "DELETE"`, keeps credentials/2FA/PIN/preferences), `/restore/sqlite` (SQLite magic-header + `PRAGMA integrity_check` + table checks + safe pool disposal + `sqlite3.backup`), `/restore/json`, legacy `/auth/{status,set-pin,verify,disable}`, `/preferences` (GET/PUT).
+- **Isolated Modules (`/api/credit-cards`, `/api/vehicles`)**:
+  - `/credit-cards`: `/summary` (Active/Closed counts, KPIs, renewal pacing), CRUD `/{id}`, `/point-values`, `/logs` (PUT), `/logs/batch` (Quick-Log Matrix), `/milestones`, `/export-csv`, `/import-csv` (dry-run).
+  - `/vehicles`: CRUD `""` / `/{id}`, `/fuel-logs`, `/fastag-logs`, `/service-visits`, `/accessories`, `/reimbursements`, `/notes`, `/export-csv`, `/fuel-logs/import-csv` (dry-run).
+- **System, Backup & Personal Data (`/api/system`)**: `/backup/sqlite`, `/backup/json`, `/export/my-data`, `/import/my-data` (full FK remapping into `current_user.id`, incl. `recurring_incomes`, `credit_cards`, `vehicles`), `/delete/my-data` (requires `confirm_text == "DELETE"`, keeps credentials/2FA/PIN/preferences), `/restore/sqlite` (SQLite magic-header + `PRAGMA integrity_check` + table checks + safe pool disposal + `sqlite3.backup`), `/restore/json`, legacy `/auth/{status,set-pin,verify,disable}`, `/preferences` (GET/PUT).
 
 ---
 
 ## 6. Frontend Pages, Calculators, GPU/CPU Optimization & PWA (`frontend/`)
 
-- **20 App Router Pages (`src/app/**/page.tsx`)**:
-  `/`, `/login`, `/mutual-funds`, `/mutual-funds/[assetId]`, `/mutual-funds/explore`, `/mutual-funds/harvesting`, `/gold`, `/nps`, `/fixed-deposits` (`/fixed-income` redirects), `/bank-accounts`, `/loans`, `/calculators`, `/goals`, `/nominees`, `/tax`, `/tax/recurring-incomes`, `/fy-snapshots`, `/users` (admin), `/settings`.
+- **24 App Router Pages (`src/app/**/page.tsx`)**:
+  `/`, `/login`, `/mutual-funds`, `/mutual-funds/[assetId]`, `/mutual-funds/explore`, `/mutual-funds/harvesting`, `/gold`, `/nps`, `/fixed-deposits` (`/fixed-income` redirects), `/bank-accounts`, `/loans`, `/calculators`, `/goals`, `/nominees`, `/credit-cards`, `/credit-cards/[id]`, `/vehicles`, `/vehicles/[id]`, `/tax`, `/tax/recurring-incomes`, `/fy-snapshots`, `/users` (admin), `/settings`.
 - **Navigation (`AppShell`)**:
-  - **Desktop (`>= 768px` sidebar)**: `Dashboard` | **Holdings:** `Mutual Funds`, `Gold`, `NPS`, `Fixed Deposits & PPF`, `Bank Accounts` | **Liabilities:** `Loans` | **Other:** `MF Research`, `Calculators`, `Goals`, `Nominee Matrix` | **Tax:** `LTCG Harvesting`, `Tax Center`, `Recurring Incomes`, `FY-Wise Wealth` | **Account:** `Users` (Admin), `Settings`.
+  - **Desktop (`>= 768px` sidebar)**: `Dashboard` | **Holdings:** `Mutual Funds`, `Gold`, `NPS`, `Fixed Deposits & PPF`, `Bank Accounts` | **Liabilities:** `Loans` | **Other:** `MF Research`, `Calculators`, `Goals`, `Nominee Matrix`, `Cards`, `Garage` | **Tax:** `LTCG Harvesting`, `Tax Center`, `Recurring Incomes`, `FY-Wise Wealth` | **Account:** `Users` (Admin), `Settings`.
   - **Mobile/iOS PWA (`< 768px`)**: Fixed safe-area padded bottom tab bar (`Dashboard`, `MF`, `Gold`, `Tax`, `More`) replacing top horizontal nav pills, opening a bottom-sheet `More` drawer with grouped links to all remaining sections plus `Lock App` / `Sign Out`.
 - **FY-Wise Wealth (`/fy-snapshots`)**:
   - Displays XIRR-Implied Portfolio Return (INR) card with timeframe selector (`1Y`, `3Y`, `5Y`, `7Y`, `All Time`, defaulting to `7Y`), showing Window XIRR %, Avg Annual Return (`₹/yr`), and Avg Monthly Return (`₹/mo`), alongside March 31 LOCF charts, YoY decomposition, and Sensex/Nifty 50/India CPI benchmarks.
@@ -229,10 +244,10 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 
 ---
 
-## 7. Automated Test Suite Blueprint (88 Tests Total)
+## 7. Automated Test Suite Blueprint (93 Tests Total)
 
-- **Backend (14 files, 75 tests in `backend/tests/`):**
-  `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_new_features.py` (7), `test_xirr.py` (6), `test_fifo.py` (5), `test_phase2_apis.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
+- **Backend (15 files, 80 tests in `backend/tests/`):**
+  `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_new_features.py` (7), `test_xirr.py` (6), `test_credit_cards_and_vehicles.py` (5), `test_fifo.py` (5), `test_phase2_apis.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
 - **Frontend (2 files, 13 Node test assertions in `frontend/src/lib/`):**
   `calculators.test.mjs` (8 tests covering Lumpsum, SIP, SWP, IDCW, Loan, SWP vs Loan, Buy vs Rent, XIRR) + `format.test.mjs` (5 tests covering `formatINR`, `formatINRCompact`, `getIndianFY`, `formatDateIN`, `isLtcgEligible`).
 - **Verification Commands (Containerized):**

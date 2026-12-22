@@ -7,6 +7,7 @@ import {
   Briefcase,
   Calculator,
   CalendarClock,
+  Car,
   Coins,
   Compass,
   CreditCard,
@@ -78,6 +79,8 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/calculators", label: "Calculators", icon: Calculator },
       { href: "/goals", label: "Goals", icon: Target },
       { href: "/nominees", label: "Nominee Matrix", icon: UserCheck },
+      { href: "/credit-cards", label: "Cards", icon: CreditCard },
+      { href: "/vehicles", label: "Garage", icon: Car },
     ],
   },
   {

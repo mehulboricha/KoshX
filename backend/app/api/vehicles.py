@@ -1,0 +1,850 @@
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import io
+from collections import defaultdict
+from decimal import Decimal
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.deps import get_current_user
+from app.database import get_db
+from app.engine.vehicles import (
+    FuelLogInput,
+    ServiceItemInput,
+    ServiceVisitInput,
+    evaluate_fuel_logs,
+    evaluate_service_intervals,
+    resolve_fuel_math,
+)
+from app.models import (
+    FastagLog,
+    FuelLog,
+    ServiceLineItem,
+    ServiceVisit,
+    User,
+    Vehicle,
+    VehicleAccessory,
+    VehicleNote,
+    VehicleSharedReimbursement,
+)
+
+router = APIRouter(prefix="/vehicles", tags=["vehicles"])
+
+
+class VehicleCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    registration_no: str = Field(..., min_length=1, max_length=30)
+    make: str = Field(..., min_length=1, max_length=60)
+    model: str = Field(..., min_length=1, max_length=60)
+    year: int | None = Field(default=None, ge=1950, le=2100)
+    fuel_type: str = Field(default="PETROL", pattern="^(PETROL|DIESEL|CNG|EV)$")
+    tank_capacity: Decimal | None = Field(default=None, gt=0)
+    purchase_date: dt.date | None = None
+    purchase_odometer: Decimal = Field(default=Decimal("0"), ge=0)
+
+
+class VehicleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    registration_no: str | None = Field(default=None, min_length=1, max_length=30)
+    make: str | None = Field(default=None, min_length=1, max_length=60)
+    model: str | None = Field(default=None, min_length=1, max_length=60)
+    year: int | None = Field(default=None, ge=1950, le=2100)
+    fuel_type: str | None = Field(default=None, pattern="^(PETROL|DIESEL|CNG|EV)$")
+    tank_capacity: Decimal | None = Field(default=None, gt=0)
+    purchase_date: dt.date | None = None
+    purchase_odometer: Decimal | None = Field(default=None, ge=0)
+    is_archived: bool | None = None
+
+
+class FuelLogCreate(BaseModel):
+    date: dt.date
+    odometer: Decimal = Field(..., ge=0)
+    litres: Decimal | None = Field(default=None, gt=0)
+    total_cost: Decimal | None = Field(default=None, gt=0)
+    price_per_litre: Decimal | None = Field(default=None, gt=0)
+    is_full_tank: bool = True
+    missed_previous_fill: bool = False
+    notes: str | None = None
+
+
+class FastagLogCreate(BaseModel):
+    date: dt.date
+    entry_type: str = Field(..., pattern="^(TOLL|PARKING|ANNUAL_PASS|RECHARGE|OTHER)$")
+    description: str = Field(..., min_length=1, max_length=200)
+    amount: Decimal = Field(..., ge=0)
+    pass_expiry_date: dt.date | None = None
+    notes: str | None = None
+
+
+class ServiceItemCreate(BaseModel):
+    component_key: str | None = Field(default=None, max_length=60)
+    item_type: str = Field(
+        default="PART",
+        pattern="^(PART|LABOR|DISCOUNT|POINT_REDEMPTION|INSURANCE_CLAIM|DEDUCTIBLE|INSURANCE_RENEWAL|OTHER)$",
+    )
+    description: str = Field(..., min_length=1, max_length=200)
+    amount: Decimal
+
+
+class ServiceVisitCreate(BaseModel):
+    date: dt.date
+    odometer: Decimal = Field(..., ge=0)
+    title: str = Field(..., min_length=1, max_length=150)
+    workshop: str | None = Field(default=None, max_length=120)
+    notes: str | None = None
+    line_items: list[ServiceItemCreate] = Field(default_factory=list)
+
+
+class AccessoryCreate(BaseModel):
+    item_name: str = Field(..., min_length=1, max_length=150)
+    date: dt.date
+    amount: Decimal = Field(..., ge=0)
+    category: str | None = Field(default=None, max_length=60)
+    notes: str | None = None
+
+
+class ReimbursementCreate(BaseModel):
+    date: dt.date
+    payer_name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=200)
+    amount: Decimal = Field(..., gt=0)
+    notes: str | None = None
+
+
+class VehicleNoteCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=150)
+    content: str = Field(..., min_length=1)
+    tag: str | None = Field(default=None, max_length=40)
+    is_pinned: bool = False
+
+
+class VehicleNoteUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=150)
+    content: str | None = Field(default=None, min_length=1)
+    tag: str | None = Field(default=None, max_length=40)
+    is_pinned: bool | None = None
+
+
+async def _get_owned_vehicle(db: AsyncSession, vehicle_id: int, user_id: int) -> Vehicle:
+    v = await db.get(Vehicle, vehicle_id)
+    if not v or v.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Vehicle not found")
+    return v
+
+
+def _serialize_vehicle(v: Vehicle) -> dict[str, Any]:
+    return {
+        "id": v.id,
+        "name": v.name,
+        "registration_no": v.registration_no,
+        "make": v.make,
+        "model": v.model,
+        "year": v.year,
+        "fuel_type": v.fuel_type,
+        "tank_capacity": float(v.tank_capacity) if v.tank_capacity is not None else None,
+        "purchase_date": v.purchase_date.isoformat() if v.purchase_date else None,
+        "purchase_odometer": float(v.purchase_odometer),
+        "is_archived": v.is_archived,
+    }
+
+
+@router.get("")
+async def list_vehicles(
+    include_archived: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    stmt = select(Vehicle).where(Vehicle.user_id == current_user.id).order_by(Vehicle.id.asc())
+    if not include_archived:
+        stmt = stmt.where(Vehicle.is_archived.is_(False))
+    vehicles = (await db.execute(stmt)).scalars().all()
+    if not vehicles:
+        return {"vehicles": []}
+
+    v_ids = [v.id for v in vehicles]
+    fuels = (await db.execute(select(FuelLog).where(FuelLog.vehicle_id.in_(v_ids)))).scalars().all()
+    fastags = (await db.execute(select(FastagLog).where(FastagLog.vehicle_id.in_(v_ids)))).scalars().all()
+    visits = (await db.execute(select(ServiceVisit).where(ServiceVisit.vehicle_id.in_(v_ids)))).scalars().all()
+    visit_ids = [sv.id for sv in visits] or [-1]
+    svc_items = (await db.execute(select(ServiceLineItem).where(ServiceLineItem.visit_id.in_(visit_ids)))).scalars().all()
+    accs = (await db.execute(select(VehicleAccessory).where(VehicleAccessory.vehicle_id.in_(v_ids)))).scalars().all()
+    reimbs = (
+        await db.execute(select(VehicleSharedReimbursement).where(VehicleSharedReimbursement.vehicle_id.in_(v_ids)))
+    ).scalars().all()
+
+    fuels_by_v: dict[int, list[FuelLog]] = defaultdict(list)
+    for f in fuels:
+        fuels_by_v[f.vehicle_id].append(f)
+    ft_by_v: dict[int, Decimal] = defaultdict(lambda: Decimal("0"))
+    for ft in fastags:
+        ft_by_v[ft.vehicle_id] += Decimal(str(ft.amount))
+    visits_by_v: dict[int, list[ServiceVisit]] = defaultdict(list)
+    visit_to_v: dict[int, int] = {}
+    for sv in visits:
+        visits_by_v[sv.vehicle_id].append(sv)
+        visit_to_v[sv.id] = sv.vehicle_id
+    maint_by_v: dict[int, Decimal] = defaultdict(lambda: Decimal("0"))
+    for it in svc_items:
+        vid = visit_to_v.get(it.visit_id)
+        if vid is not None:
+            maint_by_v[vid] += Decimal(str(it.amount))
+    acc_by_v: dict[int, Decimal] = defaultdict(lambda: Decimal("0"))
+    for a in accs:
+        acc_by_v[a.vehicle_id] += Decimal(str(a.amount))
+    reimb_by_v: dict[int, Decimal] = defaultdict(lambda: Decimal("0"))
+    for rb in reimbs:
+        reimb_by_v[rb.vehicle_id] += Decimal(str(rb.amount))
+
+    out = []
+    for v in vehicles:
+        v_fuels = fuels_by_v.get(v.id, [])
+        v_visits = visits_by_v.get(v.id, [])
+        f_inputs = [
+            FuelLogInput(
+                id=f.id,
+                date=f.date,
+                odometer=Decimal(str(f.odometer)),
+                litres=Decimal(str(f.litres)),
+                total_cost=Decimal(str(f.total_cost)),
+                price_per_litre=Decimal(str(f.price_per_litre)),
+                is_full_tank=f.is_full_tank,
+                missed_previous_fill=f.missed_previous_fill,
+            )
+            for f in v_fuels
+        ]
+        _, f_sums = evaluate_fuel_logs(f_inputs)
+        all_t = f_sums["all_time"][0] if f_sums["all_time"] else None
+
+        odos = [Decimal(str(v.purchase_odometer))]
+        odos.extend(Decimal(str(f.odometer)) for f in v_fuels)
+        odos.extend(Decimal(str(sv.odometer)) for sv in v_visits)
+        live_odo = max(odos)
+        dist = max(Decimal("0"), live_odo - Decimal(str(v.purchase_odometer)))
+
+        fuel_tot = sum((Decimal(str(f.total_cost)) for f in v_fuels), Decimal("0"))
+        gross = fuel_tot + ft_by_v[v.id] + maint_by_v[v.id] + acc_by_v[v.id]
+        net = gross - reimb_by_v[v.id]
+
+        out.append({
+            **_serialize_vehicle(v),
+            "live_odometer": float(round(live_odo, 1)),
+            "distance_driven": float(round(dist, 1)),
+            "weighted_mileage_kmpl": all_t.weighted_mileage_kmpl if all_t else None,
+            "gross_total": float(round(gross, 2)),
+            "net_total": float(round(net, 2)),
+            "gross_ppkm": float(round(gross / dist, 2)) if dist > 0 else None,
+            "net_ppkm": float(round(net / dist, 2)) if dist > 0 else None,
+            "fuel_count": len(v_fuels),
+            "service_count": len(v_visits),
+        })
+
+    return {"vehicles": out}
+
+
+@router.post("", status_code=201)
+async def create_vehicle(
+    payload: VehicleCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = Vehicle(user_id=current_user.id, **payload.model_dump())
+    db.add(v)
+    await db.commit()
+    await db.refresh(v)
+    return _serialize_vehicle(v)
+
+
+@router.get("/{vehicle_id}")
+async def get_vehicle_detail(
+    vehicle_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+
+    fuels = (await db.execute(select(FuelLog).where(FuelLog.vehicle_id == v.id))).scalars().all()
+    fastags = (
+        await db.execute(select(FastagLog).where(FastagLog.vehicle_id == v.id).order_by(desc(FastagLog.date), desc(FastagLog.id)))
+    ).scalars().all()
+    visits = (
+        await db.execute(select(ServiceVisit).where(ServiceVisit.vehicle_id == v.id).order_by(desc(ServiceVisit.date), desc(ServiceVisit.id)))
+    ).scalars().all()
+    visit_ids = [sv.id for sv in visits] or [-1]
+    svc_items = (await db.execute(select(ServiceLineItem).where(ServiceLineItem.visit_id.in_(visit_ids)))).scalars().all()
+    accs = (
+        await db.execute(select(VehicleAccessory).where(VehicleAccessory.vehicle_id == v.id).order_by(desc(VehicleAccessory.date), desc(VehicleAccessory.id)))
+    ).scalars().all()
+    reimbs = (
+        await db.execute(
+            select(VehicleSharedReimbursement)
+            .where(VehicleSharedReimbursement.vehicle_id == v.id)
+            .order_by(desc(VehicleSharedReimbursement.date), desc(VehicleSharedReimbursement.id))
+        )
+    ).scalars().all()
+    notes = (
+        await db.execute(
+            select(VehicleNote)
+            .where(VehicleNote.vehicle_id == v.id)
+            .order_by(desc(VehicleNote.is_pinned), desc(VehicleNote.updated_at))
+        )
+    ).scalars().all()
+
+    f_inputs = [
+        FuelLogInput(
+            id=f.id,
+            date=f.date,
+            odometer=Decimal(str(f.odometer)),
+            litres=Decimal(str(f.litres)),
+            total_cost=Decimal(str(f.total_cost)),
+            price_per_litre=Decimal(str(f.price_per_litre)),
+            is_full_tank=f.is_full_tank,
+            missed_previous_fill=f.missed_previous_fill,
+        )
+        for f in fuels
+    ]
+    eval_rows, fuel_summaries = evaluate_fuel_logs(f_inputs)
+    notes_by_fuel_id = {f.id: f.notes for f in fuels}
+
+    monthly_chart_map: dict[str, dict[str, float]] = defaultdict(
+        lambda: {"distance_km": 0.0, "litres": 0.0, "cost": 0.0}
+    )
+    for er in eval_rows:
+        ym = er.date.strftime("%Y-%m")
+        monthly_chart_map[ym]["distance_km"] += float(er.distance_km or 0)
+        monthly_chart_map[ym]["litres"] += float(er.litres)
+        monthly_chart_map[ym]["cost"] += float(er.total_cost)
+
+    monthly_chart = []
+    for ym in sorted(monthly_chart_map.keys()):
+        m = monthly_chart_map[ym]
+        monthly_chart.append({
+            "year_month": ym,
+            "distance_km": round(m["distance_km"], 1),
+            "litres": round(m["litres"], 2),
+            "cost": round(m["cost"], 2),
+            "mileage_kmpl": round(m["distance_km"] / m["litres"], 2) if m["litres"] > 0 and m["distance_km"] > 0 else None,
+        })
+
+    # Service intervals
+    sv_inputs = [ServiceVisitInput(id=sv.id, date=sv.date, odometer=Decimal(str(sv.odometer))) for sv in visits]
+    si_inputs = [
+        ServiceItemInput(
+            id=it.id,
+            visit_id=it.visit_id,
+            component_key=it.component_key,
+            item_type=it.item_type,
+            description=it.description,
+            amount=Decimal(str(it.amount)),
+        )
+        for it in svc_items
+    ]
+    intervals = evaluate_service_intervals(sv_inputs, si_inputs)
+    items_by_visit: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    maint_total = Decimal("0")
+    for it in svc_items:
+        maint_total += Decimal(str(it.amount))
+        occ = intervals.get(it.id)
+        items_by_visit[it.visit_id].append({
+            "id": it.id,
+            "component_key": it.component_key,
+            "item_type": it.item_type,
+            "description": it.description,
+            "amount": float(it.amount),
+            "occurrence_no": occ.occurrence_no if occ else None,
+            "km_since_prev": float(occ.km_since_prev) if occ and occ.km_since_prev is not None else None,
+            "days_since_prev": occ.days_since_prev if occ else None,
+        })
+
+    odos = [Decimal(str(v.purchase_odometer))]
+    odos.extend(Decimal(str(f.odometer)) for f in fuels)
+    odos.extend(Decimal(str(sv.odometer)) for sv in visits)
+    live_odo = max(odos)
+    dist_driven = max(Decimal("0"), live_odo - Decimal(str(v.purchase_odometer)))
+
+    fuel_total = sum((Decimal(str(f.total_cost)) for f in fuels), Decimal("0"))
+    fastag_total = sum((Decimal(str(ft.amount)) for ft in fastags), Decimal("0"))
+    acc_total = sum((Decimal(str(a.amount)) for a in accs), Decimal("0"))
+    reimb_total = sum((Decimal(str(rb.amount)) for rb in reimbs), Decimal("0"))
+    gross_total = fuel_total + fastag_total + maint_total + acc_total
+    net_total = gross_total - reimb_total
+
+    return {
+        "vehicle": _serialize_vehicle(v),
+        "live_odometer": float(round(live_odo, 1)),
+        "distance_driven": float(round(dist_driven, 1)),
+        "totals": {
+            "fuel_total": float(round(fuel_total, 2)),
+            "fastag_total": float(round(fastag_total, 2)),
+            "maintenance_total": float(round(maint_total, 2)),
+            "accessories_total": float(round(acc_total, 2)),
+            "gross_total": float(round(gross_total, 2)),
+            "reimbursements_total": float(round(reimb_total, 2)),
+            "net_total": float(round(net_total, 2)),
+            "gross_ppkm": float(round(gross_total / dist_driven, 2)) if dist_driven > 0 else None,
+            "net_ppkm": float(round(net_total / dist_driven, 2)) if dist_driven > 0 else None,
+        },
+        "fuel_summaries": {
+            k: [
+                {
+                    "label": b.label,
+                    "total_distance_km": b.total_distance_km,
+                    "total_litres": b.total_litres,
+                    "total_cost": b.total_cost,
+                    "weighted_mileage_kmpl": b.weighted_mileage_kmpl,
+                    "cost_per_km": b.cost_per_km,
+                }
+                for b in buckets
+            ]
+            for k, buckets in fuel_summaries.items()
+        },
+        "monthly_chart": monthly_chart,
+        "fuel_logs": [
+            {
+                "id": er.id,
+                "date": er.date.isoformat(),
+                "odometer": float(er.odometer),
+                "litres": float(er.litres),
+                "total_cost": float(er.total_cost),
+                "price_per_litre": float(er.price_per_litre),
+                "is_full_tank": er.is_full_tank,
+                "missed_previous_fill": er.missed_previous_fill,
+                "distance_km": float(er.distance_km) if er.distance_km is not None else None,
+                "mileage_kmpl": er.mileage_kmpl,
+                "cost_per_km": er.cost_per_km,
+                "fy": er.fy,
+                "year": er.year,
+                "notes": notes_by_fuel_id.get(er.id),
+            }
+            for er in reversed(eval_rows)
+        ],
+        "fastag_logs": [
+            {
+                "id": ft.id,
+                "date": ft.date.isoformat(),
+                "entry_type": ft.entry_type,
+                "description": ft.description,
+                "amount": float(ft.amount),
+                "pass_expiry_date": ft.pass_expiry_date.isoformat() if ft.pass_expiry_date else None,
+                "notes": ft.notes,
+            }
+            for ft in fastags
+        ],
+        "service_visits": [
+            {
+                "id": sv.id,
+                "date": sv.date.isoformat(),
+                "odometer": float(sv.odometer),
+                "title": sv.title,
+                "workshop": sv.workshop,
+                "notes": sv.notes,
+                "visit_total": round(sum(i["amount"] for i in items_by_visit.get(sv.id, [])), 2),
+                "line_items": items_by_visit.get(sv.id, []),
+            }
+            for sv in visits
+        ],
+        "accessories": [
+            {
+                "id": a.id,
+                "item_name": a.item_name,
+                "date": a.date.isoformat(),
+                "amount": float(a.amount),
+                "category": a.category,
+                "notes": a.notes,
+            }
+            for a in accs
+        ],
+        "reimbursements": [
+            {
+                "id": rb.id,
+                "date": rb.date.isoformat(),
+                "payer_name": rb.payer_name,
+                "description": rb.description,
+                "amount": float(rb.amount),
+                "notes": rb.notes,
+            }
+            for rb in reimbs
+        ],
+        "notes": [
+            {
+                "id": n.id,
+                "title": n.title,
+                "content": n.content,
+                "tag": n.tag,
+                "is_pinned": n.is_pinned,
+                "updated_at": n.updated_at.isoformat(),
+            }
+            for n in notes
+        ],
+    }
+
+
+@router.patch("/{vehicle_id}")
+async def update_vehicle(
+    vehicle_id: int,
+    payload: VehicleUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    for k, val in payload.model_dump(exclude_unset=True).items():
+        setattr(v, k, val)
+    await db.commit()
+    await db.refresh(v)
+    return _serialize_vehicle(v)
+
+
+@router.delete("/{vehicle_id}", status_code=204)
+async def delete_vehicle(
+    vehicle_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    await db.delete(v)
+    await db.commit()
+
+
+@router.post("/{vehicle_id}/fuel-logs", status_code=201)
+async def add_fuel_log(
+    vehicle_id: int,
+    payload: FuelLogCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    try:
+        tot_cost, litres, ppl = resolve_fuel_math(
+            total_cost=payload.total_cost,
+            litres=payload.litres,
+            price_per_litre=payload.price_per_litre,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    warnings: list[str] = []
+    prev_logs = (
+        await db.execute(select(FuelLog).where(FuelLog.vehicle_id == v.id, FuelLog.date <= payload.date))
+    ).scalars().all()
+    if prev_logs:
+        max_prev_odo = max(Decimal(str(p.odometer)) for p in prev_logs)
+        if payload.odometer <= max_prev_odo:
+            warnings.append(f"Odometer ({payload.odometer}) is not greater than previous reading ({max_prev_odo}).")
+    if v.tank_capacity is not None and litres > Decimal(str(v.tank_capacity)):
+        warnings.append(f"Litres ({litres}) exceeds tank capacity ({v.tank_capacity} L).")
+
+    row = FuelLog(
+        vehicle_id=v.id,
+        date=payload.date,
+        odometer=payload.odometer,
+        litres=litres,
+        total_cost=tot_cost,
+        price_per_litre=ppl,
+        is_full_tank=payload.is_full_tank,
+        missed_previous_fill=payload.missed_previous_fill,
+        notes=payload.notes,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id, "warnings": warnings}
+
+
+@router.delete("/{vehicle_id}/fuel-logs/{log_id}", status_code=204)
+async def delete_fuel_log(
+    vehicle_id: int,
+    log_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(FuelLog, log_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Fuel log not found")
+    await db.delete(row)
+    await db.commit()
+
+
+@router.post("/{vehicle_id}/fastag-logs", status_code=201)
+async def add_fastag_log(
+    vehicle_id: int,
+    payload: FastagLogCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = FastagLog(vehicle_id=v.id, **payload.model_dump())
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.delete("/{vehicle_id}/fastag-logs/{log_id}", status_code=204)
+async def delete_fastag_log(
+    vehicle_id: int,
+    log_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(FastagLog, log_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="FASTag log not found")
+    await db.delete(row)
+    await db.commit()
+
+
+@router.post("/{vehicle_id}/service-visits", status_code=201)
+async def add_service_visit(
+    vehicle_id: int,
+    payload: ServiceVisitCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    visit = ServiceVisit(
+        vehicle_id=v.id,
+        date=payload.date,
+        odometer=payload.odometer,
+        title=payload.title,
+        workshop=payload.workshop,
+        notes=payload.notes,
+    )
+    db.add(visit)
+    await db.flush()
+    for item in payload.line_items:
+        db.add(
+            ServiceLineItem(
+                visit_id=visit.id,
+                component_key=(item.component_key or "").strip().lower() or None,
+                item_type=item.item_type,
+                description=item.description,
+                amount=item.amount,
+            )
+        )
+    await db.commit()
+    await db.refresh(visit)
+    return {"id": visit.id}
+
+
+@router.delete("/{vehicle_id}/service-visits/{visit_id}", status_code=204)
+async def delete_service_visit(
+    vehicle_id: int,
+    visit_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(ServiceVisit, visit_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Service visit not found")
+    await db.delete(row)
+    await db.commit()
+
+
+@router.post("/{vehicle_id}/accessories", status_code=201)
+async def add_accessory(
+    vehicle_id: int,
+    payload: AccessoryCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = VehicleAccessory(vehicle_id=v.id, **payload.model_dump())
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.delete("/{vehicle_id}/accessories/{acc_id}", status_code=204)
+async def delete_accessory(
+    vehicle_id: int,
+    acc_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleAccessory, acc_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Accessory not found")
+    await db.delete(row)
+    await db.commit()
+
+
+@router.post("/{vehicle_id}/reimbursements", status_code=201)
+async def add_reimbursement(
+    vehicle_id: int,
+    payload: ReimbursementCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = VehicleSharedReimbursement(vehicle_id=v.id, **payload.model_dump())
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.delete("/{vehicle_id}/reimbursements/{reimb_id}", status_code=204)
+async def delete_reimbursement(
+    vehicle_id: int,
+    reimb_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleSharedReimbursement, reimb_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Reimbursement not found")
+    await db.delete(row)
+    await db.commit()
+
+
+@router.post("/{vehicle_id}/notes", status_code=201)
+async def add_vehicle_note(
+    vehicle_id: int,
+    payload: VehicleNoteCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = VehicleNote(vehicle_id=v.id, **payload.model_dump())
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.patch("/{vehicle_id}/notes/{note_id}")
+async def update_vehicle_note(
+    vehicle_id: int,
+    note_id: int,
+    payload: VehicleNoteUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleNote, note_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Note not found")
+    for k, val in payload.model_dump(exclude_unset=True).items():
+        setattr(row, k, val)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.delete("/{vehicle_id}/notes/{note_id}", status_code=204)
+async def delete_vehicle_note(
+    vehicle_id: int,
+    note_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleNote, note_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Note not found")
+    await db.delete(row)
+    await db.commit()
+
+
+@router.get("/{vehicle_id}/export-csv")
+async def export_vehicle_fuel_csv(
+    vehicle_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    fuels = (
+        await db.execute(select(FuelLog).where(FuelLog.vehicle_id == v.id).order_by(FuelLog.date.asc(), FuelLog.odometer.asc()))
+    ).scalars().all()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(["date", "odometer", "litres", "total_cost", "price_per_litre", "is_full_tank", "missed_previous_fill", "notes"])
+    for f in fuels:
+        writer.writerow([
+            f.date.isoformat(),
+            float(f.odometer),
+            float(f.litres),
+            float(f.total_cost),
+            float(f.price_per_litre),
+            f.is_full_tank,
+            f.missed_previous_fill,
+            f.notes or "",
+        ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{v.registration_no}-fuel.csv"'},
+    )
+
+
+@router.post("/{vehicle_id}/fuel-logs/import-csv")
+async def import_vehicle_fuel_csv(
+    vehicle_id: int,
+    file: UploadFile = File(...),
+    dry_run: bool = Form(default=True),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    raw = (await file.read()).decode("utf-8-sig", errors="replace")
+    reader = csv.DictReader(io.StringIO(raw))
+
+    def _opt_dec(val: str | None) -> Decimal | None:
+        s = (val or "").strip().replace(",", "")
+        return Decimal(s) if s else None
+
+    preview: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for idx, row in enumerate(reader, start=2):
+        try:
+            d = dt.date.fromisoformat((row.get("date") or "").strip())
+            odo = Decimal((row.get("odometer") or "").strip().replace(",", ""))
+            tot, lts, ppl = resolve_fuel_math(
+                total_cost=_opt_dec(row.get("total_cost")),
+                litres=_opt_dec(row.get("litres")),
+                price_per_litre=_opt_dec(row.get("price_per_litre")),
+            )
+            full = str(row.get("is_full_tank") or "true").strip().lower() not in {"false", "0", "no"}
+            missed = str(row.get("missed_previous_fill") or "false").strip().lower() in {"true", "1", "yes"}
+            preview.append({
+                "date": d,
+                "odometer": odo,
+                "litres": lts,
+                "total_cost": tot,
+                "price_per_litre": ppl,
+                "is_full_tank": full,
+                "missed_previous_fill": missed,
+                "notes": (row.get("notes") or "").strip() or None,
+            })
+        except Exception as exc:
+            errors.append(f"Row {idx}: {exc}")
+
+    if not dry_run and preview:
+        for p in preview:
+            db.add(FuelLog(vehicle_id=v.id, **p))
+        await db.commit()
+
+    return {
+        "dry_run": dry_run,
+        "parsed_count": len(preview),
+        "errors": errors,
+        "preview": [
+            {
+                **{k: (float(val) if isinstance(val, Decimal) else val.isoformat() if isinstance(val, dt.date) else val) for k, val in p.items()}
+            }
+            for p in preview[:20]
+        ],
+    }

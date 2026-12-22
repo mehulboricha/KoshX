@@ -17,6 +17,7 @@ from app.api import (
     auth_router,
     cas_router,
     core_router,
+    credit_cards_router,
     gold_router,
     health_router,
     mf_research_router,
@@ -25,6 +26,7 @@ from app.api import (
     sync_router,
     system_router,
     tax_router,
+    vehicles_router,
     wealth_router,
 )
 from app.api.system import SESSION_COOKIE_NAME, run_automated_nightly_backup, verify_session_token
@@ -228,6 +230,8 @@ def create_app() -> FastAPI:
         gold_router,
         wealth_router,
         tax_router,
+        credit_cards_router,
+        vehicles_router,
         action_center_router,
         system_router,
     ):

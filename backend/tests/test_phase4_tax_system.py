@@ -146,7 +146,7 @@ async def test_phase4_tax_action_center_backup_and_pin(db_session: AsyncSession)
         diff_admin_backup["tables"]["users"] = [
             {**u, "id": u["id"] + 100} for u in diff_admin_backup["tables"]["users"]
         ]
-        for tbl_name in ("holders", "goals", "mf_watchlist"):
+        for tbl_name in ("holders", "goals", "mf_watchlist", "credit_cards", "vehicles"):
             for r in diff_admin_backup["tables"].get(tbl_name, []):
                 if r.get("user_id") is not None:
                     r["user_id"] = r["user_id"] + 100
@@ -166,7 +166,7 @@ async def test_phase4_tax_action_center_backup_and_pin(db_session: AsyncSession)
             {**u, "id": u["id"] + 200, "email": f"other-{u['email']}"}
             for u in diff_email_backup["tables"]["users"]
         ]
-        for tbl_name in ("holders", "goals", "mf_watchlist"):
+        for tbl_name in ("holders", "goals", "mf_watchlist", "credit_cards", "vehicles"):
             for r in diff_email_backup["tables"].get(tbl_name, []):
                 if r.get("user_id") is not None:
                     r["user_id"] = r["user_id"] + 200

@@ -256,6 +256,28 @@ async def ensure_default_admin_user(db: AsyncSession) -> User | None:
 
     user_count = int((await db.execute(select(func.count(User.id)))).scalar() or 0)
     if user_count > 0:
+        demo_exists = (await db.execute(select(User.id).where(User.email == "demo"))).scalar_one_or_none()
+        if demo_exists is None:
+            demo_user = User(
+                email="demo",
+                name="Demo Family",
+                password_hash=hash_password("demo"),
+                role="USER",
+                is_active=True,
+            )
+            db.add(demo_user)
+            await db.flush()
+            db.add(
+                AuditLog(
+                    actor_user_id=demo_user.id,
+                    actor_email=demo_user.email,
+                    action="DEFAULT_DEMO_SEEDED",
+                    details="Recreated missing demo account on startup",
+                )
+            )
+            await db.commit()
+            await seed_demo_family_data(db, user_id=demo_user.id)
+            await ensure_valuation_cache(db)
         return None
     admin = User(
         email=settings.default_admin_email.strip().lower(),

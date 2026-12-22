@@ -1,6 +1,12 @@
 from app.models.asset import Asset, PriceHistory
 from app.models.base import Base
 from app.models.cache import AppSetting, DailyValuationCache, ResponseCacheEntry, SyncLog
+from app.models.credit_card import (
+    CreditCard,
+    CreditCardMilestone,
+    CreditCardMonthlyLog,
+    CreditCardPointValueHistory,
+)
 from app.models.fixed_income import (
     BankAccount,
     FixedDeposit,
@@ -20,6 +26,16 @@ from app.models.ledger import CasTypeRule, Transaction
 from app.models.research import MfCatalog, MfWatchlist
 from app.models.tax import FyTaxRule, RecurringIncome, TaxManualIncome, TaxPaid
 from app.models.user import AuditLog, User
+from app.models.vehicle import (
+    FastagLog,
+    FuelLog,
+    ServiceLineItem,
+    ServiceVisit,
+    Vehicle,
+    VehicleAccessory,
+    VehicleNote,
+    VehicleSharedReimbursement,
+)
 
 __all__ = [
     "AppSetting",
@@ -28,8 +44,14 @@ __all__ = [
     "BankAccount",
     "Base",
     "CasTypeRule",
+    "CreditCard",
+    "CreditCardMilestone",
+    "CreditCardMonthlyLog",
+    "CreditCardPointValueHistory",
     "DailyValuationCache",
+    "FastagLog",
     "FixedDeposit",
+    "FuelLog",
     "FyTaxRule",
     "Goal",
     "GoalAllocation",
@@ -47,9 +69,15 @@ __all__ = [
     "PriceHistory",
     "RecurringIncome",
     "ResponseCacheEntry",
+    "ServiceLineItem",
+    "ServiceVisit",
     "SyncLog",
     "TaxManualIncome",
     "TaxPaid",
     "Transaction",
     "User",
+    "Vehicle",
+    "VehicleAccessory",
+    "VehicleNote",
+    "VehicleSharedReimbursement",
 ]

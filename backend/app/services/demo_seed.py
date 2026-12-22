@@ -4,6 +4,7 @@ import math
 from datetime import date, timedelta
 from decimal import Decimal
 
+from dateutil.relativedelta import relativedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -11,7 +12,13 @@ from app.engine.tax_rules import get_fy, today_ist
 from app.models import (
     Asset,
     BankAccount,
+    CreditCard,
+    CreditCardMilestone,
+    CreditCardMonthlyLog,
+    CreditCardPointValueHistory,
+    FastagLog,
     FixedDeposit,
+    FuelLog,
     Goal,
     GoalAllocation,
     Holder,
@@ -24,9 +31,16 @@ from app.models import (
     PpfEpfAccount,
     PpfEpfLedger,
     PriceHistory,
+    RecurringIncome,
+    ServiceLineItem,
+    ServiceVisit,
     TaxManualIncome,
     TaxPaid,
     Transaction,
+    Vehicle,
+    VehicleAccessory,
+    VehicleNote,
+    VehicleSharedReimbursement,
 )
 from app.services.defaults import ensure_default_cas_rules
 
@@ -396,6 +410,217 @@ async def seed_demo_family_data(db: AsyncSession, user_id: int = 1) -> dict:
     await db.flush()
     db.add(GoalAllocation(goal_id=g1.id, allocation_type="ASSET_FOLIO", holder_id=h1.id, asset_id=ppfas.id, folio_or_ref="10293847", allocation_pct=Decimal("100")))
     db.add(GoalAllocation(goal_id=g1.id, allocation_type="PPF_EPF", ppf_epf_account_id=ppf1.id, allocation_pct=Decimal("100")))
+
+    # Recurring Incomes (starting current FY so historical FY tests stay isolated)
+    db.add_all([
+        RecurringIncome(
+            holder_id=h1.id,
+            title="Flat 402 Rental Income",
+            income_type="RENT",
+            frequency="MONTHLY",
+            amount=Decimal("28000"),
+            start_date=date(today.year, 4, 1),
+            is_active=True,
+            notes="2BHK let-out apartment (30% Sec 24a deduction applies)",
+        ),
+        RecurringIncome(
+            holder_id=h2.id,
+            title="Retainer Consulting Income",
+            income_type="OTHER_INCOME",
+            frequency="QUARTERLY",
+            amount=Decimal("45000"),
+            start_date=date(today.year, 4, 1),
+            is_active=True,
+        ),
+    ])
+
+    # Credit Cards ("Cards" — isolated from Net Worth & Tax)
+    cc1 = CreditCard(
+        user_id=user_id,
+        holder_id=h1.id,
+        name="HDFC Regalia Gold",
+        issuer_bank="HDFC Bank",
+        network="VISA",
+        last_4_digits="4821",
+        issuance_or_renewal_date=date(today.year - 2, 11, 15),
+        statement_day=12,
+        due_day=2,
+        is_ltf=False,
+        annual_fee=Decimal("2500"),
+        include_gst_on_fee=True,
+        annual_waiver_target=Decimal("400000"),
+        primary_reward_name="Reward Points",
+        primary_point_value_inr=Decimal("0.50"),
+        card_color="amber",
+        notes="5X on Marks & Spencer / Myntra / Reliance Digital",
+    )
+    cc2 = CreditCard(
+        user_id=user_id,
+        holder_id=h1.id,
+        name="BoB HPCL Energise",
+        issuer_bank="Bank of Baroda",
+        network="RUPAY",
+        last_4_digits="4860",
+        issuance_or_renewal_date=date(today.year - 2, 12, 27),
+        statement_day=18,
+        due_day=6,
+        is_ltf=False,
+        annual_fee=Decimal("499"),
+        include_gst_on_fee=True,
+        annual_waiver_target=Decimal("50000"),
+        primary_reward_name="Reward Points",
+        primary_point_value_inr=Decimal("0.25"),
+        secondary_reward_name="Happy Coins",
+        secondary_point_value_inr=Decimal("0.25"),
+        card_color="emerald",
+        notes="24 RP / ₹150 on HPCL Fuel + 2% Happy Coins",
+    )
+    cc3 = CreditCard(
+        user_id=user_id,
+        holder_id=h2.id,
+        name="Amazon Pay ICICI",
+        issuer_bank="ICICI Bank",
+        network="VISA",
+        last_4_digits="9014",
+        issuance_or_renewal_date=date(today.year - 3, 5, 10),
+        is_ltf=True,
+        annual_fee=Decimal("0"),
+        include_gst_on_fee=False,
+        primary_reward_name="Amazon Pay Balance",
+        primary_point_value_inr=Decimal("1.00"),
+        card_color="blue",
+        notes="5% unlimited cashback for Prime members",
+    )
+    cc4 = CreditCard(
+        user_id=user_id,
+        holder_id=h1.id,
+        name="Axis Flipkart (Closed)",
+        issuer_bank="Axis Bank",
+        network="MASTERCARD",
+        last_4_digits="3319",
+        issuance_or_renewal_date=date(today.year - 4, 3, 1),
+        is_ltf=False,
+        annual_fee=Decimal("500"),
+        include_gst_on_fee=True,
+        primary_reward_name="Cashback",
+        primary_point_value_inr=Decimal("1.00"),
+        status="CLOSED",
+        closed_date=today - timedelta(days=120),
+        closed_reason="Devalued airport lounge benefits",
+        card_color="rose",
+    )
+    db.add_all([cc1, cc2, cc3, cc4])
+    await db.flush()
+
+    db.add(
+        CreditCardPointValueHistory(
+            card_id=cc1.id,
+            currency_slot="PRIMARY",
+            value_inr=Decimal("0.50"),
+            effective_from_month=(today - relativedelta(months=12)).strftime("%Y-%m"),
+        )
+    )
+    db.add(
+        CreditCardMilestone(
+            card_id=cc1.id,
+            label="Quarterly Flight Voucher",
+            target_spend=Decimal("150000"),
+            period_type="QUARTER",
+            reward_description="₹1,500 Marriott / Flight Voucher",
+        )
+    )
+    db.add(
+        CreditCardMilestone(
+            card_id=cc1.id,
+            label="Annual Fee Waiver",
+            target_spend=Decimal("400000"),
+            period_type="MEMBERSHIP_YEAR",
+            reward_description="Waives ₹2,950 renewal fee",
+        )
+    )
+    for m_off in range(11, -1, -1):
+        ym = (today - relativedelta(months=m_off)).strftime("%Y-%m")
+        db.add_all([
+            CreditCardMonthlyLog(
+                card_id=cc1.id,
+                year_month=ym,
+                total_debits=Decimal(str(32000 + (m_off % 4) * 6500)),
+                reward_points_earned=Decimal(str(2100 + (m_off % 3) * 450)),
+                reward_points_given_to_friends=Decimal("200") if m_off % 3 == 0 else Decimal("0"),
+                annual_fee_charged_inr=Decimal("0"),
+            ),
+            CreditCardMonthlyLog(
+                card_id=cc2.id,
+                year_month=ym,
+                total_debits=Decimal(str(6500 + (m_off % 3) * 1200)),
+                reward_points_earned=Decimal(str(950 + (m_off % 2) * 200)),
+                secondary_coins_earned=Decimal(str(320 + (m_off % 3) * 80)),
+                cashback_earned_inr=Decimal("75") if m_off % 2 == 0 else Decimal("0"),
+            ),
+            CreditCardMonthlyLog(
+                card_id=cc3.id,
+                year_month=ym,
+                total_debits=Decimal(str(14000 + (m_off % 5) * 2500)),
+                cashback_earned_inr=Decimal(str(560 + (m_off % 4) * 110)),
+            ),
+        ])
+
+    # Vehicles ("Garage" — isolated from Net Worth & Action Center)
+    v1 = Vehicle(
+        user_id=user_id,
+        name="City Hybrid",
+        registration_no="MH12DE4321",
+        make="Honda",
+        model="City e:HEV ZX",
+        year=today.year - 2,
+        fuel_type="PETROL",
+        tank_capacity=Decimal("40"),
+        purchase_date=today - timedelta(days=540),
+        purchase_odometer=Decimal("1200"),
+    )
+    v2 = Vehicle(
+        user_id=user_id,
+        name="Classic 350",
+        registration_no="MH12XY7890",
+        make="Royal Enfield",
+        model="Classic 350 Signals",
+        year=today.year - 3,
+        fuel_type="PETROL",
+        tank_capacity=Decimal("13"),
+        purchase_date=today - timedelta(days=800),
+        purchase_odometer=Decimal("500"),
+    )
+    db.add_all([v1, v2])
+    await db.flush()
+
+    db.add_all([
+        FuelLog(vehicle_id=v1.id, date=today - timedelta(days=120), odometer=Decimal("14200"), litres=Decimal("32.5"), total_cost=Decimal("3380"), price_per_litre=Decimal("104.00"), is_full_tank=True),
+        FuelLog(vehicle_id=v1.id, date=today - timedelta(days=90), odometer=Decimal("15010"), litres=Decimal("33.0"), total_cost=Decimal("3432"), price_per_litre=Decimal("104.00"), is_full_tank=True),
+        FuelLog(vehicle_id=v1.id, date=today - timedelta(days=60), odometer=Decimal("15420"), litres=Decimal("15.0"), total_cost=Decimal("1560"), price_per_litre=Decimal("104.00"), is_full_tank=False),
+        FuelLog(vehicle_id=v1.id, date=today - timedelta(days=30), odometer=Decimal("15890"), litres=Decimal("20.5"), total_cost=Decimal("2132"), price_per_litre=Decimal("104.00"), is_full_tank=True),
+        FuelLog(vehicle_id=v1.id, date=today - timedelta(days=7), odometer=Decimal("16680"), litres=Decimal("31.8"), total_cost=Decimal("3307.20"), price_per_litre=Decimal("104.00"), is_full_tank=True),
+        FuelLog(vehicle_id=v2.id, date=today - timedelta(days=45), odometer=Decimal("8200"), litres=Decimal("9.5"), total_cost=Decimal("988"), price_per_litre=Decimal("104.00"), is_full_tank=True),
+        FuelLog(vehicle_id=v2.id, date=today - timedelta(days=10), odometer=Decimal("8560"), litres=Decimal("10.0"), total_cost=Decimal("1040"), price_per_litre=Decimal("104.00"), is_full_tank=True),
+    ])
+    db.add_all([
+        FastagLog(vehicle_id=v1.id, date=today - timedelta(days=40), entry_type="TOLL", description="Mumbai-Pune Expressway", amount=Decimal("320")),
+        FastagLog(vehicle_id=v1.id, date=today - timedelta(days=14), entry_type="PARKING", description="Terminal 2 Airport Parking", amount=Decimal("450")),
+    ])
+    sv1 = ServiceVisit(vehicle_id=v1.id, date=today - timedelta(days=200), odometer=Decimal("10150"), title="10,000 km Periodic Service", workshop="Apex Honda Service")
+    sv2 = ServiceVisit(vehicle_id=v1.id, date=today - timedelta(days=25), odometer=Decimal("16100"), title="20,000 km Major Service", workshop="Apex Honda Service")
+    db.add_all([sv1, sv2])
+    await db.flush()
+    db.add_all([
+        ServiceLineItem(visit_id=sv1.id, component_key="engine_oil", item_type="PART", description="Honda 0W-20 Synthetic Oil", amount=Decimal("2650")),
+        ServiceLineItem(visit_id=sv1.id, component_key="oil_filter", item_type="PART", description="Oil Filter", amount=Decimal("380")),
+        ServiceLineItem(visit_id=sv2.id, component_key="engine_oil", item_type="PART", description="Honda 0W-20 Synthetic Oil", amount=Decimal("2790")),
+        ServiceLineItem(visit_id=sv2.id, component_key="cabin_filter", item_type="PART", description="HEPA Cabin Filter", amount=Decimal("890")),
+        ServiceLineItem(visit_id=sv2.id, item_type="LABOR", description="Periodic Service Labor", amount=Decimal("1950")),
+        ServiceLineItem(visit_id=sv2.id, item_type="DISCOUNT", description="Honda Care Loyalty Discount", amount=Decimal("-500")),
+    ])
+    db.add(VehicleAccessory(vehicle_id=v1.id, item_name="70mai A500S Dual Dashcam", date=today - timedelta(days=300), amount=Decimal("11499"), category="Electronics"))
+    db.add(VehicleSharedReimbursement(vehicle_id=v1.id, date=today - timedelta(days=28), payer_name="Rohan & Kabir", description="Lonavala Weekend Drive", amount=Decimal("1800")))
+    db.add(VehicleNote(vehicle_id=v1.id, title="Infotainment Firmware & Tyre Pressure", tag="Firmware", is_pinned=True, content="Firmware: 80TA_08_10\nCold Tyre Pressure: 33 PSI Front / 32 PSI Rear"))
 
     await db.commit()
     return {"seeded": True, "holders": [h1.name, h2.name], "transactions": len(txs)}

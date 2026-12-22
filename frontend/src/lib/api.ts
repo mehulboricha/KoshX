@@ -2166,3 +2166,402 @@ export const saveUserPreferences = (preferences: Partial<UserUiPreferences>) =>
     method: "PUT",
     body: JSON.stringify({ preferences }),
   });
+
+// --- Credit Cards ("Cards" — strictly isolated from Net Worth & Tax) ---
+export interface CreditCardPacing {
+  cycle_start: string;
+  cycle_end: string;
+  cycle_start_ym: string;
+  cycle_end_ym: string;
+  current_cycle_spend: number;
+  remaining_waiver_spend: number;
+  months_remaining: number;
+  required_monthly_spend: number;
+  effective_annual_fee_inr: number;
+  status_badge: "LTF" | "WAIVER_HIT" | "ON_TRACK" | "ACTION_NEEDED" | "CLOSED";
+}
+
+export interface CreditCardItem {
+  id: number;
+  holder_id: number | null;
+  holder_name: string | null;
+  name: string;
+  issuer_bank: string;
+  network: "VISA" | "MASTERCARD" | "RUPAY" | "AMEX" | "DINERS" | "OTHER";
+  last_4_digits: string;
+  issuance_or_renewal_date: string;
+  statement_day: number | null;
+  due_day: number | null;
+  is_ltf: boolean;
+  annual_fee: number;
+  include_gst_on_fee: boolean;
+  annual_waiver_target: number | null;
+  primary_reward_name: string;
+  primary_point_value_inr: number;
+  secondary_reward_name: string | null;
+  secondary_point_value_inr: number | null;
+  status: "ACTIVE" | "CLOSED";
+  closed_date: string | null;
+  closed_reason: string | null;
+  notes: string | null;
+  card_color: string | null;
+  pacing: CreditCardPacing;
+  all_time_spend: number;
+  all_time_gross_reward_inr: number;
+  all_time_friend_giveaway_inr: number;
+  all_time_fees_inr: number;
+  all_time_net_reward_inr: number;
+  all_time_arr_pct: number;
+  current_cycle_arr_pct: number;
+  latest_log_month: string | null;
+}
+
+export interface CreditCardsSummaryResponse {
+  counts: { active: number; closed: number };
+  kpis: {
+    total_spend_all_time: number;
+    total_spend_ytd: number;
+    total_spend_fy: number;
+    total_gross_reward_inr: number;
+    total_friend_giveaway_inr: number;
+    total_fees_inr: number;
+    total_net_reward_inr: number;
+    blended_net_arr_pct: number;
+    blended_gross_arr_pct: number;
+    waivers_hit: number;
+    waivers_total: number;
+  };
+  cards: CreditCardItem[];
+  monthly_trend: Array<{
+    year_month: string;
+    spend: number;
+    gross_reward_inr: number;
+    net_reward_inr: number;
+    net_arr_pct: number;
+  }>;
+  holders: Array<{ id: number; name: string; pan: string }>;
+}
+
+export interface CreditCardLogRow {
+  id: number;
+  year_month: string;
+  total_debits: number;
+  reward_points_earned: number;
+  secondary_coins_earned: number;
+  cashback_earned_inr: number;
+  reward_points_given_to_friends: number;
+  cashback_given_to_friends_inr: number;
+  annual_fee_charged_inr: number;
+  notes: string | null;
+  primary_point_value_inr: number;
+  secondary_point_value_inr: number;
+  gross_reward_inr: number;
+  friend_giveaway_inr: number;
+  net_reward_inr: number;
+  gross_arr_pct: number;
+  net_arr_pct: number;
+}
+
+export interface CreditCardLogGroup {
+  label: string;
+  spend: number;
+  gross_reward_inr: number;
+  friend_giveaway_inr: number;
+  annual_fee_charged_inr: number;
+  net_reward_inr: number;
+  net_arr_pct: number;
+  logs: CreditCardLogRow[];
+}
+
+export interface CreditCardDetailResponse {
+  card: Omit<
+    CreditCardItem,
+    | "pacing"
+    | "all_time_spend"
+    | "all_time_gross_reward_inr"
+    | "all_time_friend_giveaway_inr"
+    | "all_time_fees_inr"
+    | "all_time_net_reward_inr"
+    | "all_time_arr_pct"
+    | "current_cycle_arr_pct"
+    | "latest_log_month"
+  >;
+  pacing: CreditCardPacing;
+  grand_total: {
+    spend: number;
+    gross_reward_inr: number;
+    friend_giveaway_inr: number;
+    annual_fee_charged_inr: number;
+    net_reward_inr: number;
+    net_arr_pct: number;
+  };
+  point_value_history: Array<{
+    id: number;
+    currency_slot: "PRIMARY" | "SECONDARY";
+    value_inr: number;
+    effective_from_month: string;
+  }>;
+  milestones: Array<{
+    id: number;
+    label: string;
+    target_spend: number;
+    period_type: "MEMBERSHIP_YEAR" | "CALENDAR_YEAR" | "QUARTER";
+    reward_description: string | null;
+    current_spend: number;
+    progress_pct: number;
+    achieved: boolean;
+  }>;
+  logs: CreditCardLogRow[];
+  grouped: {
+    calendar_year: CreditCardLogGroup[];
+    membership_year: CreditCardLogGroup[];
+    fy: CreditCardLogGroup[];
+  };
+}
+
+export const fetchCreditCardsSummary = (params?: {
+  status?: "ACTIVE" | "CLOSED" | "ALL";
+  holderId?: number | null;
+  includeClosedInTotals?: boolean;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.status) q.set("status", params.status);
+  if (params?.holderId) q.set("holder_id", String(params.holderId));
+  if (params?.includeClosedInTotals) q.set("include_closed_in_totals", "true");
+  const qs = q.toString();
+  return apiFetch<CreditCardsSummaryResponse>(`/credit-cards/summary${qs ? `?${qs}` : ""}`);
+};
+
+export const createCreditCard = (body: Record<string, unknown>) =>
+  apiFetch("/credit-cards", { method: "POST", body: JSON.stringify(body) });
+
+export const updateCreditCard = (id: number, body: Record<string, unknown>) =>
+  apiFetch(`/credit-cards/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+
+export const deleteCreditCard = (id: number) =>
+  apiFetch(`/credit-cards/${id}`, { method: "DELETE" });
+
+export const fetchCreditCardDetail = (id: number) =>
+  apiFetch<CreditCardDetailResponse>(`/credit-cards/${id}`);
+
+export const upsertCreditCardLog = (cardId: number, body: Record<string, unknown>) =>
+  apiFetch(`/credit-cards/${cardId}/logs`, { method: "PUT", body: JSON.stringify(body) });
+
+export const batchUpsertCreditCardLogs = (body: {
+  year_month: string;
+  entries: Array<Record<string, unknown>>;
+}) => apiFetch<{ saved: number; year_month: string }>("/credit-cards/logs/batch", { method: "POST", body: JSON.stringify(body) });
+
+export const deleteCreditCardLog = (cardId: number, logId: number) =>
+  apiFetch(`/credit-cards/${cardId}/logs/${logId}`, { method: "DELETE" });
+
+export const upsertCreditCardPointValue = (cardId: number, body: Record<string, unknown>) =>
+  apiFetch(`/credit-cards/${cardId}/point-values`, { method: "POST", body: JSON.stringify(body) });
+
+export const deleteCreditCardPointValue = (cardId: number, ruleId: number) =>
+  apiFetch(`/credit-cards/${cardId}/point-values/${ruleId}`, { method: "DELETE" });
+
+export const createCreditCardMilestone = (cardId: number, body: Record<string, unknown>) =>
+  apiFetch(`/credit-cards/${cardId}/milestones`, { method: "POST", body: JSON.stringify(body) });
+
+export const deleteCreditCardMilestone = (cardId: number, milestoneId: number) =>
+  apiFetch(`/credit-cards/${cardId}/milestones/${milestoneId}`, { method: "DELETE" });
+
+// --- Vehicles ("Garage" — strictly isolated from Net Worth & Action Center) ---
+export interface VehicleSummaryItem {
+  id: number;
+  name: string;
+  registration_no: string;
+  make: string;
+  model: string;
+  year: number | null;
+  fuel_type: "PETROL" | "DIESEL" | "CNG" | "EV";
+  tank_capacity: number | null;
+  purchase_date: string | null;
+  purchase_odometer: number;
+  is_archived: boolean;
+  live_odometer: number;
+  distance_driven: number;
+  weighted_mileage_kmpl: number | null;
+  gross_total: number;
+  net_total: number;
+  gross_ppkm: number | null;
+  net_ppkm: number | null;
+  fuel_count: number;
+  service_count: number;
+}
+
+export interface FuelSummaryBucket {
+  label: string;
+  total_distance_km: number;
+  total_litres: number;
+  total_cost: number;
+  weighted_mileage_kmpl: number | null;
+  cost_per_km: number | null;
+}
+
+export interface VehicleDetailResponse {
+  vehicle: {
+    id: number;
+    name: string;
+    registration_no: string;
+    make: string;
+    model: string;
+    year: number | null;
+    fuel_type: "PETROL" | "DIESEL" | "CNG" | "EV";
+    tank_capacity: number | null;
+    purchase_date: string | null;
+    purchase_odometer: number;
+    is_archived: boolean;
+  };
+  live_odometer: number;
+  distance_driven: number;
+  totals: {
+    fuel_total: number;
+    fastag_total: number;
+    maintenance_total: number;
+    accessories_total: number;
+    gross_total: number;
+    reimbursements_total: number;
+    net_total: number;
+    gross_ppkm: number | null;
+    net_ppkm: number | null;
+  };
+  fuel_summaries: {
+    yearly: FuelSummaryBucket[];
+    fy: FuelSummaryBucket[];
+    all_time: FuelSummaryBucket[];
+  };
+  monthly_chart: Array<{
+    year_month: string;
+    distance_km: number;
+    litres: number;
+    cost: number;
+    mileage_kmpl: number | null;
+  }>;
+  fuel_logs: Array<{
+    id: number;
+    date: string;
+    odometer: number;
+    litres: number;
+    total_cost: number;
+    price_per_litre: number;
+    is_full_tank: boolean;
+    missed_previous_fill: boolean;
+    distance_km: number | null;
+    mileage_kmpl: number | null;
+    cost_per_km: number | null;
+    fy: string;
+    year: number;
+    notes: string | null;
+  }>;
+  fastag_logs: Array<{
+    id: number;
+    date: string;
+    entry_type: "TOLL" | "PARKING" | "ANNUAL_PASS" | "RECHARGE" | "OTHER";
+    description: string;
+    amount: number;
+    pass_expiry_date: string | null;
+    notes: string | null;
+  }>;
+  service_visits: Array<{
+    id: number;
+    date: string;
+    odometer: number;
+    title: string;
+    workshop: string | null;
+    notes: string | null;
+    visit_total: number;
+    line_items: Array<{
+      id: number;
+      component_key: string | null;
+      item_type: string;
+      description: string;
+      amount: number;
+      occurrence_no: number | null;
+      km_since_prev: number | null;
+      days_since_prev: number | null;
+    }>;
+  }>;
+  accessories: Array<{
+    id: number;
+    item_name: string;
+    date: string;
+    amount: number;
+    category: string | null;
+    notes: string | null;
+  }>;
+  reimbursements: Array<{
+    id: number;
+    date: string;
+    payer_name: string | null;
+    description: string | null;
+    amount: number;
+    notes: string | null;
+  }>;
+  notes: Array<{
+    id: number;
+    title: string;
+    content: string;
+    tag: string | null;
+    is_pinned: boolean;
+    updated_at: string;
+  }>;
+}
+
+export const fetchVehicles = (includeArchived = false) =>
+  apiFetch<{ vehicles: VehicleSummaryItem[] }>(`/vehicles${includeArchived ? "?include_archived=true" : ""}`);
+
+export const createVehicle = (body: Record<string, unknown>) =>
+  apiFetch("/vehicles", { method: "POST", body: JSON.stringify(body) });
+
+export const updateVehicle = (id: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+
+export const deleteVehicle = (id: number) =>
+  apiFetch(`/vehicles/${id}`, { method: "DELETE" });
+
+export const fetchVehicleDetail = (id: number) =>
+  apiFetch<VehicleDetailResponse>(`/vehicles/${id}`);
+
+export const addFuelLog = (vehicleId: number, body: Record<string, unknown>) =>
+  apiFetch<{ id: number; warnings: string[] }>(`/vehicles/${vehicleId}/fuel-logs`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const deleteFuelLog = (vehicleId: number, logId: number) =>
+  apiFetch(`/vehicles/${vehicleId}/fuel-logs/${logId}`, { method: "DELETE" });
+
+export const addFastagLog = (vehicleId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/fastag-logs`, { method: "POST", body: JSON.stringify(body) });
+
+export const deleteFastagLog = (vehicleId: number, logId: number) =>
+  apiFetch(`/vehicles/${vehicleId}/fastag-logs/${logId}`, { method: "DELETE" });
+
+export const addServiceVisit = (vehicleId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/service-visits`, { method: "POST", body: JSON.stringify(body) });
+
+export const deleteServiceVisit = (vehicleId: number, visitId: number) =>
+  apiFetch(`/vehicles/${vehicleId}/service-visits/${visitId}`, { method: "DELETE" });
+
+export const addVehicleAccessory = (vehicleId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/accessories`, { method: "POST", body: JSON.stringify(body) });
+
+export const deleteVehicleAccessory = (vehicleId: number, accId: number) =>
+  apiFetch(`/vehicles/${vehicleId}/accessories/${accId}`, { method: "DELETE" });
+
+export const addVehicleReimbursement = (vehicleId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/reimbursements`, { method: "POST", body: JSON.stringify(body) });
+
+export const deleteVehicleReimbursement = (vehicleId: number, reimbId: number) =>
+  apiFetch(`/vehicles/${vehicleId}/reimbursements/${reimbId}`, { method: "DELETE" });
+
+export const addVehicleNote = (vehicleId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/notes`, { method: "POST", body: JSON.stringify(body) });
+
+export const updateVehicleNote = (vehicleId: number, noteId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "PATCH", body: JSON.stringify(body) });
+
+export const deleteVehicleNote = (vehicleId: number, noteId: number) =>
+  apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "DELETE" });

@@ -32,8 +32,14 @@ from app.models import (
     Asset,
     BankAccount,
     Base,
+    CreditCard,
+    CreditCardMilestone,
+    CreditCardMonthlyLog,
+    CreditCardPointValueHistory,
     DailyValuationCache,
+    FastagLog,
     FixedDeposit,
+    FuelLog,
     Goal,
     GoalAllocation,
     Holder,
@@ -47,10 +53,16 @@ from app.models import (
     PpfEpfAccount,
     PpfEpfLedger,
     RecurringIncome,
+    ServiceLineItem,
+    ServiceVisit,
     TaxManualIncome,
     TaxPaid,
     Transaction,
     User,
+    Vehicle,
+    VehicleAccessory,
+    VehicleNote,
+    VehicleSharedReimbursement,
 )
 from app.models.cache import CACHE_SCHEMA, AppSetting, ResponseCacheEntry
 from app.services.auth import (
@@ -295,6 +307,35 @@ async def export_my_user_data(
         await db.execute(select(MfWatchlist).where(MfWatchlist.user_id == current_user.id).order_by(MfWatchlist.id))
     ).scalars().all()
 
+    credit_cards = (
+        await db.execute(select(CreditCard).where(CreditCard.user_id == current_user.id).order_by(CreditCard.id))
+    ).scalars().all()
+    cc_ids = [c.id for c in credit_cards] or [-1]
+    cc_pv = (
+        await db.execute(select(CreditCardPointValueHistory).where(CreditCardPointValueHistory.card_id.in_(cc_ids)))
+    ).scalars().all()
+    cc_logs = (
+        await db.execute(select(CreditCardMonthlyLog).where(CreditCardMonthlyLog.card_id.in_(cc_ids)))
+    ).scalars().all()
+    cc_ms = (
+        await db.execute(select(CreditCardMilestone).where(CreditCardMilestone.card_id.in_(cc_ids)))
+    ).scalars().all()
+
+    vehicles = (
+        await db.execute(select(Vehicle).where(Vehicle.user_id == current_user.id).order_by(Vehicle.id))
+    ).scalars().all()
+    v_ids = [v.id for v in vehicles] or [-1]
+    v_fuels = (await db.execute(select(FuelLog).where(FuelLog.vehicle_id.in_(v_ids)))).scalars().all()
+    v_fastags = (await db.execute(select(FastagLog).where(FastagLog.vehicle_id.in_(v_ids)))).scalars().all()
+    v_visits = (await db.execute(select(ServiceVisit).where(ServiceVisit.vehicle_id.in_(v_ids)))).scalars().all()
+    sv_ids = [sv.id for sv in v_visits] or [-1]
+    v_svc_items = (await db.execute(select(ServiceLineItem).where(ServiceLineItem.visit_id.in_(sv_ids)))).scalars().all()
+    v_accs = (await db.execute(select(VehicleAccessory).where(VehicleAccessory.vehicle_id.in_(v_ids)))).scalars().all()
+    v_reimbs = (
+        await db.execute(select(VehicleSharedReimbursement).where(VehicleSharedReimbursement.vehicle_id.in_(v_ids)))
+    ).scalars().all()
+    v_notes = (await db.execute(select(VehicleNote).where(VehicleNote.vehicle_id.in_(v_ids)))).scalars().all()
+
     settings_out: dict[str, Any] = {}
     for base_key in _USER_SETTINGS_KEYS:
         row = await db.get(AppSetting, f"{base_key}:u{current_user.id}")
@@ -342,6 +383,18 @@ async def export_my_user_data(
             "recurring_incomes": _dump_rows(recurring_incomes, "recurring_incomes"),
             "taxes_paid": _dump_rows(taxes_paid, "taxes_paid"),
             "mf_watchlist": _dump_rows(watchlist, "mf_watchlist"),
+            "credit_cards": _dump_rows(credit_cards, "credit_cards"),
+            "credit_card_point_value_history": _dump_rows(cc_pv, "credit_card_point_value_history"),
+            "credit_card_monthly_logs": _dump_rows(cc_logs, "credit_card_monthly_logs"),
+            "credit_card_milestones": _dump_rows(cc_ms, "credit_card_milestones"),
+            "vehicles": _dump_rows(vehicles, "vehicles"),
+            "fuel_logs": _dump_rows(v_fuels, "fuel_logs"),
+            "fastag_logs": _dump_rows(v_fastags, "fastag_logs"),
+            "service_visits": _dump_rows(v_visits, "service_visits"),
+            "service_line_items": _dump_rows(v_svc_items, "service_line_items"),
+            "vehicle_accessories": _dump_rows(v_accs, "vehicle_accessories"),
+            "vehicle_shared_reimbursements": _dump_rows(v_reimbs, "vehicle_shared_reimbursements"),
+            "vehicle_notes": _dump_rows(v_notes, "vehicle_notes"),
             "settings": settings_out,
         },
     }
@@ -453,6 +506,12 @@ async def _wipe_user_finance_data(db: AsyncSession, user_id: int) -> dict[str, i
 
     counts["mf_watchlist"] = int(
         (await db.execute(delete(MfWatchlist).where(MfWatchlist.user_id == user_id))).rowcount or 0
+    )
+    counts["credit_cards"] = int(
+        (await db.execute(delete(CreditCard).where(CreditCard.user_id == user_id))).rowcount or 0
+    )
+    counts["vehicles"] = int(
+        (await db.execute(delete(Vehicle).where(Vehicle.user_id == user_id))).rowcount or 0
     )
 
     setting_keys = [f"{k}:u{user_id}" for k in _USER_SETTINGS_KEYS]
@@ -736,6 +795,84 @@ async def import_my_user_data(
     ]
     if wl_rows:
         await db.execute(MfWatchlist.__table__.insert(), wl_rows)
+
+    # 12. Credit Cards & Vehicles (isolated modules)
+    cc_id_map: dict[int, int] = {}
+    for r in data.get("credit_cards") or []:
+        old_id = int(r["id"])
+        hid = holder_id_map.get(int(r["holder_id"])) if r.get("holder_id") is not None else None
+        row_d = _coerce_table_row(
+            CreditCard.__table__,
+            r,
+            overrides={"user_id": uid, "holder_id": hid},
+            exclude_cols={"id"},
+        )
+        res = await db.execute(CreditCard.__table__.insert().values(**row_d))
+        cc_id_map[old_id] = int(res.inserted_primary_key[0])
+    counts["credit_cards"] = len(cc_id_map)
+
+    for tbl, key in (
+        (CreditCardPointValueHistory.__table__, "credit_card_point_value_history"),
+        (CreditCardMonthlyLog.__table__, "credit_card_monthly_logs"),
+        (CreditCardMilestone.__table__, "credit_card_milestones"),
+    ):
+        rows_in = [
+            _coerce_table_row(tbl, r, overrides={"card_id": cc_id_map[int(r["card_id"])]}, exclude_cols={"id"})
+            for r in (data.get(key) or [])
+            if r.get("card_id") is not None and int(r["card_id"]) in cc_id_map
+        ]
+        if rows_in:
+            await db.execute(tbl.insert(), rows_in)
+
+    v_id_map: dict[int, int] = {}
+    for r in data.get("vehicles") or []:
+        old_id = int(r["id"])
+        row_d = _coerce_table_row(Vehicle.__table__, r, overrides={"user_id": uid}, exclude_cols={"id"})
+        res = await db.execute(Vehicle.__table__.insert().values(**row_d))
+        v_id_map[old_id] = int(res.inserted_primary_key[0])
+    counts["vehicles"] = len(v_id_map)
+
+    for tbl, key in (
+        (FuelLog.__table__, "fuel_logs"),
+        (FastagLog.__table__, "fastag_logs"),
+        (VehicleAccessory.__table__, "vehicle_accessories"),
+        (VehicleSharedReimbursement.__table__, "vehicle_shared_reimbursements"),
+        (VehicleNote.__table__, "vehicle_notes"),
+    ):
+        rows_in = [
+            _coerce_table_row(tbl, r, overrides={"vehicle_id": v_id_map[int(r["vehicle_id"])]}, exclude_cols={"id"})
+            for r in (data.get(key) or [])
+            if r.get("vehicle_id") is not None and int(r["vehicle_id"]) in v_id_map
+        ]
+        if rows_in:
+            await db.execute(tbl.insert(), rows_in)
+
+    sv_id_map: dict[int, int] = {}
+    for r in data.get("service_visits") or []:
+        if r.get("vehicle_id") is None or int(r["vehicle_id"]) not in v_id_map:
+            continue
+        old_id = int(r["id"])
+        row_d = _coerce_table_row(
+            ServiceVisit.__table__,
+            r,
+            overrides={"vehicle_id": v_id_map[int(r["vehicle_id"])]},
+            exclude_cols={"id"},
+        )
+        res = await db.execute(ServiceVisit.__table__.insert().values(**row_d))
+        sv_id_map[old_id] = int(res.inserted_primary_key[0])
+
+    sli_rows = [
+        _coerce_table_row(
+            ServiceLineItem.__table__,
+            r,
+            overrides={"visit_id": sv_id_map[int(r["visit_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("service_line_items") or [])
+        if r.get("visit_id") is not None and int(r["visit_id"]) in sv_id_map
+    ]
+    if sli_rows:
+        await db.execute(ServiceLineItem.__table__.insert(), sli_rows)
 
     # 12. User-scoped settings
     raw_settings = data.get("settings")
