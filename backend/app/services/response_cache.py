@@ -23,6 +23,7 @@ _MAX_MEM_ENTRIES = 512
 
 EP_KEY_PREFIX = "rcache:"
 EPOCH_SETTING_KEY = "perf_cache_epochs"
+RESPONSE_CACHE_SCHEMA_VERSION = "v2"
 
 
 def _bind_id(db: AsyncSession) -> int:
@@ -54,14 +55,14 @@ async def get_effective_epoch(db: AsyncSession, user_id: int | None) -> str:
     g_cached = _MEM_EPOCHS.get((bid, "global"))
     u_cached = _MEM_EPOCHS.get((bid, ukey))
     if g_cached is not None and u_cached is not None:
-        return f"{today_ist().isoformat()}:g{g_cached}:{ukey}={u_cached}"
+        return f"{RESPONSE_CACHE_SCHEMA_VERSION}:{today_ist().isoformat()}:g{g_cached}:{ukey}={u_cached}"
 
     epochs = await _load_epochs_from_db(db)
     g_val = int(epochs.get("global", 0))
     u_val = int(epochs.get(ukey, 0))
     _MEM_EPOCHS[(bid, "global")] = g_val
     _MEM_EPOCHS[(bid, ukey)] = u_val
-    return f"{today_ist().isoformat()}:g{g_val}:{ukey}={u_val}"
+    return f"{RESPONSE_CACHE_SCHEMA_VERSION}:{today_ist().isoformat()}:g{g_val}:{ukey}={u_val}"
 
 
 async def invalidate_response_cache(
