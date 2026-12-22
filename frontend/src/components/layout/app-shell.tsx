@@ -85,6 +85,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/mutual-funds/harvesting", label: "LTCG Harvesting", icon: Scissors },
       { href: "/tax", label: "Tax Center", icon: ReceiptIndianRupee },
+      { href: "/tax/recurring-incomes", label: "Recurring Incomes", icon: CalendarClock },
       { href: "/fy-snapshots", label: "FY-Wise Wealth", icon: CalendarClock },
     ],
   },
@@ -272,8 +273,8 @@ export function AppShell({
       <aside className="w-full md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--card)] flex flex-col pt-[var(--pwa-top-inset)] md:pt-0">
         <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border)]">
           <Link href="/" className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
-              <ShieldCheck className="h-4 w-4" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1">
+              <img src="/logo.png" alt="KoshX" className="h-6 w-6 object-contain" />
             </div>
             <div>
               <div className="flex items-center gap-1.5">

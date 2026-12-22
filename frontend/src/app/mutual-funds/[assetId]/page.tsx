@@ -168,7 +168,7 @@ export default function MfDeepDivePage() {
           const detail =
             meta.isIdcwPayout || m.units === 0
               ? `Disbursed: <b>${fv(m.amount)}</b>`
-              : `<b>${fv(m.amount)}</b> (${m.units.toFixed(3)} units @ ₹${m.nav.toFixed(2)})`;
+              : `<b>${fv(m.amount)}</b> (${privacyMode ? "•••" : m.units.toFixed(3)} units @ ₹${m.nav.toFixed(2)})`;
           return `<div><span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${meta.color};margin-right:5px"></span>${meta.label}: ${detail}</div>`;
         })
         .join("");
@@ -637,7 +637,7 @@ export default function MfDeepDivePage() {
     () => [
       { accessorKey: "purchase_date", header: "Purchase Date", cell: ({ getValue }) => formatDateIN(String(getValue())) },
       { accessorKey: "folio", header: "Folio" },
-      { accessorKey: "remaining_units", header: "Units", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(3)}</span> },
+      { accessorKey: "remaining_units", header: "Units", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(3)}</span> },
       { accessorKey: "cost_per_unit", header: "Buy NAV", cell: ({ getValue }) => <span className="font-mono-num">₹{Number(getValue()).toFixed(2)}</span> },
       { accessorKey: "cost_basis", header: "Invested Amount", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{formatINR(Number(getValue()))}</span> },
       { accessorKey: "current_value", header: "Value", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{formatINR(Number(getValue()))}</span> },
@@ -1056,12 +1056,12 @@ export default function MfDeepDivePage() {
 
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--muted-foreground)]">
             <span>
-              Available: <strong className="font-mono-num text-[var(--foreground)]">{wdSim.totalAvailableUnits.toFixed(3)} units</strong>{" "}
+              Available: <strong className={cn("font-mono-num text-[var(--foreground)]", blur)}>{wdSim.totalAvailableUnits.toFixed(3)} units</strong>{" "}
               (<span className={cn("font-mono-num", blur)}>{formatINR(wdSim.totalAvailableValue)}</span>)
             </span>
             {wdSim.eligibleLtcgUnits > 0 && (
               <span>
-                &bull; LTCG Eligible as of {formatDateIN(wdDate)}: <strong className="font-mono-num text-emerald-500">{wdSim.eligibleLtcgUnits.toFixed(3)} units</strong>
+                &bull; LTCG Eligible as of {formatDateIN(wdDate)}: <strong className={cn("font-mono-num text-emerald-500", blur)}>{wdSim.eligibleLtcgUnits.toFixed(3)} units</strong>
               </span>
             )}
             {wdSim.exceedsAvailable && (
@@ -1076,7 +1076,7 @@ export default function MfDeepDivePage() {
                   <div className="text-[var(--muted-foreground)]">Redemption Summary</div>
                   <div className={cn("font-mono-num text-lg font-semibold", blur)}>{formatINR(wdSim.totalSale)}</div>
                   <div className="text-[11px] text-[var(--muted-foreground)]">
-                    {wdSim.cappedUnits.toFixed(3)} units &bull; Cost <span className={blur}>{formatINR(wdSim.totalCost)}</span>
+                    <span className={blur}>{wdSim.cappedUnits.toFixed(3)} units</span> &bull; Cost <span className={blur}>{formatINR(wdSim.totalCost)}</span>
                   </div>
                 </div>
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 space-y-1">
@@ -1085,7 +1085,7 @@ export default function MfDeepDivePage() {
                     {formatINR(wdSim.stcgGain, { showSign: true })}
                   </div>
                   <div className="text-[11px] text-[var(--muted-foreground)]">
-                    {wdSim.stcgUnits.toFixed(3)} units &bull;{" "}
+                    <span className={blur}>{wdSim.stcgUnits.toFixed(3)} units</span> &bull;{" "}
                     {wdSim.estStcgTax !== null ? (
                       <>Est. Tax (20%): <strong className={blur}>{formatINR(wdSim.estStcgTax)}</strong></>
                     ) : (
@@ -1099,7 +1099,7 @@ export default function MfDeepDivePage() {
                     {formatINR(wdSim.ltcgGain, { showSign: true })}
                   </div>
                   <div className="text-[11px] text-[var(--muted-foreground)]">
-                    {wdSim.ltcgUnits.toFixed(3)} units &bull;{" "}
+                    <span className={blur}>{wdSim.ltcgUnits.toFixed(3)} units</span> &bull;{" "}
                     {wdSim.isEqTax ? (
                       wdSim.ltcgGain <= 125000 ? (
                         <span className="text-emerald-500">₹0 tax (within ₹1.25L limit)</span>
@@ -1145,7 +1145,7 @@ export default function MfDeepDivePage() {
                         <tr key={`${cl.purchase_date}-${cl.folio}-${idx}`} className="hover:bg-[var(--muted)]/20">
                           <td className="px-3 py-1.5 font-mono-num">{formatDateIN(cl.purchase_date)}</td>
                           <td className="px-3 py-1.5">{cl.folio}</td>
-                          <td className="px-3 py-1.5 font-mono-num">{cl.units_taken.toFixed(3)}</td>
+                          <td className={cn("px-3 py-1.5 font-mono-num", blur)}>{cl.units_taken.toFixed(3)}</td>
                           <td className={cn("px-3 py-1.5 font-mono-num", blur)}>{formatINR(cl.cost_taken)}</td>
                           <td className={cn("px-3 py-1.5 font-mono-num", blur)}>{formatINR(cl.sale_value)}</td>
                           <td className={cn("px-3 py-1.5 font-mono-num font-medium", cl.gain >= 0 ? "text-emerald-500" : "text-rose-500", blur)}>

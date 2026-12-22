@@ -1,7 +1,8 @@
-const CACHE_NAME = "koshx-static-v1";
+const CACHE_NAME = "koshx-static-v2";
 const STATIC_ASSETS = new Set([
   "/manifest.json",
-  "/icon.svg",
+  "/logo.png",
+  "/icon-64.png",
   "/icon-192.png",
   "/icon-512.png",
   "/apple-touch-icon.png",

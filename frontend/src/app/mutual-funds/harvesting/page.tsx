@@ -37,7 +37,7 @@ export default function LtcgHarvestingPage() {
       { accessorKey: "scheme_name", header: "Scheme" },
       { accessorKey: "holder_name", header: "Holder" },
       { accessorKey: "purchase_date", header: "Purchase Date", cell: ({ getValue }) => formatDateIN(String(getValue())) },
-      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(3)}</span> },
+      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(3)}</span> },
       { accessorKey: "unrealized_ltcg", header: "Unrealized LTCG", cell: ({ getValue }) => <span className={cn("font-mono-num text-emerald-500", blur)}>{formatINR(Number(getValue()))}</span> },
       {
         accessorKey: "is_elss_locked",
@@ -60,7 +60,7 @@ export default function LtcgHarvestingPage() {
       { accessorKey: "holder_name", header: "Holder" },
       { accessorKey: "folio", header: "Folio" },
       { accessorKey: "purchase_date", header: "Lot Date", cell: ({ getValue }) => formatDateIN(String(getValue())) },
-      { accessorKey: "units_to_redeem", header: "Units to Redeem", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(3)}</span> },
+      { accessorKey: "units_to_redeem", header: "Units to Redeem", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(3)}</span> },
       { accessorKey: "redeem_amount", header: "Redeem ₹", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{formatINR(Number(getValue()))}</span> },
       {
         accessorKey: "harvested_ltcg",
@@ -83,7 +83,7 @@ export default function LtcgHarvestingPage() {
         header: "Days Left",
         cell: ({ getValue }) => <Badge variant="amber">{String(getValue())}d</Badge>,
       },
-      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(3)}</span> },
+      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(3)}</span> },
       {
         accessorKey: "unrealized_ltcg",
         header: "Projected Gain",

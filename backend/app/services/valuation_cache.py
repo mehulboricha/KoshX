@@ -13,6 +13,7 @@ from app.engine.fifo import INFLOW_TYPES, OUTFLOW_TYPES, LedgerTx, compute_fifo_
 from app.engine.fixed_income import evaluate_fd, simulate_loan
 from app.engine.nps import NpsFlowItem, NpsValuationPoint, evaluate_nps_simple
 from app.engine.tax_rules import fy_bounds, list_fys_between, today_ist
+from app.engine.xirr import CashFlow, calculate_xirr
 from app.models import (
     AppSetting,
     Asset,
@@ -894,7 +895,70 @@ async def compute_fy_end_snapshots(db: AsyncSession, user_id: int | None = None)
         })
         prev_consolidated = cons_nw
 
+    return_windows: dict[str, dict[str, Any]] = {}
+    if snapshots:
+        end_snap = snapshots[-1]
+        end_dt = date.fromisoformat(end_snap["as_of_date"])
+        end_nw = float(end_snap["consolidated_net_worth"])
+        snap_dates = [date.fromisoformat(s["as_of_date"]) for s in snapshots]
+
+        for label, yrs in (("1Y", 1), ("3Y", 3), ("5Y", 5), ("7Y", 7), ("ALL", None)):
+            if yrs is None:
+                start_idx = 0
+                while start_idx < len(snapshots) - 1 and float(snapshots[start_idx]["consolidated_net_worth"]) <= 0:
+                    start_idx += 1
+            else:
+                cutoff = as_of - relativedelta(years=yrs)
+                start_idx = 0
+                for idx, dt_i in enumerate(snap_dates):
+                    if dt_i <= cutoff:
+                        start_idx = idx
+                    else:
+                        break
+
+            start_snap = snapshots[start_idx]
+            start_dt = snap_dates[start_idx]
+            start_nw = float(start_snap["consolidated_net_worth"])
+            flows: list[CashFlow] = []
+            if start_nw > 0:
+                flows.append(CashFlow(date=start_dt, amount=-start_nw))
+            prev_dt = start_dt
+            for k in range(start_idx + 1, len(snapshots)):
+                k_dt = snap_dates[k]
+                fc = float(snapshots[k]["fresh_capital_added"])
+                if fc != 0.0:
+                    mid_days = max(1, (k_dt - prev_dt).days // 2)
+                    mid_dt = min(k_dt, prev_dt + timedelta(days=mid_days))
+                    flows.append(CashFlow(date=mid_dt, amount=-fc))
+                prev_dt = k_dt
+            if end_nw > 0:
+                flows.append(CashFlow(date=end_dt, amount=end_nw))
+
+            xirr_val = calculate_xirr(flows) if len(flows) >= 2 else None
+            if xirr_val is not None:
+                xirr_pct = round(xirr_val * 100.0, 2)
+                avg_annual_inr = round(end_nw * xirr_val, 2)
+                avg_monthly_inr = round(avg_annual_inr / 12.0, 2)
+            else:
+                xirr_pct = None
+                avg_annual_inr = None
+                avg_monthly_inr = None
+
+            return_windows[label] = {
+                "timeframe": label,
+                "start_fy": start_snap["fy"],
+                "end_fy": end_snap["fy"],
+                "start_date": start_dt.isoformat(),
+                "end_date": end_dt.isoformat(),
+                "start_net_worth": round(start_nw, 2),
+                "end_net_worth": round(end_nw, 2),
+                "xirr_pct": xirr_pct,
+                "avg_annual_return_inr": avg_annual_inr,
+                "avg_monthly_return_inr": avg_monthly_inr,
+            }
+
     return {
         "holders": [{"id": h.id, "name": h.name, "pan": h.pan} for h in holders],
         "snapshots": snapshots,
+        "return_windows": return_windows,
     }

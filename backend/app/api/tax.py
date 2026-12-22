@@ -11,12 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_holder_owned, get_current_user, require_admin
 from app.database import get_db
-from app.engine.tax_rules import get_fy, today_ist
-from app.models import FyTaxRule, Holder, TaxManualIncome, TaxPaid, User
+from app.engine.tax_rules import fy_bounds, get_fy, today_ist
+from app.models import FyTaxRule, Holder, RecurringIncome, TaxManualIncome, TaxPaid, User
 from app.services.response_cache import get_or_compute_cached
 from app.services.tax_center import (
     compute_capital_gains_matrix,
     compute_holder_tax_summary,
+    compute_recurring_income_for_fy,
     ensure_default_fy_tax_rules,
 )
 
@@ -285,6 +286,140 @@ async def delete_tax_paid(
     row = await db.get(TaxPaid, entry_id)
     if not row:
         raise HTTPException(status_code=404, detail="Tax paid entry not found")
+    await assert_holder_owned(db, row.holder_id, current_user.id)
+    await db.delete(row)
+    await db.commit()
+
+
+class RecurringIncomeCreate(BaseModel):
+    holder_id: int
+    title: str = Field(..., min_length=1, max_length=150)
+    income_type: str = Field(default="RENT", pattern="^(RENT|PENSION|SALARY|OTHER_INCOME)$")
+    frequency: str = Field(default="MONTHLY", pattern="^(MONTHLY|QUARTERLY|HALF_YEARLY|ANNUAL)$")
+    amount: Decimal = Field(..., gt=0)
+    start_date: dt.date
+    end_date: dt.date | None = None
+    is_active: bool = True
+    notes: str | None = None
+
+
+class RecurringIncomeUpdate(BaseModel):
+    holder_id: int | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=150)
+    income_type: str | None = Field(default=None, pattern="^(RENT|PENSION|SALARY|OTHER_INCOME)$")
+    frequency: str | None = Field(default=None, pattern="^(MONTHLY|QUARTERLY|HALF_YEARLY|ANNUAL)$")
+    amount: Decimal | None = Field(default=None, gt=0)
+    start_date: dt.date | None = None
+    end_date: dt.date | None = None
+    is_active: bool | None = None
+    notes: str | None = None
+
+
+@router.get("/recurring-incomes")
+async def list_recurring_incomes(
+    holder_id: int | None = Query(default=None),
+    fy: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    if holder_id is not None:
+        await assert_holder_owned(db, holder_id, current_user.id)
+    holders = (
+        await db.execute(select(Holder).where(Holder.user_id == current_user.id).order_by(Holder.id))
+    ).scalars().all()
+    holder_map = {h.id: h for h in holders}
+    scoped_holder_ids = [h.id for h in holders] or [-1]
+
+    stmt = (
+        select(RecurringIncome)
+        .where(RecurringIncome.holder_id.in_(scoped_holder_ids))
+        .order_by(desc(RecurringIncome.is_active), RecurringIncome.holder_id, RecurringIncome.id)
+    )
+    if holder_id is not None:
+        stmt = stmt.where(RecurringIncome.holder_id == holder_id)
+    rows = (await db.execute(stmt)).scalars().all()
+
+    target_fy = fy or get_fy(today_ist())
+    fy_start, fy_end = fy_bounds(target_fy)
+
+    totals_by_type = {"RENT": 0.0, "PENSION": 0.0, "SALARY": 0.0, "OTHER_INCOME": 0.0}
+    items = []
+    for r in rows:
+        h = holder_map.get(r.holder_id)
+        fy_total, occ = compute_recurring_income_for_fy(r, fy_start, fy_end)
+        it = (r.income_type or "OTHER_INCOME").upper()
+        if it in totals_by_type:
+            totals_by_type[it] = round(totals_by_type[it] + fy_total, 2)
+        items.append({
+            "id": r.id,
+            "holder_id": r.holder_id,
+            "holder_name": h.name if h else f"Holder #{r.holder_id}",
+            "holder_pan": h.pan if h else "",
+            "title": r.title,
+            "income_type": it,
+            "frequency": r.frequency,
+            "amount": float(r.amount),
+            "start_date": r.start_date.isoformat(),
+            "end_date": r.end_date.isoformat() if r.end_date else None,
+            "is_active": r.is_active,
+            "notes": r.notes,
+            "occurrences_in_fy": occ,
+            "fy_total": fy_total,
+        })
+
+    return {
+        "fy": target_fy,
+        "items": items,
+        "holders": [{"id": h.id, "name": h.name, "pan": h.pan} for h in holders],
+        "totals_by_type": totals_by_type,
+        "grand_total_fy": round(sum(totals_by_type.values()), 2),
+    }
+
+
+@router.post("/recurring-incomes", status_code=201)
+async def create_recurring_income(
+    payload: RecurringIncomeCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    await assert_holder_owned(db, payload.holder_id, current_user.id)
+    row = RecurringIncome(**payload.model_dump())
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.patch("/recurring-incomes/{entry_id}")
+async def update_recurring_income(
+    entry_id: int,
+    payload: RecurringIncomeUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    row = await db.get(RecurringIncome, entry_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Recurring income not found")
+    await assert_holder_owned(db, row.holder_id, current_user.id)
+    updates = payload.model_dump(exclude_unset=True)
+    if "holder_id" in updates and updates["holder_id"] is not None:
+        await assert_holder_owned(db, updates["holder_id"], current_user.id)
+    for k, v in updates.items():
+        setattr(row, k, v)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.delete("/recurring-incomes/{entry_id}", status_code=204)
+async def delete_recurring_income(
+    entry_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    row = await db.get(RecurringIncome, entry_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Recurring income not found")
     await assert_holder_owned(db, row.holder_id, current_user.id)
     await db.delete(row)
     await db.commit()

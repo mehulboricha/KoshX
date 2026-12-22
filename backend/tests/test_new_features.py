@@ -602,3 +602,95 @@ def test_legacy_single_db_alembic_split_migration(tmp_path: Path, monkeypatch) -
         assert cache_con.execute("SELECT scheme_name FROM mf_catalog WHERE scheme_code='122639'").fetchone()[0] == "Parag Parikh Flexi Cap Fund"
         assert cache_con.execute("SELECT COUNT(*) FROM daily_valuation_cache").fetchone()[0] == 1
         assert cache_con.execute("SELECT COUNT(*) FROM sync_logs").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+async def test_recurring_incomes_tax_integration_quant_30d_and_fy_return_windows(tmp_path: Path) -> None:
+    from app.services.mf_research_svc import QUANT_REFRESH_INTERVAL_DAYS, _is_quant_fresh_ts
+
+    assert QUANT_REFRESH_INTERVAL_DAYS == 30
+    fresh_20d = (today_ist() - timedelta(days=20)).isoformat()
+    stale_35d = (today_ist() - timedelta(days=35)).isoformat()
+    assert _is_quant_fresh_ts(80.0, fresh_20d) is True
+    assert _is_quant_fresh_ts(80.0, stale_35d) is False
+
+    app, engine, _ = await _setup_test_app(tmp_path, "rec_inc.db")
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            await client.post(
+                "/api/auth/setup",
+                json={"email": "rec@koshx.local", "name": "Rec User", "password": "StrongPassword1!"},
+            )
+            h = (
+                await client.post(
+                    "/api/holders",
+                    json={"name": "Rec Holder", "pan": "RECPA1234F", "default_tax_regime": "NEW"},
+                )
+            ).json()
+
+            # Create Monthly Rent (₹50,000/mo from 2026-04-01) and Quarterly Pension (₹1,00,000/qtr)
+            r1 = await client.post(
+                "/api/tax/recurring-incomes",
+                json={
+                    "holder_id": h["id"],
+                    "title": "Flat 402 Rent",
+                    "income_type": "RENT",
+                    "frequency": "MONTHLY",
+                    "amount": 50000,
+                    "start_date": "2026-04-01",
+                    "is_active": True,
+                },
+            )
+            assert r1.status_code == 201
+            r2 = await client.post(
+                "/api/tax/recurring-incomes",
+                json={
+                    "holder_id": h["id"],
+                    "title": "Superannuation Pension",
+                    "income_type": "PENSION",
+                    "frequency": "QUARTERLY",
+                    "amount": 100000,
+                    "start_date": "2026-04-01",
+                    "is_active": True,
+                },
+            )
+            assert r2.status_code == 201
+
+            lst = (await client.get("/api/tax/recurring-incomes", params={"fy": "FY 2026-27"})).json()
+            assert lst["totals_by_type"]["RENT"] == pytest.approx(600000.0, abs=0.1)
+            assert lst["totals_by_type"]["PENSION"] == pytest.approx(400000.0, abs=0.1)
+            assert lst["grand_total_fy"] == pytest.approx(1000000.0, abs=0.1)
+
+            tax_sum = (
+                await client.get("/api/tax/summary", params={"holder_id": h["id"], "fy": "FY 2026-27"})
+            ).json()
+            assert tax_sum["recurring_income"]["gross_rent"] == pytest.approx(600000.0, abs=0.1)
+            assert tax_sum["recurring_income"]["pension_income"] == pytest.approx(400000.0, abs=0.1)
+            # 70% of 6,00,000 = 4,20,000 net rental after Sec 24(a) 30% standard deduction
+            assert tax_sum["manual_income"]["net_rental_new"] == pytest.approx(420000.0, abs=0.1)
+
+            # Seed an FD 3 years ago and verify FY snapshots expose return_windows (1Y, 3Y, 5Y, 7Y, ALL)
+            await client.post(
+                "/api/fixed-deposits",
+                json={
+                    "holder_id": h["id"],
+                    "fd_type": "FD",
+                    "bank": "HDFC",
+                    "principal": 1000000,
+                    "interest_rate": 8.0,
+                    "compounding_freq": "QUARTERLY",
+                    "payout_type": "CUMULATIVE",
+                    "start_date": "2023-04-01",
+                    "maturity_date": "2028-04-01",
+                },
+            )
+            snaps = (await client.get("/api/fy-snapshots")).json()
+            rw = snaps.get("return_windows", {})
+            assert {"1Y", "3Y", "5Y", "7Y", "ALL"}.issubset(set(rw.keys()))
+            win7 = rw["7Y"]
+            assert win7["xirr_pct"] is not None
+            assert win7["avg_annual_return_inr"] > 0
+            assert win7["avg_monthly_return_inr"] == pytest.approx(win7["avg_annual_return_inr"] / 12.0, abs=1.0)
+    finally:
+        await engine.dispose()

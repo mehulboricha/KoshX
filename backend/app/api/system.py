@@ -46,6 +46,7 @@ from app.models import (
     NpsValuation,
     PpfEpfAccount,
     PpfEpfLedger,
+    RecurringIncome,
     TaxManualIncome,
     TaxPaid,
     Transaction,
@@ -284,6 +285,9 @@ async def export_my_user_data(
     tax_incomes = (
         await db.execute(select(TaxManualIncome).where(TaxManualIncome.holder_id.in_(h_ids)).order_by(TaxManualIncome.fy))
     ).scalars().all()
+    recurring_incomes = (
+        await db.execute(select(RecurringIncome).where(RecurringIncome.holder_id.in_(h_ids)).order_by(RecurringIncome.id))
+    ).scalars().all()
     taxes_paid = (
         await db.execute(select(TaxPaid).where(TaxPaid.holder_id.in_(h_ids)).order_by(TaxPaid.fy, TaxPaid.date))
     ).scalars().all()
@@ -335,6 +339,7 @@ async def export_my_user_data(
             "goals": _dump_rows(goals, "goals"),
             "goal_allocations": _dump_rows(goal_allocs, "goal_allocations"),
             "tax_manual_incomes": _dump_rows(tax_incomes, "tax_manual_incomes"),
+            "recurring_incomes": _dump_rows(recurring_incomes, "recurring_incomes"),
             "taxes_paid": _dump_rows(taxes_paid, "taxes_paid"),
             "mf_watchlist": _dump_rows(watchlist, "mf_watchlist"),
             "settings": settings_out,
@@ -435,6 +440,9 @@ async def _wipe_user_finance_data(db: AsyncSession, user_id: int) -> dict[str, i
         )
         counts["tax_manual_incomes"] = int(
             (await db.execute(delete(TaxManualIncome).where(TaxManualIncome.holder_id.in_(h_ids)))).rowcount or 0
+        )
+        counts["recurring_incomes"] = int(
+            (await db.execute(delete(RecurringIncome).where(RecurringIncome.holder_id.in_(h_ids)))).rowcount or 0
         )
         counts["taxes_paid"] = int(
             (await db.execute(delete(TaxPaid).where(TaxPaid.holder_id.in_(h_ids)))).rowcount or 0
@@ -694,6 +702,19 @@ async def import_my_user_data(
     ]
     if tmi_rows:
         await db.execute(TaxManualIncome.__table__.insert(), tmi_rows)
+    ri_rows = [
+        _coerce_table_row(
+            RecurringIncome.__table__,
+            r,
+            overrides={"holder_id": holder_id_map[int(r["holder_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("recurring_incomes") or [])
+        if r.get("holder_id") is not None and int(r["holder_id"]) in holder_id_map
+    ]
+    if ri_rows:
+        await db.execute(RecurringIncome.__table__.insert(), ri_rows)
+    counts["recurring_incomes"] = len(ri_rows)
     tp_rows = [
         _coerce_table_row(
             TaxPaid.__table__,

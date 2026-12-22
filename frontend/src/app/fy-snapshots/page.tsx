@@ -26,6 +26,7 @@ export default function FySnapshotsPage() {
   const [syncJob, setSyncJob] = React.useState<JobStatusResponse | null>(null);
   const [editCpiFy, setEditCpiFy] = React.useState<string | null>(null);
   const [editCpiVal, setEditCpiVal] = React.useState("");
+  const [returnTf, setReturnTf] = React.useState<"1Y" | "3Y" | "5Y" | "7Y" | "ALL">("7Y");
 
   const load = React.useCallback(async () => {
     try {
@@ -130,6 +131,7 @@ export default function FySnapshotsPage() {
 
   const newestFirstSnaps = React.useMemo(() => [...(data?.snapshots ?? [])].reverse(), [data?.snapshots]);
   const holders = data?.holders ?? [];
+  const activeWin = data?.return_windows?.[returnTf] ?? null;
 
   return (
     <AppShell onDataMutated={load}>
@@ -147,6 +149,91 @@ export default function FySnapshotsPage() {
       </div>
 
       <SyncProgressBanner job={syncJob} active={syncing} />
+
+      <Card>
+        <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle>XIRR-Implied Portfolio Return (INR)</CardTitle>
+            <CardDescription>
+              Annualized &amp; monthly INR return derived from consolidated net worth &amp; cash flows
+              {activeWin ? ` (${activeWin.start_fy} → ${activeWin.end_fy})` : ""}
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {([
+              ["1Y", "1Y"],
+              ["3Y", "3Y"],
+              ["5Y", "5Y"],
+              ["7Y", "7Y"],
+              ["ALL", "All Time"],
+            ] as const).map(([key, label]) => (
+              <Button
+                key={key}
+                size="sm"
+                variant={returnTf === key ? "default" : "outline"}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => setReturnTf(key)}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/25 p-3">
+              <div className="text-xs text-[var(--muted-foreground)]">Window XIRR ({returnTf === "ALL" ? "All Time" : returnTf})</div>
+              <div
+                className={cn(
+                  "mt-1 text-2xl font-semibold font-mono-num",
+                  (activeWin?.xirr_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
+                )}
+              >
+                {activeWin?.xirr_pct !== null && activeWin?.xirr_pct !== undefined
+                  ? formatPercent(activeWin.xirr_pct)
+                  : "N/A"}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                {activeWin ? `${formatDateIN(activeWin.start_date)} → ${formatDateIN(activeWin.end_date)}` : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/25 p-3">
+              <div className="text-xs text-[var(--muted-foreground)]">Avg Annual Return (INR)</div>
+              <div
+                className={cn(
+                  "mt-1 text-2xl font-semibold font-mono-num",
+                  (activeWin?.avg_annual_return_inr ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
+                  blur,
+                )}
+              >
+                {activeWin?.avg_annual_return_inr !== null && activeWin?.avg_annual_return_inr !== undefined
+                  ? `${formatINR(activeWin.avg_annual_return_inr, { showSign: true })}/yr`
+                  : "N/A"}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                Current Net Worth &times; {returnTf === "ALL" ? "All-Time" : returnTf} XIRR
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/25 p-3">
+              <div className="text-xs text-[var(--muted-foreground)]">Avg Monthly Return (INR)</div>
+              <div
+                className={cn(
+                  "mt-1 text-2xl font-semibold font-mono-num",
+                  (activeWin?.avg_monthly_return_inr ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
+                  blur,
+                )}
+              >
+                {activeWin?.avg_monthly_return_inr !== null && activeWin?.avg_monthly_return_inr !== undefined
+                  ? `${formatINR(activeWin.avg_monthly_return_inr, { showSign: true })}/mo`
+                  : "N/A"}
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
+                Avg Annual Return &divide; 12
+              </div>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>

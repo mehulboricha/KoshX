@@ -46,8 +46,8 @@ KUVERA_LIST_URL = "https://api.kuvera.in/mf/api/v4/fund_schemes/list.json"
 CAPTNEMO_KUVERA_ISIN_URL = "https://mf.captnemo.in/kuvera/{isin}"
 KUVERA_SCHEME_V5_URL = "https://api.kuvera.in/mf/api/v5/fund_schemes/{code}.json"
 
-# Weekly interval for Screener TER/Quant Score auto-enrichment to prevent API/CPU overload
-QUANT_REFRESH_INTERVAL_DAYS = 7
+# Monthly (30-day) interval for Screener TER/Quant Score auto-enrichment to prevent API/CPU overload
+QUANT_REFRESH_INTERVAL_DAYS = 30
 ENRICH_RETRY_COOLDOWN_HOURS = 6
 ENRICH_MAX_QUEUE_SIZE = 250
 

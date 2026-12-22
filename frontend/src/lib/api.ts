@@ -1136,6 +1136,21 @@ export interface FySnapshotsResponse {
       is_liability: boolean;
     }>;
   }>;
+  return_windows?: Record<
+    string,
+    {
+      timeframe: string;
+      start_fy: string;
+      end_fy: string;
+      start_date: string;
+      end_date: string;
+      start_net_worth: number;
+      end_net_worth: number;
+      xirr_pct: number | null;
+      avg_annual_return_inr: number | null;
+      avg_monthly_return_inr: number | null;
+    }
+  >;
 }
 
 export const fetchBankAccounts = (holderId?: number | null) =>
@@ -1287,6 +1302,22 @@ export interface TaxSummaryResponse {
     net_rental_new: number;
     net_rental_old: number;
   };
+  recurring_income?: {
+    salary_income: number;
+    pension_income: number;
+    gross_rent: number;
+    other_income: number;
+    total: number;
+    items: Array<{
+      id: number;
+      title: string;
+      income_type: string;
+      frequency: string;
+      per_period_amount: number;
+      occurrences_in_fy: number;
+      fy_total: number;
+    }>;
+  };
   comparison: {
     new_regime: TaxRegimeCalc;
     old_regime: TaxRegimeCalc;
@@ -1392,6 +1423,69 @@ export const fetchTaxesPaidHistory = (holderId?: number | null, fy?: string | nu
 };
 
 export const deleteTaxPaid = (id: number) => apiFetch(`/tax/taxes-paid/${id}`, { method: "DELETE" });
+
+export interface RecurringIncomeItem {
+  id: number;
+  holder_id: number;
+  holder_name: string;
+  holder_pan: string;
+  title: string;
+  income_type: "RENT" | "PENSION" | "SALARY" | "OTHER_INCOME";
+  frequency: "MONTHLY" | "QUARTERLY" | "HALF_YEARLY" | "ANNUAL";
+  amount: number;
+  start_date: string;
+  end_date: string | null;
+  is_active: boolean;
+  notes: string | null;
+  occurrences_in_fy: number;
+  fy_total: number;
+}
+
+export interface RecurringIncomesResponse {
+  fy: string;
+  items: RecurringIncomeItem[];
+  holders: Array<{ id: number; name: string; pan: string }>;
+  totals_by_type: Record<string, number>;
+  grand_total_fy: number;
+}
+
+export const fetchRecurringIncomes = (holderId?: number | null, fy?: string | null) => {
+  const q = new URLSearchParams();
+  if (holderId) q.set("holder_id", String(holderId));
+  if (fy) q.set("fy", fy);
+  const qs = q.toString();
+  return apiFetch<RecurringIncomesResponse>(`/tax/recurring-incomes${qs ? `?${qs}` : ""}`);
+};
+
+export const createRecurringIncome = (body: {
+  holder_id: number;
+  title: string;
+  income_type: string;
+  frequency: string;
+  amount: number;
+  start_date: string;
+  end_date?: string | null;
+  is_active?: boolean;
+  notes?: string | null;
+}) => apiFetch<{ id: number }>("/tax/recurring-incomes", { method: "POST", body: JSON.stringify(body) });
+
+export const updateRecurringIncome = (
+  id: number,
+  body: Partial<{
+    holder_id: number;
+    title: string;
+    income_type: string;
+    frequency: string;
+    amount: number;
+    start_date: string;
+    end_date: string | null;
+    is_active: boolean;
+    notes: string | null;
+  }>,
+) => apiFetch<{ id: number }>(`/tax/recurring-incomes/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+
+export const deleteRecurringIncome = (id: number) =>
+  apiFetch(`/tax/recurring-incomes/${id}`, { method: "DELETE" });
 
 export interface CapitalGainsDetailItem {
   asset_id: number;

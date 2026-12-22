@@ -1337,7 +1337,7 @@ function MutualFundsInner() {
                               <td className="px-3 py-2.5 whitespace-nowrap text-[var(--muted-foreground)]">
                                 {formatDateIN(grp.last_txn_date)}
                               </td>
-                              <td className="px-3 py-2.5 text-right font-mono-num whitespace-nowrap">
+                              <td className={cn("px-3 py-2.5 text-right font-mono-num whitespace-nowrap", blur)}>
                                 {grp.units.toFixed(3)}
                               </td>
                               <td className="px-3 py-2.5 text-right whitespace-nowrap">
@@ -1444,7 +1444,7 @@ function MutualFundsInner() {
                                     <td className="px-3 py-2 text-[var(--muted-foreground)] whitespace-nowrap">
                                       {formatDateIN(folioRow.last_txn_date)}
                                     </td>
-                                    <td className="px-3 py-2 text-right font-mono-num text-[var(--muted-foreground)] whitespace-nowrap">
+                                    <td className={cn("px-3 py-2 text-right font-mono-num text-[var(--muted-foreground)] whitespace-nowrap", blur)}>
                                       {folioRow.units.toFixed(3)}
                                     </td>
                                     <td className="px-3 py-2 text-right text-[var(--muted-foreground)] whitespace-nowrap">—</td>

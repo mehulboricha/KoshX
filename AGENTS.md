@@ -1,10 +1,240 @@
-# Project Maintenance Rules (KoshX)
+# Project Maintenance Rules & Master Rebuild Specification (KoshX)
 
-1. **Keep `REBUILD_PROMPT.md` Up to Date Automatically**:
-   - Whenever you add, remove, or modify database models, Alembic migrations, financial/tax engine rules, API endpoints, services, caching/PWA behavior, frontend routes/pages, calculators, Docker/runtime configuration, or test suites in this repository, update `REBUILD_PROMPT.md` in the same task before finishing or committing so it remains an accurate, self-contained specification for regenerating KoshX from scratch.
-   - Keep `REBUILD_PROMPT.md` strictly free of real personal data, private PANs, personal credentials, or live portfolio numbers (use only generic placeholder examples or documented demo defaults).
+1. **Keep `AGENTS.md` Up to Date Automatically**:
+   - Whenever you add, remove, or modify database models, Alembic migrations, financial/tax engine rules, API endpoints, services, caching/PWA behavior, frontend routes/pages, calculators, Docker/runtime configuration, or test suites in this repository, update `AGENTS.md` in the same task before finishing or committing so it remains an accurate, self-contained specification for regenerating KoshX from scratch.
+   - Keep `AGENTS.md` strictly free of real personal data, private PANs, personal credentials, or live portfolio numbers (use only generic placeholder examples or documented demo defaults).
 
 2. **Verification, Commit & Auto-Push to `main`**:
    - Backend (Dockerized, or local `.venv` if present): `docker build --target test -t koshx-backend-test ./backend && docker run --rm koshx-backend-test sh -c "ruff check app tests && pytest -v"`.
    - Frontend (Dockerized, or local `npm` if present): `docker build --target builder -t koshx-frontend-test ./frontend && docker run --rm koshx-frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"`.
    - After passing verification and ensuring zero personal data/credentials exist in the diff, automatically commit to `main` and run `git push origin main`.
+
+---
+
+## Copy-Paste Master Prompt
+
+```text
+Build KoshX, a self-hosted, privacy-first, multi-user Indian Family Wealth, Investment & Income Tax Operating System packaged for Raspberry Pi 4 (ARM64) Docker Compose and installable as a lightweight PWA on macOS and iOS (iPhone).
+
+Implement the entire stack strictly matching all schemas, quantitative algorithms, Indian tax laws, API contracts, frontend pages, calculators, caching, PWA, security controls, and tests specified in the sections below:
+- Backend: Python 3.11+, FastAPI, SQLAlchemy 2.0 (async) + aiosqlite/SQLite WAL (PostgreSQL-compatible via KOSHX_DATABASE_URL), Alembic (batch mode), Pydantic Settings v2, APScheduler (Asia/Kolkata), httpx, BeautifulSoup4, casparser + pypdf, pyotp + segno.
+- Frontend: Next.js 15 App Router (output: standalone), React 19, TypeScript, Tailwind CSS v4, @fontsource/inter + @fontsource/jetbrains-mono, ECharts 5 (Canvas), @tanstack/react-table v8, lucide-react.
+- Strictly enforce Indian locale/fiscal standards: en-IN formatting (₹12,34,567), DD-MM-YYYY dates in Asia/Kolkata IST, April 1–March 31 financial years, Last-Observation-Carried-Forward (LOCF) pricing, strict per-(holder, asset, folio) FIFO lots with exact calendar-month anniversaries, custom XIRR solver (Newton-Raphson + Brent fallback), multi-user row-level isolation by user_id, per-user 30-minute per-device PIN lock, TOTP 2FA, and zero external telemetry.
+```
+
+---
+
+## 1. Tech Stack, Environment & Deployment Architecture
+
+### Directory Layout
+```text
+koshx/
+├── AGENTS.md                       # Maintenance rules + full system specification & rebuild blueprint
+├── README.md
+├── .env.example
+├── docker-compose.yml
+├── backend/
+│   ├── Dockerfile                  # Multi-stage: base -> test (dev/pytest/ruff) & runtime
+│   ├── pyproject.toml
+│   ├── alembic.ini
+│   ├── alembic/versions/           # 12 sequential migrations (batch mode for SQLite)
+│   ├── app/
+│   │   ├── config.py
+│   │   ├── database.py
+│   │   ├── main.py
+│   │   ├── models/                 # base, user, holder, asset, ledger, fixed_income, cache, research, tax
+│   │   ├── schemas/                # core, wealth, tax Pydantic models
+│   │   ├── engine/                 # pure deterministic math/tax engines (zero DB calls)
+│   │   ├── services/               # DB-backed orchestration, auth, sync, parsers, caching
+│   │   └── api/                    # FastAPI routers mounted at /api
+│   └── tests/                      # 14 pytest modules (75 async & unit tests)
+└── frontend/
+    ├── Dockerfile
+    ├── next.config.ts
+    ├── package.json
+    ├── public/                     # manifest.json, sw.js (koshx-static-v2), logo.png, icon-64.png, icon-192.png, icon-512.png, apple-touch-icon.png
+    └── src/
+        ├── app/                    # 20 App Router pages + layout.tsx + globals.css
+        ├── components/             # AppShell, AuthProvider, FilterProvider, ThemeProvider, PwaRegister, EChartBox, ui/*
+        └── lib/                    # api.ts, calculators.ts, format.ts, url-state.ts, user-prefs.ts, utils.ts + Node tests
+```
+
+### Runtime, Ports & Environment Variables (`.env.example`, `backend/app/config.py`)
+- **Ports:** Frontend on `8001`, Backend API on `8002` (proxied seamlessly via Next.js rewrite `/api/:path* -> ${KOSHX_BACKEND_URL || http://localhost:8002}/api/:path*`).
+- **Config (`Settings` with `env_prefix="KOSHX_"`):**
+  - `KOSHX_DATABASE_URL`: `sqlite+aiosqlite:///./data/config/koshx.db` (Docker default `sqlite+aiosqlite:////data/config/koshx.db`; also accepts `DATABASE_URL`).
+  - `KOSHX_CACHE_DATABASE_URL`: `sqlite+aiosqlite:///./data/cache/koshx_cache.db` (Docker default `sqlite+aiosqlite:////data/cache/koshx_cache.db`; auto-maps isolated test DBs to sibling `<stem>_cache.db`).
+  - `KOSHX_CONFIG_DIR`: `./data/config`, `KOSHX_CACHE_DIR`: `./data/cache`, `KOSHX_BACKUP_DIR`: `./data/cache/backups` (Docker defaults `/data/config`, `/data/cache`, `/data/cache/backups`).
+  - `KOSHX_CORS_ORIGINS`: `["http://localhost:8001", "http://127.0.0.1:8001"]`.
+  - `KOSHX_TIMEZONE`: `"Asia/Kolkata"`.
+  - `KOSHX_ENABLE_SCHEDULER`: `True` (set `False` in tests).
+  - `KOSHX_DEFAULT_ADMIN_EMAIL` / `KOSHX_DEFAULT_ADMIN_PASSWORD`: initial bootstrap admin credentials (`admin@mehulboricha.com` / `admin@123`).
+  - `KOSHX_SYNC_COOLDOWN_MINUTES`: `30`.
+  - `KOSHX_LOGIN_RATE_LIMIT_MAX_ATTEMPTS`: `5`, `KOSHX_LOGIN_RATE_LIMIT_WINDOW_SECONDS`: `900`.
+
+### Raspberry Pi 4 & Docker Tuning
+- **`backend/app/database.py` SQLite PRAGMAs & Dual-DB Split on connect:**
+  - Config DB (`main`, `/data/config/koshx.db`) attaches Cache DB (`CACHE_SCHEMA = "cache_db"`, `/data/cache/koshx_cache.db`) on every connection via `ATTACH DATABASE ... AS cache_db` with `WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `temp_store=MEMORY`, `cache_size=-16384` (16 MB), `mmap_size=67108864` (64 MB), `wal_autocheckpoint=1000`, and `foreign_keys=ON`.
+  - `migrate_legacy_single_db_layout()` automatically copies any pre-existing single-volume `/app/data/koshx.db` (+ `backups/`) into `/data/config/` before migrations run.
+- **`backend/Dockerfile` (`python:3.12-slim` multi-stage `base` / `test` / `runtime`):**
+  - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `/data/config` + `/data/cache/backups` directories.
+  - `test` stage clears `PYTHONOPTIMIZE=` and installs `.[dev]` + `tests/` for containerized `ruff` + `pytest`.
+  - `runtime` target omits `tests/` and `[dev]` packages and runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log` (`--workers 1` protects SQLite concurrency + shared in-memory caches/jobs/rate limiter).
+- **`frontend/Dockerfile` (`node:22-alpine`, multi-stage standalone):**
+  - `NODE_ENV=production`, `NODE_OPTIONS="--max-old-space-size=384"`, `HOSTNAME=0.0.0.0`, `PORT=8001`, `TZ=Asia/Kolkata`, runs `sh -c "HOSTNAME=0.0.0.0 exec node server.js"` (explicit `HOSTNAME=0.0.0.0` at both image `ENV` and entrypoint guarantees Next.js binds to `0.0.0.0` even when `network_mode: host` injects the Linux host's hostname).
+- **`docker-compose.yml`:**
+  - `koshx-backend` + `koshx-frontend`, bind-mounted host persistence (`./data/config:/data/config` for critical config/ledger and `./data/cache:/data/cache` for regenerable caches/catalogs/nightly DB snapshots), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
+- **`frontend/next.config.ts`:**
+  - `output: "standalone"`, `compress: true`, `poweredByHeader: false`, `images: { unoptimized: true }`, `experimental.middlewareClientMaxBodySize: "512mb"`, `experimental.proxyTimeout: 300_000`, `experimental.optimizePackageImports: ["lucide-react"]`.
+
+---
+
+## 2. Database Schema & Migrations (`backend/app/models/*.py` & `alembic/`)
+
+All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`render_as_batch=True`, 12 revisions; revision `b2c3d4e5f6a7` migrates regenerable cache tables into `CACHE_SCHEMA = "cache_db"` and `VACUUM`s `main`; revision `c3d4e5f6a7b8` adds `recurring_incomes`). Market prices & MF research catalog are **shared globally**; user holdings, PAN holders, bank/FD/PPF/NPS/loans, tax data, recurring incomes, goals, and watchlists are **strictly isolated by `user_id`**.
+
+1. **`users`**: `id` (PK), `email` (unique idx), `name`, `password_hash`, `role` (`ADMIN`|`USER`), `is_active`, `totp_secret`, `totp_pending_secret`, `totp_enabled`, `backup_codes_json`, `token_version` (int default 1), `last_login_at`, `created_at`, `updated_at`.
+2. **`audit_logs`**: `id` (PK), `actor_user_id` (FK `users.id` SET NULL), `actor_email`, `target_user_id` (FK `users.id` SET NULL), `target_email`, `action` (idx), `ip_address`, `user_agent`, `details`, `metadata_json`, `created_at` (idx).
+3. **`holders`**: `id` (PK), `user_id` (FK `users.id` CASCADE, idx), `name`, `pan` (String(10), idx), `dob`, `is_senior_citizen`, `holder_type` (`INDIVIDUAL`|`SENIOR_CITIZEN`|`SUPER_SENIOR`|`HUF`), `default_tax_regime` (`NEW`|`OLD`), `is_custom_name` (bool default True), timestamps. Unique constraint `(user_id, pan)`.
+4. **`assets`** (shared global master): `id` (PK), `asset_class` (`MF`|`NPS`|`GOLD_ETF`|`SGB`|`PHYSICAL_GOLD`|`EQUITY`|`BENCHMARK`), `symbol_or_amfi_code`, `isin`, `name`, `amc_or_issuer`, `equity_pct`, `debt_pct`, `gold_pct` (`Numeric(7,4)`), `tax_classification` (`EQUITY_65`|`DEBT_SPECIFIED`|`NON_DEBT_24M`|null), `is_custom_allocation` (bool default False), `metadata_json` (JSON: SGB issue_date/price/coupon/freq/first_interest, physical gold `purity_karat`/`locker_location`, IDCW `growth_amfi_code`/`growth_scheme_name`, NPS tier/pfm), timestamps. Unique `(asset_class, symbol_or_amfi_code)`.
+5. **`price_history`** (shared global): `id` (PK), `asset_id` (FK `assets.id` CASCADE), `date`, `price` (`Numeric(20,6)`), `source` (`AMFI`|`MFAPI`|`YAHOO`|`IBJA`|`IBJA_CSV`|`IBJA_HIST_EST`|`NPS`|`CAS_TX_NAV`|`CAS_VALUATION`|`MANUAL`|`DEMO`), `created_at`. Unique index `(asset_id, date)`.
+6. **`transactions`**: `id` (PK), `holder_id` (FK `holders.id` CASCADE), `asset_id` (FK `assets.id` CASCADE), `folio_or_ref`, `date` (idx), `type`, `units`, `nav_or_price`, `amount`, `charges` (`Numeric(20,6)`), `nominee_name`, `notes`, `source`, `created_at`. Composite index `ix_transactions_lot_key(holder_id, asset_id, folio_or_ref, date)`.
+7. **`cas_type_rules`**: `id` (PK), `cas_type` (unique), `sign_rule` (`KEEP_AS_IS`|`INVERT_SIGN`|`CONSIDER_ZERO`), `internal_type`, `description`, `is_active`. (Seeded with 24 standard CAMS/KFintech rules).
+8. **`bank_accounts`** & **`manual_balances`**:
+   - `bank_accounts`: `id`, `holder_id` (CASCADE), `bank_name`, `account_number_masked`, `account_type` (`SAVINGS`|`CURRENT`|`SWEEP`), `ifsc`, `is_liquid`, `nominee_name`, `notes`, `created_at`.
+   - `manual_balances`: `id`, `account_id` (FK `bank_accounts.id` CASCADE), `as_of_date`, `balance`, `notes`, `created_at`. Index `(account_id, as_of_date)`.
+9. **`fixed_deposits`**: `id`, `holder_id` (CASCADE), `fd_type` (`FD`|`RD`|`TAX_SAVER`), `bank`, `account_ref`, `principal`, `monthly_installment`, `interest_rate`, `compounding_freq` (`QUARTERLY`|`MONTHLY`|`HALF_YEARLY`|`ANNUALLY`|`SIMPLE`), `payout_type` (`CUMULATIVE`|`MONTHLY_PAYOUT`|`QUARTERLY_PAYOUT`|`HALF_YEARLY_PAYOUT`|`ANNUAL_PAYOUT`|`PAYOUT`), `periodic_payout`, `start_date`, `maturity_date`, `auto_renew`, `nominee`, `is_closed`, `closed_date`, `notes`, `created_at`.
+10. **`ppf_epf_accounts`** & **`ppf_epf_ledger`**:
+    - `ppf_epf_accounts`: `id`, `holder_id` (CASCADE), `account_type` (`PPF`|`EPF`|`VPF`), `institution`, `account_number`, `start_date`, `maturity_date`, `interest_rate`, `nominee`, `notes`, `created_at`.
+    - `ppf_epf_ledger`: `id`, `account_id` (FK CASCADE), `date`, `entry_type` (`CONTRIBUTION`|`INTEREST`|`WITHDRAWAL`), `amount`, `fy`, `notes`, `created_at`. Index `(account_id, date)`.
+11. **`loans`**, **`loan_rate_changes`**, **`loan_prepayments`**:
+    - `loans`: `id`, `holder_id` (CASCADE), `loan_type`, `lender`, `account_ref`, `principal`, `interest_rate`, `start_date`, `first_emi_date`, `tenure_months`, `emi_day`, `emi_amount`, `rate_reset_mode` (`REDUCE_TENURE`|`REDUCE_EMI`), `is_closed`, `notes`, `created_at`.
+    - `loan_rate_changes`: `id`, `loan_id` (CASCADE), `effective_date`, `interest_rate`, `notes`.
+    - `loan_prepayments`: `id`, `loan_id` (CASCADE), `date`, `amount`, `mode` (`REDUCE_TENURE`|`REDUCE_EMI`), `notes`.
+12. **`goals`** & **`goal_allocations`**:
+    - `goals`: `id`, `user_id` (FK `users.id` CASCADE), `name`, `holder_id` (FK `holders.id` SET NULL), `target_corpus`, `target_date`, `priority`, `notes`, `created_at`.
+    - `goal_allocations`: `id`, `goal_id` (CASCADE), `allocation_type` (`ASSET_FOLIO`|`FD`|`PPF_EPF`|`BANK_CASH`), `holder_id` (SET NULL), `asset_id` (CASCADE), `folio_or_ref`, `fixed_deposit_id` (CASCADE), `ppf_epf_account_id` (CASCADE), `bank_account_id` (CASCADE), `allocation_pct`, `notes`.
+13. **`nps_contributions`** & **`nps_valuations`** (simple manual NPS mode):
+    - `nps_contributions`: `id`, `holder_id` (CASCADE), `pran`, `date`, `entry_type`, `amount`, `notes`, `created_at`.
+    - `nps_valuations`: `id`, `holder_id` (CASCADE), `pran`, `as_of_date`, `value`, `notes`, `created_at`.
+14. **`daily_valuation_cache`** (`cache_db` schema): `id`, `holder_id` (indexed int), `asset_id` (indexed int), `date`, `units`, `nav_or_price`, `invested_value`, `market_value`, `unrealized_gain`, `computed_at`. Unique index `(holder_id, asset_id, date)`.
+15. **`sync_logs`** (`cache_db` schema): `id`, `source`, `status`, `assets_updated`, `prices_inserted`, `error_message`, `started_at`, `finished_at`.
+16. **`app_settings`** (config `main` schema): `key` (PK String(100)), `value_json`, `updated_at`. Stores per-user/global configs (`target_allocation:u{id}`, `india_cpi_by_fy:u{id}`, `action_center_read:u{id}`, `ui_preferences:u{id}`, `user_pin_lock:u{id}`, `auth_session_secret`, `auth_pin_config`).
+17. **`response_cache`** (`cache_db` schema, `ResponseCacheEntry`): `key` (PK String(128)), `value_json`, `updated_at`. Stores regenerable JSON endpoint response caches (`rcache:*`) and invalidation epochs (`perf_cache_epochs`) outside the config DB.
+18. **`mf_catalog`** (`cache_db` schema) & **`mf_watchlist`** (config `main` schema):
+    - `mf_catalog`: `id`, `scheme_code` (unique idx), `isin_growth` (idx), `isin_reinvest`, `scheme_name`, `amc`, `broad_category`, `sebi_category`, `plan` (`DIRECT`|`REGULAR`), `option` (`GROWTH`|`IDCW`), `latest_nav`, `nav_date`, `kuvera_code`, `return_1y`/`3y`/`5y`/`inception`, `volatility`, `expense_ratio`, `aum_cr`, `fund_manager`, `fund_rating`, `crisil_rating`, `inception_date`, `portfolio_turnover`, `quant_score`, `details_json` (stores `nav_points`, `option_label`, `full_scheme_name`, `quant_computed_at` with 30-day TTL, timestamps), `holdings_json` (imported AMC holdings), `updated_at`.
+    - `mf_watchlist`: `id`, `user_id` (CASCADE), `scheme_code`, `notes`, `created_at`. Unique `(user_id, scheme_code)`.
+19. **`tax_manual_incomes`**, **`recurring_incomes`**, **`taxes_paid`**, **`fy_tax_rules`**:
+    - `tax_manual_incomes`: `id`, `holder_id` (CASCADE), `fy`, `savings_interest`, `salary_income`, `pension_income`, `gross_rent`, `municipal_tax`, `home_loan_interest_24b`, `is_house_self_occupied`, `other_income`, `deduction_80c`, `deduction_80d`, `deduction_80ccd_1b`, `deduction_80ccd_2`, `deduction_80tta_ttb`, `other_deductions`, `bf_stcl`, `bf_ltcl`, `notes`, `updated_at`. Unique `(holder_id, fy)`.
+    - `recurring_incomes`: `id`, `holder_id` (CASCADE), `title`, `income_type` (`RENT`|`PENSION`|`SALARY`|`OTHER_INCOME`), `frequency` (`MONTHLY`|`QUARTERLY`|`HALF_YEARLY`|`ANNUAL`), `amount` (`Numeric(20,6)`), `start_date`, `end_date` (nullable), `is_active`, `notes`, `created_at`, `updated_at`. Index `ix_recurring_incomes_holder_active(holder_id, is_active)`.
+    - `taxes_paid`: `id`, `holder_id` (CASCADE), `fy`, `date`, `tax_type` (`TDS`|`ADVANCE_TAX`|`SELF_ASSESSMENT`), `source_or_challan`, `bsr_code`, `amount`, `notes`, `created_at`. Index `(holder_id, fy)`.
+    - `fy_tax_rules`: `id`, `fy` (unique idx), `rules_json`, `updated_at`.
+
+---
+
+## 3. Financial, Quantitative & Indian Tax Engines (`backend/app/engine/`)
+
+- **FIFO (`fifo.py`)**:
+  - Strict FIFO queue per `(holder, asset, folio)`. Same-day ordering: `(date, priority, tx_id)` where inflows (`0`) < splits (`1`) < non-unit events (`2`) < outflows (`3`).
+  - Corporate splits multiply `original_units` & `remaining_units` and divide `cost_per_unit` while preserving original `purchase_date`. `BONUS` enters at zero cost. `DIVIDEND_REINVEST` uses `abs(units) * abs(nav)` when CAS reports amount `0` and is excluded from cash flows (avoiding double counting XIRR). Inflow charges increase cost; outflow charges reduce proceeds.
+  - Exact anniversary rule: `is_ltcg_eligible = (purchase_date + relativedelta(months=ltcg_months)) < eval_date` (exact anniversary day is STCG; LTCG starts the next day).
+  - Sec 112A grandfathering (`2018-02-01`): `gf_cost = max(cost_per_unit, min(fmv_2018, sale_price_per_unit))` when `buy_date < 2018-02-01` and `is_ltcg`.
+  - `compute_fifo_timeline` performs an $O(N + D)$ single-pass timeline evaluation over sorted sample dates.
+- **Custom XIRR (`xirr.py`)**:
+  - Merges same-day cash flows, drops zero-sum days, uses Actual/365 normalized by max absolute cash flow.
+  - Solves with damped Newton-Raphson across 8 initial rate guesses `(0.10, 0.0, 0.25, -0.10, 0.50, -0.35, 1.0, 5.0)` and falls back to Brent's method across 26 bracket intervals in `[-0.99999, 1e12]`. Returns `None` if fewer than 2 non-zero dates or lacks sign change.
+- **Fixed Deposits, RD & Loans (`fixed_income.py`)**:
+  - FD/RD use Actual/365 (`days / 365`). Supports `QUARTERLY`/`MONTHLY`/`HALF_YEARLY`/`ANNUALLY`/`SIMPLE`. Payout FDs (`MONTHLY_PAYOUT`, `QUARTERLY_PAYOUT`, etc.) keep `current_value == principal` and compute annualized interest (using discounted monthly payout rate `12 * ((1 + r/4)^(1/3) - 1)` when `periodic_payout` is unset). RD compounds every monthly installment individually. Reports `effective_annual_yield` and `post_tax_yield`.
+  - Loans support `first_emi_date` override, broken-period 1st-month daily interest `P * r * (days / 365)`, floating `rate_changes` (`REDUCE_TENURE` keep EMI or `REDUCE_EMI` re-amortize), annual EMI `step_up_pct`, and `prepayments`.
+- **Sovereign Gold Bonds (`sgb.py`) & Pricing (`pricing.py`)**:
+  - SGB tracks `2.5%` annual interest on `issue_price * grams` paid semi-annually (or quarterly) starting from `issue_date` for periods after `purchase_date` + optional stub `first_interest`, valued at IBJA 999 `/g`, computing true XIRR (coupons + market/redemption value) and flagging 5Y exit windows & 8Y maturity.
+  - `PriceSeries` uses `bisect_right` for $O(\log N)$ LOCF lookups (`price_date <= target_date`).
+- **NPS (`nps.py`)**:
+  - Evaluates simple contribution/valuation snapshots via piecewise interval XIRR between snapshots, post-latest-snapshot compounding at overall XIRR (`is_projected=True`), and exact snapshot value on exact dates.
+- **MF Quant Engine (`mf_research.py`)**:
+  - Trailing LOCF returns (`1M/3M/6M` abs, `1Y/3Y/5Y/10Y/Inception` CAGR), FY-by-FY table vs benchmark, Max Drawdown & recovery days, 3Y monthly Risk Metrics (`Rf = 6.5%`: Volatility, Downside Deviation, Sharpe, Sortino, Beta, Alpha, R², Tracking Error, Information Ratio, Up/Down Capture), 1Y/3Y/5Y Rolling Return distributions, Correlation Matrix, Stock Overlap % (`sum(min(w_a, w_b))`), Holdings Sector/Cap/P/E summary.
+  - **100-pt KoshX Quant Score**: Consistency (30) + Risk-Adjusted Alpha/Sortino (25) + Downside/Drawdown (20) + Cost Efficiency/Direct-vs-Regular & TER (15) + Longevity (10) + Closet-Index flag (`R² >= 92`, `alpha <= 0`, `TER >= 0.45`).
+  - **IDCW Analytics**: reconstructs ex-date payouts from Growth-twin vs IDCW NAV ratios, builds TRI series, checks capital erosion, and simulates 3Y IDCW vs Growth+SWP tax drag across tax slabs.
+
+---
+
+## 4. Services, Business Logic, Sync & Caching (`backend/app/services/`)
+
+- **Auth & Security (`auth.py`, `api/auth.py`, `api/admin_users.py`)**:
+  - PBKDF2-SHA256 password/PIN hashing (`600,000` iterations).
+  - Signed HTTP-only cookies (`koshx_session`, 7d TTL, `SameSite=Lax`) containing `uid`, `tv` (`token_version`), `exp`, optional `imp` (admin impersonator ID).
+  - First-boot `ensure_default_admin_user` seeds default Admin + `demo` user (with `seed_demo_family_data` when DB is empty).
+  - Google Authenticator TOTP 2FA + QR SVG (`segno`) + 8 SHA-256 single-use backup codes.
+  - Sliding-window rate limiter (`AuthRateLimiter`: 5 failures / 900s) covering `/auth/login`, `/auth/verify-2fa`, `/auth/pin/verify`, plus audit logs (`AuditLog`).
+  - Admin controls: create/update/enable/disable/delete users, reset 2FA, impersonate user (`POST /api/admin/users/{id}/impersonate`), view filtered audit logs, and full DB JSON/SQLite export & restore.
+  - Per-user 30-min device-independent PIN lock (`/auth/pin/setup`, `/verify`, `/disable`).
+- **CAS Importer (`cas_importer.py`)**:
+  - Supports PDF (`casparser`, `pypdf` fallback), JSON, CSV. Consensus PAN holder naming (respects `is_custom_name`), auto-upgrades ISIN MF codes to 6-digit AMFI codes, folds `STAMP_DUTY` into matching inflow `charges`, preserves identical same-day txs while deduping re-imports (`Counter`), seeds transaction/valuation NAVs, invalidates `DailyValuationCache`, and reconciles MF categories.
+- **Asset Classification (`asset_classification.py`)**:
+  - Decouples economic `equity_pct/debt_pct/gold_pct` (used for Asset Allocation & Rebalancing) from `tax_classification` (`EQUITY_65`, `DEBT_SPECIFIED`, `NON_DEBT_24M`) unless `is_custom_allocation=True`. For instance, Arbitrage funds are economically Debt (`0/100/0`) while taxed as `EQUITY_65`; International/US Equity & Gold FoFs are `EQUITY`/`GOLD` economically while taxed as `NON_DEBT_24M`.
+- **Shared Price & Catalog Sync (`price_sync.py`, `mf_research_svc.py`, `jobs.py`)**:
+  - Fetches AMFI `NAVAll.txt`, `api.mfapi.in` full histories, Yahoo Finance v8 indices/ETFs/stocks, `ibjarates.com` 999 gold (+ Yahoo `GC=F` & `INR=X` historical customs-duty adjusted backfill from 2010), `npsnav.in`, and Kuvera v4/v5 + Captnemo fund metadata.
+  - Enforces 30-minute cooldown across users (`force=True` restricted to ADMIN); async background job tracking via `/api/sync/run/start` and `/api/cas/import/start`.
+  - Screener TER & KoshX Quant Score enrichment (`QUANT_REFRESH_INTERVAL_DAYS = 30`) caches computed scores/TER for **30 days**.
+- **Indian Tax Engine (`tax_center.py`)**:
+  - Versioned `fy_tax_rules` (FY 2023-24 through FY 2026-27), modeling July 23, 2024 rate changes (STCG 15%->20%, LTCG 10%->12.5%, LTCG exemption ₹1L->₹1.25L), Sec 50AA debt rule & April 1, 2025 Intl/Gold FoF carve-out (`>24m` LTCG), pre-TDS gross IDCW recovery (`@ Rs.X per unit` parsing before whole-rupee Sec 194K TDS), FY 2025-26 New Regime slabs (0%..30% above ₹24L, ₹75k std deduction, 87A ₹12L/₹60k excl. special-rate CG + marginal relief), Old Regime age brackets + Chapter VI-A + Sec 24(b) (max ₹2L self-occupied), loss set-off & carry-forward, basic exemption shift, surcharge caps (15% CG cap, 25% New Regime cap), 4% cess, Advance Tax installments (15/45/75/100%) + Sec 234C interest, multi-FY × Holder Capital Gains & Dividend matrix, and automatic FY proration of active `recurring_incomes` (`RENT` with 30% Sec 24(a) deduction, `PENSION`, `SALARY`, `OTHER_INCOME`).
+- **Multi-Layer Caching & Scheduler (`valuation_cache.py`, `response_cache.py`, `main.py`)**:
+  - `DailyValuationCache` stores weekly + Mar 31 FIFO valuations with fast `GROUP BY` warm-check. `compute_fy_end_snapshots` also computes `return_windows` (`1Y`, `3Y`, `5Y`, `7Y`, `ALL`) with windowed XIRR %, `avg_annual_return_inr`, and `avg_monthly_return_inr`.
+  - `response_cache.py` caches JSON payloads in memory (512 cap) + `cache_db.response_cache` (`ResponseCacheEntry`) keyed by `today_ist()` & global/user epochs (`perf_cache_epochs`), automatically invalidated on HTTP mutations (`main.py` middleware), price sync/upserts, cache invalidation, and restore; excluded from `/data/config` and JSON/SQLite backups (legacy SQLite snapshots have `mf_catalog`/`daily_valuation_cache`/`sync_logs`/`rcache:%` stripped and `VACUUM`ed on restore).
+  - `APScheduler(IST)` runs daily `23:00` price sync, `23:15` SQLite backup (keeps 14 rolling `.db` snapshots), `23:30` MF Research catalog sync + score prewarm, and `*/4:10` portfolio cache prewarm.
+
+---
+
+## 5. Complete REST API Surface (`/api/...`)
+
+- **Health & Auth (`/api`)**: `GET /health`; `/auth/me`, `/auth/setup`, `/auth/login`, `/auth/verify-2fa`, `/auth/logout`, `/auth/change-password`, `/auth/2fa/{setup,confirm,disable}`, `/auth/pin/{setup,verify,disable}`.
+- **Admin (`/api/admin`)**: `/users` (GET/POST), `/users/{id}` (PATCH/DELETE), `/users/{id}/reset-2fa`, `/users/{id}/impersonate`, `/impersonation/stop`, `/audit-logs`.
+- **Core (`/api`)**: `/holders`, `/assets`, `/assets/{id}/prices`, `/assets/search-mf`, `/transactions`, `/cas-rules`, `/settings/target-allocation`.
+- **Sync & CAS (`/api/sync`, `/api/cas`)**: `/sync/status`, `/sync/run`, `/sync/run/start`, `/sync/run/status/{job_id}`, `/sync/ibja-csv`, `/cas/import`, `/cas/import/start`, `/cas/import/status/{job_id}`.
+- **Portfolio, MF & Gold (`/api`)**: `/portfolio/summary`, `/portfolio/pan-timeline`, `/fy-snapshots`, `/demo/seed`, `/mutual-funds/holdings?timeframe=...`, `/mutual-funds/ltcg-harvesting`, `/mutual-funds/{asset_id}/deep-dive`, `/gold/summary?timeframe=...`.
+- **MF Research (`/api/mf-research`)**: `/filters`, `/catalog/sync`, `/screener` (column-projected without `nav_points`/`holdings_json` blobs), `/screener/enrich`, `/screener/enrich-filtered`, `/screener/enrich-status`, `/schemes/{code}`, `/schemes/{code}/backtest`, `/schemes/{code}/holdings`, `/compare`, `/portfolio-overlap`, `/watchlist/{code}` (POST/DELETE).
+- **Wealth (`/api`)**: `/bank-accounts` (+ current/fy/quick balance routes), `/fixed-deposits`, `/ppf-epf` (+ ledger), `/nps/summary` (+ contributions & valuations), `/fy-snapshots/inflation`, `/loans` (+ rate-changes, prepayments, `/simulate`), `/goals` (+ `/allocations`), `/nominees` (GET/PATCH).
+- **Tax & Action Center (`/api`)**: `/tax/rules`, `/tax/rules/{fy}`, `/tax/capital-gains-matrix`, `/tax/summary`, `/tax/manual-income`, `/tax/recurring-incomes` (GET/POST/PATCH/DELETE), `/tax/taxes-paid`, `/action-center`, `/action-center/read`, `/action-center/unread`.
+- **System, Backup & Personal Data (`/api/system`)**: `/backup/sqlite`, `/backup/json`, `/export/my-data`, `/import/my-data` (full FK remapping into `current_user.id`, incl. `recurring_incomes`), `/delete/my-data` (requires `confirm_text == "DELETE"`, keeps credentials/2FA/PIN/preferences), `/restore/sqlite` (SQLite magic-header + `PRAGMA integrity_check` + table checks + safe pool disposal + `sqlite3.backup`), `/restore/json`, legacy `/auth/{status,set-pin,verify,disable}`, `/preferences` (GET/PUT).
+
+---
+
+## 6. Frontend Pages, Calculators, GPU/CPU Optimization & PWA (`frontend/`)
+
+- **20 App Router Pages (`src/app/**/page.tsx`)**:
+  `/`, `/login`, `/mutual-funds`, `/mutual-funds/[assetId]`, `/mutual-funds/explore`, `/mutual-funds/harvesting`, `/gold`, `/nps`, `/fixed-deposits` (`/fixed-income` redirects), `/bank-accounts`, `/loans`, `/calculators`, `/goals`, `/nominees`, `/tax`, `/tax/recurring-incomes`, `/fy-snapshots`, `/users` (admin), `/settings`.
+- **Navigation (`AppShell`)**:
+  - **Desktop (`>= 768px` sidebar)**: `Dashboard` | **Holdings:** `Mutual Funds`, `Gold`, `NPS`, `Fixed Deposits & PPF`, `Bank Accounts` | **Liabilities:** `Loans` | **Other:** `MF Research`, `Calculators`, `Goals`, `Nominee Matrix` | **Tax:** `LTCG Harvesting`, `Tax Center`, `Recurring Incomes`, `FY-Wise Wealth` | **Account:** `Users` (Admin), `Settings`.
+  - **Mobile/iOS PWA (`< 768px`)**: Fixed safe-area padded bottom tab bar (`Dashboard`, `MF`, `Gold`, `Tax`, `More`) replacing top horizontal nav pills, opening a bottom-sheet `More` drawer with grouped links to all remaining sections plus `Lock App` / `Sign Out`.
+- **FY-Wise Wealth (`/fy-snapshots`)**:
+  - Displays XIRR-Implied Portfolio Return (INR) card with timeframe selector (`1Y`, `3Y`, `5Y`, `7Y`, `All Time`, defaulting to `7Y`), showing Window XIRR %, Avg Annual Return (`₹/yr`), and Avg Monthly Return (`₹/mo`), alongside March 31 LOCF charts, YoY decomposition, and Sensex/Nifty 50/India CPI benchmarks.
+- **Calculators (`src/lib/calculators.ts`, `/calculators`)**:
+  1. `calculateLumpsum` (custom compounding periods/yr + inflation adjustment)
+  2. `calculateSip` (initial lumpsum + monthly SIP, annuity-due or ordinary, annual step-up %, inflation adjustment)
+  3. `calculateSwp` (monthly ledger, step-up %, proportional cost-basis gain tax, depletion & 50-yr sustainability check)
+  4. `calculateIdcw` (IDCW Payout vs Reinvest corpus & post-tax cash flows with slab+cess vs equity LTCG above ₹1.25L)
+  5. `calculateLoan` (reducing-balance EMI, extra monthly EMI & annual prepayments, interest/months saved)
+  6. `compareSwpVsLoan` (`PRE_TAX` | `EQUITY_MF` with annual ₹1.25L 12-month LTCG exemption & 20% STCG | `SLAB_TAX` gross-up, down payment, saved-EMI SIP comparison, 40-iter binary search for break-even SWP return %)
+  7. `compareBuyVsRent` (Day-0 cashflow parity, annual rent/maintenance escalations, optional Old Regime Sec 24b tax shield capped ₹2L/yr, optional exit tax + 1% brokerage on property LTCG 12.5% >24m & equity LTCG >12m, inflation-adjusted real wealth, 40-iter binary search for break-even appreciation %)
+  8. `calculateXirr` (client XIRR for windowed chart stats)
+- **UX State & Security**:
+  - `useUrlParam` for bookmarkable tabs/views; `useUserPreferences` (`localStorage` + debounced `/api/system/preferences`) persisting chart timeframes (`dashboard_timeframe`, `pan_timeframe`, `mf_timeframe`, `gold_timeframe`, `mf_deep_timeframe`), legend toggles, `cost_overlay`, `gold_chart_mode`, `selectedHolderId`, `liquidOnly`.
+  - Per-device 30-min PIN lock (`koshx:pin_unlock:u${user.id}` in `localStorage`, checked every 15s + focus + visibilitychange, bypassed during impersonation).
+  - Privacy blur toggle (`.privacy-blur` applied to all INR amounts, Gold grams/weight, MF/NPS units, and masked chart tooltips/axes) and Dark/Light theme.
+- **Performance, GPU/CPU & Mac/iPhone PWA**:
+  - `apiFetch` deduplicates concurrent `GET`s, caches read-only endpoints in memory (`120` max FIFO, `300s`/`90s` TTL), invalidates automatically on mutations/sync/auth switches, and polls jobs at 600ms. Active MF view lazy-loads transactions only when opening Transaction Ledger.
+  - `EChartBox` caps `devicePixelRatio <= 2`, disables animations by default, auto-applies `sampling: "lttb"` on `line` series > 250 points, uses `lazyUpdate: true`, and throttles `ResizeObserver` via `requestAnimationFrame`.
+  - Sticky header avoids `backdrop-blur` compositing overhead; mobile views shield `--pwa-top-inset` (`env(safe-area-inset-top) + 14px` in mobile standalone mode) / `env(safe-area-inset-bottom)` with `appleWebApp.statusBarStyle: "black"`; CSS sets `overscroll-behavior-y: contain`, `touch-action: manipulation`, `16px` mobile form controls, `prefers-reduced-motion: reduce`, and pinch/gesture zoom prevention (`viewport.userScalable: false` + `PwaRegister` guards) so iOS/Mac PWAs behave like native apps.
+  - PWA (`manifest.json`, `logo.png`, `icon-64.png`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`, `appleWebApp` standalone meta + `viewportFit: "cover"`, `sw.js` `koshx-static-v2`): caches immutable static JS/CSS/font/icon bundles while passing `/api/*` directly to network.
+
+---
+
+## 7. Automated Test Suite Blueprint (88 Tests Total)
+
+- **Backend (14 files, 75 tests in `backend/tests/`):**
+  `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_new_features.py` (7), `test_xirr.py` (6), `test_fifo.py` (5), `test_phase2_apis.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
+- **Frontend (2 files, 13 Node test assertions in `frontend/src/lib/`):**
+  `calculators.test.mjs` (8 tests covering Lumpsum, SIP, SWP, IDCW, Loan, SWP vs Loan, Buy vs Rent, XIRR) + `format.test.mjs` (5 tests covering `formatINR`, `formatINRCompact`, `getIndianFY`, `formatDateIN`, `isLtcgEligible`).
+- **Verification Commands (Containerized):**
+  - Backend: `docker build --target test -t koshx-backend-test ./backend && docker run --rm koshx-backend-test sh -c "ruff check app tests && pytest -v"`
+  - Frontend: `docker build --target builder -t koshx-frontend-test ./frontend && docker run --rm koshx-frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"`

@@ -607,7 +607,7 @@ function TaxCenterInner() {
                                 </Badge>
                               </td>
                               <td className="px-2.5 py-1.5 font-mono-num">{d.buy_date ? formatDateIN(d.buy_date) : "—"}</td>
-                              <td className="px-2.5 py-1.5 text-right font-mono-num">{d.units > 0 ? d.units.toFixed(3) : "—"}</td>
+                              <td className={cn("px-2.5 py-1.5 text-right font-mono-num", blur)}>{d.units > 0 ? d.units.toFixed(3) : "—"}</td>
                               <td className={cn("px-2.5 py-1.5 text-right font-mono-num", blur)}>{d.cost > 0 ? formatINR(d.cost) : "—"}</td>
                               <td className={cn("px-2.5 py-1.5 text-right font-mono-num", blur)}>{formatINR(d.proceeds)}</td>
                               <td
@@ -1057,9 +1057,22 @@ function TaxCenterInner() {
           </div>
 
           <Card>
-            <CardHeader>
-              <CardTitle>Manual Income, Rental (30% NAV Deduction) &amp; Old-Regime Deductions</CardTitle>
-              <CardDescription>Savings interest auto-links to 80TTA (₹10k) / 80TTB (₹50k senior citizen)</CardDescription>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+              <div>
+                <CardTitle>Manual Income, Rental (30% NAV Deduction) &amp; Old-Regime Deductions</CardTitle>
+                <CardDescription>
+                  Savings interest auto-links to 80TTA (₹10k) / 80TTB (₹50k senior citizen). Active{" "}
+                  <a href="/tax/recurring-incomes" className="text-emerald-500 underline underline-offset-2">
+                    Recurring Incomes
+                  </a>{" "}
+                  ({formatINR(data?.recurring_income?.total ?? 0)} in {fy}) are added automatically.
+                </CardDescription>
+              </div>
+              {(data?.recurring_income?.total ?? 0) > 0 && (
+                <Badge variant="emerald" className={blur}>
+                  + {formatINR(data?.recurring_income?.total ?? 0)} Recurring Included
+                </Badge>
+              )}
             </CardHeader>
             <CardContent>
               <form onSubmit={handleSaveManual} className="grid gap-3 sm:grid-cols-3 lg:grid-cols-4 text-xs">
@@ -1078,17 +1091,34 @@ function TaxCenterInner() {
                   ["deduction_80tta_ttb", "80TTA/80TTB Override (0=Auto)"],
                   ["bf_stcl", "Brought-Forward STCL (₹)"],
                   ["bf_ltcl", "Brought-Forward LTCL (₹)"],
-                ] as const).map(([field, label]) => (
-                  <label key={field} className="space-y-1">
-                    <span className="text-[var(--muted-foreground)]">{label}</span>
-                    <input
-                      type="number"
-                      value={manual[field]}
-                      onChange={(e) => setManual({ ...manual, [field]: Number(e.target.value) })}
-                      className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
-                    />
-                  </label>
-                ))}
+                ] as const).map(([field, label]) => {
+                  const recAdd =
+                    field === "salary_income"
+                      ? data?.recurring_income?.salary_income ?? 0
+                      : field === "pension_income"
+                        ? data?.recurring_income?.pension_income ?? 0
+                        : field === "gross_rent"
+                          ? data?.recurring_income?.gross_rent ?? 0
+                          : field === "other_income"
+                            ? data?.recurring_income?.other_income ?? 0
+                            : 0;
+                  return (
+                    <label key={field} className="space-y-1">
+                      <span className="text-[var(--muted-foreground)]">{label}</span>
+                      <input
+                        type="number"
+                        value={manual[field]}
+                        onChange={(e) => setManual({ ...manual, [field]: Number(e.target.value) })}
+                        className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                      />
+                      {recAdd > 0 && (
+                        <span className={cn("block text-[10px] text-emerald-500 font-mono-num", blur)}>
+                          + {formatINR(recAdd)} recurring auto-added
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
                 <label className="flex items-center gap-2 pt-5">
                   <input
                     type="checkbox"

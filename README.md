@@ -160,10 +160,10 @@ npm run dev
 
 ```bash
 # Backend static checks + full pytest suite inside Docker (74 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Smart Action Center, Multi-User Auth, Split DB Migration)
-docker build --target test -t koshx-backend-test ./backend && docker run --rm koshx-backend-test sh -c "ruff check app tests && pytest -v"
+docker build --target test -t koshx_backend-test ./backend && docker run --rm koshx_backend-test sh -c "ruff check app tests && pytest -v"
 
 # Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build inside Docker
-docker build --target builder -t koshx-frontend-test ./frontend && docker run --rm koshx-frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"
+docker build --target builder -t koshx_frontend-test ./frontend && docker run --rm koshx_frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"
 ```
 
 ---

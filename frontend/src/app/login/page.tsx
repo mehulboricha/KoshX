@@ -64,7 +64,7 @@ export default function LoginPage() {
     return (
       <div className="min-h-screen bg-[var(--background)] flex items-center justify-center p-4 pt-[calc(1rem+var(--pwa-top-inset))] pb-[calc(1rem+env(safe-area-inset-bottom))]">
         <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)]">
-          <ShieldCheck className="h-4 w-4 text-emerald-500 animate-pulse" />
+          <img src="/logo.png" alt="KoshX" className="h-5 w-5 object-contain animate-pulse" />
           Loading KoshX session...
         </div>
       </div>
@@ -76,8 +76,8 @@ export default function LoginPage() {
       <Card className="w-full max-w-md border-[var(--border)] bg-[var(--card)] shadow-xl">
         <CardHeader className="space-y-2 pb-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-500">
-              <ShieldCheck className="h-5 w-5" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1">
+              <img src="/logo.png" alt="KoshX" className="h-7 w-7 object-contain" />
             </div>
             <div>
               <CardTitle className="text-base">

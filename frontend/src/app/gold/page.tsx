@@ -210,7 +210,7 @@ export default function GoldPage() {
           </div>
         ),
       },
-      { accessorKey: "grams", header: "Grams", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(2)} g</span> },
+      { accessorKey: "grams", header: "Grams", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(2)} g</span> },
       {
         accessorKey: "purchase_price",
         header: "Unit / Face ₹",
@@ -332,7 +332,7 @@ export default function GoldPage() {
       { accessorKey: "name", header: "Item" },
       { accessorKey: "holder_name", header: "Holder" },
       { accessorKey: "purity", header: "Purity" },
-      { accessorKey: "grams", header: "Weight (24K Eq.)", cell: ({ row }) => <span className="font-mono-num">{row.original.grams}g ({row.original.equivalent_24k_grams}g)</span> },
+      { accessorKey: "grams", header: "Weight (24K Eq.)", cell: ({ row }) => <span className={cn("font-mono-num", blur)}>{row.original.grams}g ({row.original.equivalent_24k_grams}g)</span> },
       { accessorKey: "making_charges", header: "Making Charges", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{formatINR(Number(getValue()))}</span> },
       { accessorKey: "melt_value", header: "Melt Value", cell: ({ getValue }) => <span className={cn("font-mono-num font-semibold", blur)}>{formatINR(Number(getValue()))}</span> },
       {
@@ -409,8 +409,8 @@ export default function GoldPage() {
         ),
       },
       { accessorKey: "holder_name", header: "Holder" },
-      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(2)}</span> },
-      { accessorKey: "estimated_grams", header: "Est. Grams", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(2)} g</span> },
+      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(2)}</span> },
+      { accessorKey: "estimated_grams", header: "Est. Grams", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(2)} g</span> },
       { accessorKey: "invested_amount", header: "Invested", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{formatINR(Number(getValue()))}</span> },
       { accessorKey: "current_value", header: "Current Value", cell: ({ getValue }) => <span className={cn("font-mono-num font-semibold", blur)}>{formatINR(Number(getValue()))}</span> },
       {
@@ -614,7 +614,7 @@ export default function GoldPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Gold Holding (24K Eq.)</CardDescription>
-            <CardTitle className="font-mono-num text-2xl">{data?.total_24k_grams ?? 0} g</CardTitle>
+            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{data?.total_24k_grams ?? 0} g</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">Physical + Gold ETF + SGB unified weight</CardContent>
         </Card>

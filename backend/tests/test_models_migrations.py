@@ -32,6 +32,7 @@ async def test_all_tables_exist(db_session: AsyncSession) -> None:
         "goals",
         "goal_allocations",
         "tax_manual_incomes",
+        "recurring_incomes",
         "taxes_paid",
         "fy_tax_rules",
         "app_settings",

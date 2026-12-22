@@ -252,7 +252,7 @@ export default function NpsPage() {
         ),
       },
       { accessorKey: "tier", header: "Tier / Class", cell: ({ row }) => <Badge variant="outline">{row.original.tier} &bull; {row.original.scheme_type}</Badge> },
-      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(3)}</span> },
+      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(3)}</span> },
       { accessorKey: "invested", header: "Invested", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{formatINR(Number(getValue()))}</span> },
       { accessorKey: "current_value", header: "Current Value", cell: ({ getValue }) => <span className={cn("font-mono-num font-semibold", blur)}>{formatINR(Number(getValue()))}</span> },
       { accessorKey: "xirr_pct", header: "XIRR", cell: ({ getValue }) => <span className="font-mono-num text-emerald-500">{formatPercent(getValue() as number | null)}</span> },

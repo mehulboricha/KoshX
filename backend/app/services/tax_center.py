@@ -6,6 +6,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from dateutil.relativedelta import relativedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +26,7 @@ from app.models import (
     FixedDeposit,
     FyTaxRule,
     Holder,
+    RecurringIncome,
     TaxManualIncome,
     TaxPaid,
     Transaction,
@@ -40,6 +42,44 @@ from app.services.asset_classification import (
 SPECIFIED_MF_CUTOFF = date(2023, 4, 1)
 JUL23_2024 = date(2024, 7, 23)
 APR01_2025 = date(2025, 4, 1)
+
+_FREQ_STEP_MONTHS = {
+    "MONTHLY": 1,
+    "QUARTERLY": 3,
+    "HALF_YEARLY": 6,
+    "ANNUAL": 12,
+}
+
+
+def compute_recurring_income_for_fy(
+    row: RecurringIncome,
+    fy_start: date,
+    fy_end: date,
+) -> tuple[float, int]:
+    """Return (fy_total_inr, occurrences_in_fy) for an active recurring income inside [fy_start, fy_end]."""
+    if not row.is_active:
+        return 0.0, 0
+    amt = float(row.amount or 0)
+    if amt <= 0:
+        return 0.0, 0
+    eff_end = min(row.end_date, fy_end) if row.end_date else fy_end
+    if row.start_date > eff_end or eff_end < fy_start:
+        return 0.0, 0
+
+    step_months = _FREQ_STEP_MONTHS.get((row.frequency or "MONTHLY").upper(), 1)
+    cur = row.start_date
+    occurrences = 0
+    # Fast-forward in large steps if start_date is far before fy_start
+    if cur < fy_start:
+        months_gap = (fy_start.year - cur.year) * 12 + (fy_start.month - cur.month)
+        skip_steps = max(0, (months_gap // step_months) - 1)
+        if skip_steps > 0:
+            cur = cur + relativedelta(months=skip_steps * step_months)
+    while cur <= eff_end:
+        if cur >= fy_start:
+            occurrences += 1
+        cur = cur + relativedelta(months=step_months)
+    return round(amt * occurrences, 2), occurrences
 
 
 def _is_non_equity_mf_ltcg(asset: Asset, buy_date: date, sell_date: date) -> bool:
@@ -673,6 +713,47 @@ async def compute_holder_tax_summary(
     }
 
     is_senior = holder.is_senior_citizen or holder.holder_type.upper() in {"SENIOR_CITIZEN", "SUPER_SENIOR"}
+
+    rec_rows = (
+        await db.execute(
+            select(RecurringIncome)
+            .where(RecurringIncome.holder_id == holder_id, RecurringIncome.is_active.is_(True))
+            .order_by(RecurringIncome.id)
+        )
+    ).scalars().all()
+    rec_salary = 0.0
+    rec_pension = 0.0
+    rec_rent = 0.0
+    rec_other = 0.0
+    rec_items: list[dict[str, Any]] = []
+    for r in rec_rows:
+        fy_amt, occ = compute_recurring_income_for_fy(r, fy_start, fy_end)
+        if fy_amt <= 0:
+            continue
+        it = (r.income_type or "OTHER_INCOME").upper()
+        if it == "SALARY":
+            rec_salary += fy_amt
+        elif it == "PENSION":
+            rec_pension += fy_amt
+        elif it == "RENT":
+            rec_rent += fy_amt
+        else:
+            rec_other += fy_amt
+        rec_items.append({
+            "id": r.id,
+            "title": r.title,
+            "income_type": it,
+            "frequency": r.frequency,
+            "per_period_amount": float(r.amount),
+            "occurrences_in_fy": occ,
+            "fy_total": round(fy_amt, 2),
+        })
+
+    eff_salary = m_vals["salary_income"] + rec_salary
+    eff_pension = m_vals["pension_income"] + rec_pension
+    eff_gross_rent = m_vals["gross_rent"] + rec_rent
+    eff_other = m_vals["other_income"] + rec_other
+
     auto_tta = (
         min(50000.0, m_vals["savings_interest"] + fd_interest)
         if is_senior
@@ -682,8 +763,8 @@ async def compute_holder_tax_summary(
 
     # House Property: If gross_rent == 0 and self-occupied, Sec 24b is 0 in New Regime and capped ₹2L in Old.
     # If gross_rent > 0 (let-out property), Sec 24b offsets rental income in both regimes (New Regime floor 0).
-    nav_rent = max(0.0, m_vals["gross_rent"] - m_vals["municipal_tax"])
-    if m_vals["is_house_self_occupied"] and m_vals["gross_rent"] == 0:
+    nav_rent = max(0.0, eff_gross_rent - m_vals["municipal_tax"])
+    if m_vals["is_house_self_occupied"] and eff_gross_rent == 0:
         net_rental_new = 0.0
         sec24b_old = min(200000.0, m_vals["home_loan_interest_24b"])
         net_rental_old = -sec24b_old
@@ -722,14 +803,14 @@ async def compute_holder_tax_summary(
         rules=rules,
         holder_type=holder.holder_type,
         is_senior=is_senior,
-        salary_income=m_vals["salary_income"],
-        pension_income=m_vals["pension_income"],
+        salary_income=eff_salary,
+        pension_income=eff_pension,
         savings_interest=m_vals["savings_interest"],
         fd_interest=fd_interest,
         sgb_interest=sgb_interest,
         idcw_income=idcw_income,
         net_rental_income=net_rental_new,
-        other_income=m_vals["other_income"],
+        other_income=eff_other,
         non_eq_stcg=net_non_eq_stcg,
         non_eq_ltcg=net_non_eq_ltcg,
         eq_stcg_net=net_eq_stcg,
@@ -744,14 +825,14 @@ async def compute_holder_tax_summary(
         rules=rules,
         holder_type=holder.holder_type,
         is_senior=is_senior,
-        salary_income=m_vals["salary_income"],
-        pension_income=m_vals["pension_income"],
+        salary_income=eff_salary,
+        pension_income=eff_pension,
         savings_interest=m_vals["savings_interest"],
         fd_interest=fd_interest,
         sgb_interest=sgb_interest,
         idcw_income=idcw_income,
         net_rental_income=net_rental_old,
-        other_income=m_vals["other_income"],
+        other_income=eff_other,
         non_eq_stcg=net_non_eq_stcg,
         non_eq_ltcg=net_non_eq_ltcg,
         eq_stcg_net=net_eq_stcg,
@@ -838,6 +919,14 @@ async def compute_holder_tax_summary(
             "effective_80tta_ttb": round(eff_80tta, 2),
             "net_rental_new": round(net_rental_new, 2),
             "net_rental_old": round(net_rental_old, 2),
+        },
+        "recurring_income": {
+            "salary_income": round(rec_salary, 2),
+            "pension_income": round(rec_pension, 2),
+            "gross_rent": round(rec_rent, 2),
+            "other_income": round(rec_other, 2),
+            "total": round(rec_salary + rec_pension + rec_rent + rec_other, 2),
+            "items": rec_items,
         },
         "comparison": {
             "new_regime": new_calc,

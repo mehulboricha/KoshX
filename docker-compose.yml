@@ -2,7 +2,7 @@ services:
   backend:
     build:
       context: ./backend
-    container_name: koshx-backend
+    container_name: koshx_backend
     restart: unless-stopped
     environment:
       KOSHX_DATABASE_URL: ${KOSHX_DATABASE_URL:-sqlite+aiosqlite:////data/config/koshx.db}
@@ -34,7 +34,7 @@ services:
       context: ./frontend
       args:
         KOSHX_BACKEND_URL: http://backend:8002
-    container_name: koshx-frontend
+    container_name: koshx_frontend
     restart: unless-stopped
     environment:
       KOSHX_BACKEND_URL: http://backend:8002

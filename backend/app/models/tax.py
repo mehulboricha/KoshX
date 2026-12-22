@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    Boolean,
     Date,
     DateTime,
     ForeignKey,
@@ -88,6 +89,38 @@ class FyTaxRule(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     fy: Mapped[str] = mapped_column(String(16), unique=True, index=True, nullable=False)
     rules_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        onupdate=utcnow,
+        nullable=False,
+    )
+
+
+class RecurringIncome(Base):
+    __tablename__ = "recurring_incomes"
+    __table_args__ = (
+        Index("ix_recurring_incomes_holder_active", "holder_id", "is_active"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    holder_id: Mapped[int] = mapped_column(
+        ForeignKey("holders.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(String(150), nullable=False)
+    income_type: Mapped[str] = mapped_column(String(30), nullable=False)  # RENT | PENSION | SALARY | OTHER_INCOME
+    frequency: Mapped[str] = mapped_column(String(20), default="MONTHLY", nullable=False)  # MONTHLY | QUARTERLY | HALF_YEARLY | ANNUAL
+    amount: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        nullable=False,
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
