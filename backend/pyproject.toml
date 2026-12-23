@@ -5,6 +5,7 @@ description = "KoshX — Self-Hosted Indian Family Wealth, Investment & Tax OS B
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
+    "orjson>=3.10.0",
     "uvicorn[standard]>=0.32.0",
     "sqlalchemy[asyncio]>=2.0.36",
     "aiosqlite>=0.20.0",

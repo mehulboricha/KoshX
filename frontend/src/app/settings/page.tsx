@@ -16,8 +16,10 @@ import {
   disable2fa,
   disableUserPin,
   fetchSyncStatus,
+  fetchSystemStorage,
   fetchTargetAllocation,
   importMyDataJson,
+  optimizeSystemCache,
   restoreJsonBackup,
   restoreSqliteBackup,
   setup2fa,
@@ -26,6 +28,7 @@ import {
   updateTargetAllocation,
   type Holder,
   type SyncStatusResponse,
+  type SystemStorageResponse,
 } from "@/lib/api";
 
 export default function SettingsPage() {
@@ -71,6 +74,8 @@ export default function SettingsPage() {
   const [deleteConfirmText, setDeleteConfirmText] = React.useState("");
   const [personalBusy, setPersonalBusy] = React.useState(false);
   const [sqliteRestoring, setSqliteRestoring] = React.useState(false);
+  const [storage, setStorage] = React.useState<SystemStorageResponse | null>(null);
+  const [optimizingCache, setOptimizingCache] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
   const [errMsg, setErrMsg] = React.useState<string | null>(null);
   const [editingHolder, setEditingHolder] = React.useState<{
@@ -88,10 +93,13 @@ export default function SettingsPage() {
       ]);
       setSyncStatus(sync);
       setAlloc(tgt);
+      if (user?.role === "ADMIN") {
+        fetchSystemStorage().then(setStorage).catch(() => undefined);
+      }
     } catch {
       // ignore
     }
-  }, []);
+  }, [user?.role]);
 
   React.useEffect(() => {
     load();
@@ -841,7 +849,7 @@ export default function SettingsPage() {
                 <input
                   ref={restoreSqliteRef}
                   type="file"
-                  accept=".db,.sqlite,.sqlite3"
+                  accept=".db,.gz,.sqlite,.sqlite3"
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
@@ -904,6 +912,73 @@ export default function SettingsPage() {
                   <Upload className="h-3.5 w-3.5" />Restore JSON
                 </Button>
               </div>
+
+              {storage && (
+                <div className="mt-3 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 p-3 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-4">
+                      <div>
+                        <span className="text-[var(--muted-foreground)]">Config DB: </span>
+                        <strong className="font-mono-num">{(storage.config_db_bytes / (1024 * 1024)).toFixed(2)} MB</strong>
+                      </div>
+                      <div>
+                        <span className="text-[var(--muted-foreground)]">Cache DB: </span>
+                        <strong className="font-mono-num">{(storage.cache_db_bytes / (1024 * 1024)).toFixed(2)} MB</strong>
+                      </div>
+                      <div>
+                        <span className="text-[var(--muted-foreground)]">Nightly Backups ({storage.backup_count}): </span>
+                        <strong className="font-mono-num">{(storage.backup_total_bytes / (1024 * 1024)).toFixed(2)} MB</strong>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={optimizingCache}
+                      onClick={async () => {
+                        setOptimizingCache(true);
+                        setMsg(null);
+                        setErrMsg(null);
+                        try {
+                          const res = await optimizeSystemCache();
+                          setStorage(res);
+                          setMsg("Response cache cleared and SQLite PRAGMA optimize + WAL checkpoint completed.");
+                        } catch (err) {
+                          setErrMsg(err instanceof Error ? err.message : "Failed to optimize caches.");
+                        } finally {
+                          setOptimizingCache(false);
+                        }
+                      }}
+                    >
+                      {optimizingCache ? "Optimizing..." : "Optimize & Trim Cache"}
+                    </Button>
+                  </div>
+
+                  {storage.backups.length > 0 ? (
+                    <div className="max-h-44 overflow-y-auto divide-y divide-[var(--border)] rounded border border-[var(--border)]">
+                      {storage.backups.map((b) => (
+                        <div key={b.filename} className="flex items-center justify-between px-2.5 py-1.5">
+                          <span className="font-mono-num">{b.filename}</span>
+                          <div className="flex items-center gap-3">
+                            <span className="text-[var(--muted-foreground)] font-mono-num">
+                              {(b.size_bytes / (1024 * 1024)).toFixed(2)} MB
+                            </span>
+                            <a href={`/api/system/backups/${encodeURIComponent(b.filename)}`} download={b.filename}>
+                              <Button size="sm" variant="ghost" className="h-6 px-2 text-xs">
+                                <Download className="h-3 w-3 mr-1" />
+                                Download
+                              </Button>
+                            </a>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-[var(--muted-foreground)]">
+                      No nightly snapshots found yet (runs daily at 23:15 IST).
+                    </p>
+                  )}
+                </div>
+              )}
             </CardContent>
           </Card>
         )}

@@ -55,13 +55,32 @@ def _b64u_decode(s: str) -> bytes:
     return base64.urlsafe_b64decode(s + pad)
 
 
+_SESSION_SECRET_CACHE: dict[int, str] = {}
+
+
+def invalidate_session_secret_cache() -> None:
+    _SESSION_SECRET_CACHE.clear()
+
+
 async def get_or_create_session_secret(db: AsyncSession) -> str:
+    try:
+        bind = db.get_bind()
+        bid = id(getattr(bind, "engine", bind)) if bind is not None else 0
+    except Exception:
+        bid = 0
+    if bid and bid in _SESSION_SECRET_CACHE:
+        return _SESSION_SECRET_CACHE[bid]
     row = await db.get(AppSetting, "auth_session_secret")
     if row and isinstance(row.value_json, dict) and row.value_json.get("secret"):
-        return str(row.value_json["secret"])
+        sec = str(row.value_json["secret"])
+        if bid:
+            _SESSION_SECRET_CACHE[bid] = sec
+        return sec
     secret = secrets.token_hex(32)
     db.add(AppSetting(key="auth_session_secret", value_json={"secret": secret}))
     await db.commit()
+    if bid:
+        _SESSION_SECRET_CACHE[bid] = secret
     return secret
 
 

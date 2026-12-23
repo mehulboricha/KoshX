@@ -395,6 +395,17 @@ export default function CreditCardsPage() {
   const kpis = data?.kpis;
   const cards = data?.cards ?? [];
 
+  const upcomingWaiverAlerts = React.useMemo(() => {
+    const todayMs = Date.parse(getTodayIST());
+    return cards.filter((c) => {
+      if (c.status !== "ACTIVE" || c.is_ltf || c.pacing.remaining_waiver_spend <= 0) return false;
+      const endMs = Date.parse(c.pacing.cycle_end);
+      if (!Number.isFinite(endMs)) return false;
+      const daysLeft = Math.ceil((endMs - todayMs) / 86_400_000);
+      return daysLeft >= 0 && daysLeft <= 45;
+    });
+  }, [cards]);
+
   return (
     <AppShell onDataMutated={load}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -426,6 +437,31 @@ export default function CreditCardsPage() {
             <Button size="icon" variant="ghost" onClick={() => setErrorMsg(null)}>
               <X className="h-3.5 w-3.5" />
             </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {upcomingWaiverAlerts.length > 0 && (
+        <Card className="border-amber-500/40 bg-amber-500/10">
+          <CardContent className="py-2.5 text-xs space-y-1">
+            <div className="font-semibold text-amber-400">
+              Upcoming Renewal &amp; Fee Waiver Alerts (next 45 days)
+            </div>
+            <div className="flex flex-wrap gap-3 text-[var(--foreground)]">
+              {upcomingWaiverAlerts.map((c) => (
+                <Link
+                  key={c.id}
+                  href={`/credit-cards/${c.id}`}
+                  className="rounded border border-amber-500/30 bg-[var(--background)]/60 px-2.5 py-1 hover:border-amber-400"
+                >
+                  <strong>{c.name}</strong> (renews {formatDateIN(c.pacing.cycle_end)}):{" "}
+                  <span className={cn("font-mono-num text-amber-400", blur)}>
+                    {formatINR(c.pacing.remaining_waiver_spend)} left
+                  </span>{" "}
+                  ({formatINR(c.pacing.required_monthly_spend)}/mo)
+                </Link>
+              ))}
+            </div>
           </CardContent>
         </Card>
       )}

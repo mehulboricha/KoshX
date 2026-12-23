@@ -74,6 +74,7 @@ def attach_cache_db_sync(dbapi_connection, cache_db_path: str | None) -> None:
             cursor.execute(f"PRAGMA {CACHE_SCHEMA}.journal_mode=WAL;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.synchronous=NORMAL;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.cache_size=-16384;")
+        cursor.execute(f"PRAGMA {CACHE_SCHEMA}.mmap_size=67108864;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.wal_autocheckpoint=1000;")
     cursor.close()
 
@@ -142,6 +143,14 @@ def ensure_cache_tables_sync(sync_conn) -> None:
 async def ensure_cache_tables(target_engine: AsyncEngine) -> None:
     async with target_engine.begin() as conn:
         await conn.run_sync(ensure_cache_tables_sync)
+
+
+def run_sqlite_optimize_sync(sync_conn) -> None:
+    sync_conn.exec_driver_sql("PRAGMA optimize;")
+    try:
+        sync_conn.exec_driver_sql(f"PRAGMA {CACHE_SCHEMA}.optimize;")
+    except Exception:
+        pass
 
 
 def create_engine_from_url(database_url: str | None = None) -> AsyncEngine:

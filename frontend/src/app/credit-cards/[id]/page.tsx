@@ -34,6 +34,7 @@ import {
   updateCreditCardLog,
   updateCreditCardMilestone,
   updateCreditCardPointValue,
+  uploadCreditCardCsv,
   upsertCreditCardPointValue,
   type CreditCardDetailResponse,
   type CreditCardLogRow,
@@ -291,25 +292,22 @@ export default function CreditCardDetailPage() {
   const handleCsvFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("dry_run", "true");
-    const res = await fetch(`/api/credit-cards/${cardId}/import-csv`, { method: "POST", body: fd });
-    if (res.ok) {
-      const json = await res.json();
+    try {
+      const json = await uploadCreditCardCsv(cardId, file, true);
       setCsvPreview({ file, parsed_count: json.parsed_count, errors: json.errors ?? [] });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to parse CSV");
     }
   };
 
   const commitCsvImport = async () => {
     if (!csvPreview) return;
-    const fd = new FormData();
-    fd.append("file", csvPreview.file);
-    fd.append("dry_run", "false");
-    const res = await fetch(`/api/credit-cards/${cardId}/import-csv`, { method: "POST", body: fd });
-    if (res.ok) {
+    try {
+      await uploadCreditCardCsv(cardId, csvPreview.file, false);
       setCsvPreview(null);
       await load();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to import CSV");
     }
   };
 

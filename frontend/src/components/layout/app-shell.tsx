@@ -137,6 +137,7 @@ export function AppShell({
   const [syncProgress, setSyncProgress] = React.useState<JobStatusResponse | null>(null);
   const [seeding, setSeeding] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
+  const [isOffline, setIsOffline] = React.useState(false);
   const [pinInput, setPinInput] = React.useState("");
   const [pinErr, setPinErr] = React.useState<string | null>(null);
   const [pinUnlocking, setPinUnlocking] = React.useState(false);
@@ -144,6 +145,19 @@ export function AppShell({
   React.useEffect(() => {
     setMoreOpen(false);
   }, [pathname]);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsOffline(!window.navigator.onLine);
+    const onOffline = () => setIsOffline(true);
+    const onOnline = () => setIsOffline(false);
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+    };
+  }, []);
 
   React.useEffect(() => {
     if (!moreOpen) return;
@@ -420,6 +434,11 @@ export function AppShell({
               </Button>
             </div>
           </div>
+          {isOffline && (
+            <div className="border-t border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-center text-[11px] font-medium text-amber-400">
+              You are offline — cached pages remain viewable, but live sync and edits require a connection.
+            </div>
+          )}
           {syncing && syncProgress && (
             <div className="border-t border-[var(--border)] px-4 py-1.5 sm:px-6 bg-[var(--background)]/70">
               <div className="flex items-center justify-between text-[11px] mb-1">

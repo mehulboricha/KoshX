@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -17,9 +18,20 @@ from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
-_MEM_CACHE: dict[tuple[int, str, int | None, str], tuple[str, dict[str, Any]]] = {}
+_MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any]]] = OrderedDict()
 _MEM_EPOCHS: dict[tuple[int, str], int] = {}
 _MAX_MEM_ENTRIES = 512
+
+
+def _mem_cache_set(
+    key: tuple[int, str, int | None, str],
+    value: tuple[str, dict[str, Any]],
+) -> None:
+    if key in _MEM_CACHE:
+        _MEM_CACHE.move_to_end(key)
+    _MEM_CACHE[key] = value
+    while len(_MEM_CACHE) > _MAX_MEM_ENTRIES:
+        _MEM_CACHE.popitem(last=False)
 
 EP_KEY_PREFIX = "rcache:"
 EPOCH_SETTING_KEY = "perf_cache_epochs"
@@ -142,6 +154,7 @@ async def get_or_compute_cached(
 
     cached = _MEM_CACHE.get(mem_key)
     if cached is not None and cached[0] == epoch_token:
+        _MEM_CACHE.move_to_end(mem_key)
         return cached[1]
 
     db_key = f"{EP_KEY_PREFIX}u{user_id if user_id is not None else 'all'}:{namespace}:{p_hash}"
@@ -150,15 +163,11 @@ async def get_or_compute_cached(
         if row and isinstance(row.value_json, dict) and row.value_json.get("epoch") == epoch_token:
             data = row.value_json.get("data")
             if isinstance(data, dict):
-                if len(_MEM_CACHE) >= _MAX_MEM_ENTRIES:
-                    _MEM_CACHE.clear()
-                _MEM_CACHE[mem_key] = (epoch_token, data)
+                _mem_cache_set(mem_key, (epoch_token, data))
                 return data
 
     result = await compute_fn()
-    if len(_MEM_CACHE) >= _MAX_MEM_ENTRIES:
-        _MEM_CACHE.clear()
-    _MEM_CACHE[mem_key] = (epoch_token, result)
+    _mem_cache_set(mem_key, (epoch_token, result))
 
     if persist:
         try:

@@ -43,11 +43,12 @@ import {
   updateVehicleAccessory,
   updateVehicleNote,
   updateVehicleReimbursement,
+  uploadVehicleFuelCsv,
   type VehicleDetailResponse,
 } from "@/lib/api";
 import { formatDateIN, formatINR, getTodayIST } from "@/lib/format";
 import { useUserPreferences } from "@/lib/user-prefs";
-import { getComponentLabelMap, getVehicleComponents } from "@/lib/vehicle-components";
+import { getComponentOptionMap, getVehicleComponents } from "@/lib/vehicle-components";
 import { cn } from "@/lib/utils";
 
 type TabKey = "fuel" | "fastag" | "maintenance" | "accessories" | "recoveries" | "notes";
@@ -75,7 +76,7 @@ export default function VehicleDetailPage() {
     () => [{ key: "", label: "None / General" }, ...getVehicleComponents(prefs)],
     [prefs],
   );
-  const componentLabelMap = React.useMemo(() => getComponentLabelMap(prefs), [prefs]);
+  const componentOptionMap = React.useMemo(() => getComponentOptionMap(prefs), [prefs]);
   const [detail, setDetail] = React.useState<VehicleDetailResponse | null>(null);
   const summaryMode = prefs.veh_summary_mode ?? "yearly";
   const [warnings, setWarnings] = React.useState<string[]>([]);
@@ -227,25 +228,22 @@ export default function VehicleDetailPage() {
   const handleFuelCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("dry_run", "true");
-    const res = await fetch(`/api/vehicles/${vehicleId}/fuel-logs/import-csv`, { method: "POST", body: fd });
-    if (res.ok) {
-      const json = await res.json();
+    try {
+      const json = await uploadVehicleFuelCsv(vehicleId, file, true);
       setCsvPreview({ file, parsed_count: json.parsed_count, errors: json.errors ?? [] });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to parse CSV");
     }
   };
 
   const commitFuelCsv = async () => {
     if (!csvPreview) return;
-    const fd = new FormData();
-    fd.append("file", csvPreview.file);
-    fd.append("dry_run", "false");
-    const res = await fetch(`/api/vehicles/${vehicleId}/fuel-logs/import-csv`, { method: "POST", body: fd });
-    if (res.ok) {
+    try {
+      await uploadVehicleFuelCsv(vehicleId, csvPreview.file, false);
       setCsvPreview(null);
       await load();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to import CSV");
     }
   };
 
@@ -998,25 +996,38 @@ export default function VehicleDetailPage() {
                 <CardTitle className="text-sm">Component Service History</CardTitle>
               </CardHeader>
               <CardContent className="flex flex-wrap gap-2 text-xs">
-                {detail?.component_summary?.map((cs) => (
-                  <button
-                    key={cs.component_key}
-                    type="button"
-                    onClick={() => setSvcSearch(svcSearch === cs.component_key ? "" : cs.component_key)}
-                    className={cn(
-                      "rounded-lg border px-2.5 py-1.5 text-left transition-colors",
-                      svcSearch === cs.component_key
-                        ? "border-emerald-500 bg-emerald-500/10"
-                        : "border-[var(--border)] hover:bg-[var(--muted)]/40",
-                    )}
-                  >
-                    <span className="font-semibold">{componentLabelMap[cs.component_key] ?? cs.component_key}</span>{" "}
-                    <Badge variant="emerald" className="ml-1">{cs.count}x</Badge>
-                    <div className="text-[10px] text-[var(--muted-foreground)] font-mono-num mt-0.5">
-                      Last: {formatDateIN(cs.last_date)} • {cs.km_since_last.toLocaleString("en-IN")} km ago
-                    </div>
-                  </button>
-                ))}
+                {detail?.component_summary?.map((cs) => {
+                  const cfg = componentOptionMap[cs.component_key];
+                  const label = cfg?.label ?? cs.component_key;
+                  const daysSince = Math.max(0, Math.round((Date.parse(getTodayIST()) - Date.parse(cs.last_date)) / 86_400_000));
+                  const monthsSince = daysSince / 30.4375;
+                  const kmPct = cfg?.interval_km ? cs.km_since_last / cfg.interval_km : 0;
+                  const moPct = cfg?.interval_months ? monthsSince / cfg.interval_months : 0;
+                  const maxPct = Math.max(kmPct, moPct);
+                  const badgeVariant = maxPct >= 1 ? "rose" : maxPct >= 0.8 ? "amber" : "emerald";
+                  const statusTxt = maxPct >= 1 ? " • Overdue" : maxPct >= 0.8 ? " • Due Soon" : "";
+                  return (
+                    <button
+                      key={cs.component_key}
+                      type="button"
+                      onClick={() => setSvcSearch(svcSearch === cs.component_key ? "" : cs.component_key)}
+                      className={cn(
+                        "rounded-lg border px-2.5 py-1.5 text-left transition-colors",
+                        svcSearch === cs.component_key
+                          ? "border-emerald-500 bg-emerald-500/10"
+                          : "border-[var(--border)] hover:bg-[var(--muted)]/40",
+                      )}
+                    >
+                      <span className="font-semibold">{label}</span>{" "}
+                      <Badge variant={badgeVariant} className="ml-1">
+                        {cs.count}x{statusTxt}
+                      </Badge>
+                      <div className="text-[10px] text-[var(--muted-foreground)] font-mono-num mt-0.5">
+                        Last: {formatDateIN(cs.last_date)} • {cs.km_since_last.toLocaleString("en-IN")} km ago
+                      </div>
+                    </button>
+                  );
+                })}
               </CardContent>
             </Card>
           )}

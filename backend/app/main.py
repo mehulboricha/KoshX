@@ -31,7 +31,14 @@ from app.api import (
 )
 from app.api.system import SESSION_COOKIE_NAME, run_automated_nightly_backup, verify_session_token
 from app.config import settings
-from app.database import AsyncSessionLocal, engine, ensure_cache_tables, get_db, migrate_legacy_single_db_layout
+from app.database import (
+    AsyncSessionLocal,
+    engine,
+    ensure_cache_tables,
+    get_db,
+    migrate_legacy_single_db_layout,
+    run_sqlite_optimize_sync,
+)
 from app.engine.tax_rules import IST
 from app.models.cache import AppSetting
 from app.services.auth import ensure_default_admin_user
@@ -61,7 +68,23 @@ _CACHE_EXEMPT_MUTATION_PREFIXES = (
     "/api/system/preferences",
     "/api/mf-research/",
     "/api/sync/",
+    "/api/credit-cards",
+    "/api/vehicles",
 )
+
+_GLOBAL_INVALIDATION_PREFIXES = (
+    "/api/assets",
+    "/api/cas-rules",
+    "/api/system/restore",
+    "/api/system/backup",
+)
+
+# Short-lived in-process cache for global legacy auth_pin_config (invalidated on auth/restore)
+_PIN_CONFIG_CACHE: dict[int, tuple[float, dict | None]] = {}
+
+
+def invalidate_pin_config_cache() -> None:
+    _PIN_CONFIG_CACHE.clear()
 
 
 async def _nightly_price_sync_job() -> None:
@@ -89,6 +112,14 @@ def _nightly_backup_job() -> None:
         run_automated_nightly_backup()
     except Exception:
         logger.exception("Nightly SQLite backup failed")
+    try:
+        import asyncio as _aio
+        async def _opt():
+            async with engine.begin() as conn:
+                await conn.run_sync(run_sqlite_optimize_sync)
+        _aio.get_event_loop().create_task(_opt())
+    except Exception:
+        logger.debug("Nightly SQLite PRAGMA optimize skipped", exc_info=True)
 
 
 async def _nightly_mf_research_prewarm_job() -> None:
@@ -163,21 +194,35 @@ def create_app() -> FastAPI:
         path = request.url.path
         if request.method != "OPTIONS" and path.startswith("/api") and path not in _AUTH_EXEMPT_PATHS:
             override = app.dependency_overrides.get(get_db)
-            if override is not None:
-                async for db in override():
-                    row = await db.get(AppSetting, "auth_pin_config")
-                    break
+            cache_key = id(override) if override is not None else 0
+            now_mono = asyncio.get_running_loop().time()
+            cached_pin = _PIN_CONFIG_CACHE.get(cache_key)
+            pin_cfg: dict | None = None
+            if cached_pin is not None and (now_mono - cached_pin[0]) < 30.0:
+                pin_cfg = cached_pin[1]
             else:
-                async with AsyncSessionLocal() as db:
-                    row = await db.get(AppSetting, "auth_pin_config")
+                if override is not None:
+                    async for db in override():
+                        row = await db.get(AppSetting, "auth_pin_config")
+                        pin_cfg = row.value_json if row and isinstance(row.value_json, dict) else None
+                        break
+                else:
+                    async with AsyncSessionLocal() as db:
+                        row = await db.get(AppSetting, "auth_pin_config")
+                        pin_cfg = row.value_json if row and isinstance(row.value_json, dict) else None
+                _PIN_CONFIG_CACHE[cache_key] = (now_mono, pin_cfg)
 
-            if row and row.value_json.get("enabled"):
+            if pin_cfg and pin_cfg.get("enabled"):
                 token = request.cookies.get(SESSION_COOKIE_NAME)
-                secret = row.value_json.get("session_secret")
+                secret = pin_cfg.get("session_secret")
                 if not verify_session_token(token, secret):
                     return JSONResponse(status_code=401, content={"detail": "Authentication required"})
 
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+
         if (
             request.method in {"POST", "PUT", "PATCH", "DELETE"}
             and 200 <= response.status_code < 400
@@ -186,12 +231,18 @@ def create_app() -> FastAPI:
             and not path.endswith(("/simulate", "/preview"))
         ):
             try:
+                is_global = path.startswith(_GLOBAL_INVALIDATION_PREFIXES)
+                uid = getattr(request.state, "current_user_id", None)
                 override = app.dependency_overrides.get(get_db)
                 if override is not None:
                     gen = override()
                     db_session = await anext(gen)
                     try:
-                        await invalidate_response_cache(db_session, global_scope=True)
+                        await invalidate_response_cache(
+                            db_session,
+                            user_id=None if is_global else uid,
+                            global_scope=is_global or uid is None,
+                        )
                     finally:
                         try:
                             await gen.aclose()
@@ -199,7 +250,11 @@ def create_app() -> FastAPI:
                             pass
                 else:
                     async with AsyncSessionLocal() as db_session:
-                        await invalidate_response_cache(db_session, global_scope=True)
+                        await invalidate_response_cache(
+                            db_session,
+                            user_id=None if is_global else uid,
+                            global_scope=is_global or uid is None,
+                        )
             except Exception:
                 logger.debug("Response cache invalidation middleware skipped for %s", path, exc_info=True)
         return response

@@ -47,8 +47,12 @@ export default function VehiclesPage() {
 
   const [compModalOpen, setCompModalOpen] = React.useState(false);
   const [newCompLabel, setNewCompLabel] = React.useState("");
+  const [newCompKm, setNewCompKm] = React.useState("");
+  const [newCompMonths, setNewCompMonths] = React.useState("");
   const [editingCompKey, setEditingCompKey] = React.useState<string | null>(null);
   const [editingCompLabel, setEditingCompLabel] = React.useState("");
+  const [editingCompKm, setEditingCompKm] = React.useState("");
+  const [editingCompMonths, setEditingCompMonths] = React.useState("");
 
   const [vehicles, setVehicles] = React.useState<VehicleSummaryItem[]>([]);
   const [includeArchived, setIncludeArchived] = React.useState(false);
@@ -655,23 +659,50 @@ export default function VehiclesPage() {
                   setErrorMsg(`Component "${key}" already exists`);
                   return;
                 }
-                const next: VehicleComponentOption[] = [...components, { key, label }];
+                const next: VehicleComponentOption[] = [
+                  ...components,
+                  {
+                    key,
+                    label,
+                    interval_km: newCompKm ? Number(newCompKm) : null,
+                    interval_months: newCompMonths ? Number(newCompMonths) : null,
+                  },
+                ];
                 updatePrefs({ veh_service_components: next });
                 setNewCompLabel("");
+                setNewCompKm("");
+                setNewCompMonths("");
               }}
-              className="flex gap-2"
+              className="grid gap-2 sm:grid-cols-4"
             >
               <input
                 required
-                placeholder="New component name (e.g. Coolant Flush)"
+                placeholder="Component (e.g. Coolant)"
                 value={newCompLabel}
                 onChange={(e) => setNewCompLabel(e.target.value)}
-                className="h-8 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2.5"
+                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2.5 sm:col-span-2"
               />
-              <Button type="submit" size="sm">
-                <Plus className="h-3.5 w-3.5" />
-                Add
-              </Button>
+              <input
+                type="number"
+                min={100}
+                placeholder="Every km"
+                value={newCompKm}
+                onChange={(e) => setNewCompKm(e.target.value)}
+                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+              />
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="Months"
+                  value={newCompMonths}
+                  onChange={(e) => setNewCompMonths(e.target.value)}
+                  className="h-8 w-20 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+                />
+                <Button type="submit" size="sm">
+                  <Plus className="h-3.5 w-3.5" />
+                </Button>
+              </div>
             </form>
 
             <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
@@ -683,36 +714,70 @@ export default function VehiclesPage() {
                         e.preventDefault();
                         const lbl = editingCompLabel.trim();
                         if (!lbl) return;
-                        const next = components.map((x) => (x.key === c.key ? { ...x, label: lbl } : x));
+                        const next = components.map((x) =>
+                          x.key === c.key
+                            ? {
+                                ...x,
+                                label: lbl,
+                                interval_km: editingCompKm ? Number(editingCompKm) : null,
+                                interval_months: editingCompMonths ? Number(editingCompMonths) : null,
+                              }
+                            : x,
+                        );
                         updatePrefs({ veh_service_components: next });
                         setEditingCompKey(null);
                       }}
-                      className="flex flex-1 items-center gap-2"
+                      className="flex flex-1 flex-wrap items-center gap-1.5"
                     >
                       <input
                         autoFocus
                         value={editingCompLabel}
                         onChange={(e) => setEditingCompLabel(e.target.value)}
-                        className="h-7 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2"
+                        className="h-7 min-w-[120px] flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2"
+                      />
+                      <input
+                        type="number"
+                        min={100}
+                        placeholder="km"
+                        value={editingCompKm}
+                        onChange={(e) => setEditingCompKm(e.target.value)}
+                        className="h-7 w-20 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 font-mono-num"
+                      />
+                      <input
+                        type="number"
+                        min={1}
+                        placeholder="mo"
+                        value={editingCompMonths}
+                        onChange={(e) => setEditingCompMonths(e.target.value)}
+                        className="h-7 w-16 rounded border border-[var(--border)] bg-[var(--background)] px-1.5 font-mono-num"
                       />
                       <Button type="submit" size="sm" className="h-7">Save</Button>
                       <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setEditingCompKey(null)}>Cancel</Button>
                     </form>
                   ) : (
                     <>
-                      <div className="flex items-center gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                         <span className="font-medium truncate">{c.label}</span>
                         <Badge variant="outline" className="font-mono-num text-[10px]">{c.key}</Badge>
+                        {(c.interval_km || c.interval_months) && (
+                          <span className="text-[10px] text-[var(--muted-foreground)] font-mono-num">
+                            ({c.interval_km ? `${c.interval_km.toLocaleString("en-IN")} km` : ""}
+                            {c.interval_km && c.interval_months ? " / " : ""}
+                            {c.interval_months ? `${c.interval_months} mo` : ""})
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         <Button
                           size="icon"
                           variant="ghost"
                           className="h-7 w-7"
-                          title="Rename Component"
+                          title="Edit Component"
                           onClick={() => {
                             setEditingCompKey(c.key);
                             setEditingCompLabel(c.label);
+                            setEditingCompKm(c.interval_km ? String(c.interval_km) : "");
+                            setEditingCompMonths(c.interval_months ? String(c.interval_months) : "");
                           }}
                         >
                           <Pencil className="h-3.5 w-3.5" />

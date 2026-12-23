@@ -2159,7 +2159,12 @@ export interface UserUiPreferences {
   cc_view_mode?: "cards" | "table";
   cc_group_mode?: "membership_year" | "fy" | "calendar_year";
   veh_summary_mode?: "yearly" | "fy" | "all_time";
-  veh_service_components?: Array<{ key: string; label: string }>;
+  veh_service_components?: Array<{
+    key: string;
+    label: string;
+    interval_km?: number | null;
+    interval_months?: number | null;
+  }>;
   [key: string]: unknown;
 }
 
@@ -2408,6 +2413,16 @@ export const createCreditCardMilestone = (cardId: number, body: Record<string, u
 export const updateCreditCardMilestone = (cardId: number, milestoneId: number, body: Record<string, unknown>) =>
   apiFetch(`/credit-cards/${cardId}/milestones/${milestoneId}`, { method: "PATCH", body: JSON.stringify(body) });
 
+export const uploadCreditCardCsv = (cardId: number, file: File, dryRun: boolean) => {
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("dry_run", String(dryRun));
+  return apiFetch<{ parsed_count: number; errors?: string[] }>(`/credit-cards/${cardId}/import-csv`, {
+    method: "POST",
+    body: fd,
+  });
+};
+
 export const deleteCreditCardMilestone = (cardId: number, milestoneId: number) =>
   apiFetch(`/credit-cards/${cardId}/milestones/${milestoneId}`, { method: "DELETE" });
 
@@ -2631,6 +2646,33 @@ export const addVehicleNote = (vehicleId: number, body: Record<string, unknown>)
 
 export const updateVehicleNote = (vehicleId: number, noteId: number, body: Record<string, unknown>) =>
   apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "PATCH", body: JSON.stringify(body) });
+
+export const uploadVehicleFuelCsv = (vehicleId: number, file: File, dryRun: boolean) => {
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("dry_run", String(dryRun));
+  return apiFetch<{ parsed_count: number; errors?: string[] }>(`/vehicles/${vehicleId}/fuel-logs/import-csv`, {
+    method: "POST",
+    body: fd,
+  });
+};
+
+export interface SystemStorageResponse {
+  config_db_bytes: number;
+  cache_db_bytes: number;
+  backup_count: number;
+  backup_total_bytes: number;
+  backups: Array<{
+    filename: string;
+    size_bytes: number;
+    created_at: string;
+  }>;
+}
+
+export const fetchSystemStorage = () => apiFetch<SystemStorageResponse>("/system/storage");
+
+export const optimizeSystemCache = () =>
+  apiFetch<SystemStorageResponse & { optimized: boolean }>("/system/optimize", { method: "POST" });
 
 export const deleteVehicleNote = (vehicleId: number, noteId: number) =>
   apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "DELETE" });

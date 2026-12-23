@@ -694,3 +694,81 @@ async def test_recurring_incomes_tax_integration_quant_30d_and_fy_return_windows
             assert win7["avg_monthly_return_inr"] == pytest.approx(win7["avg_annual_return_inr"] / 12.0, abs=1.0)
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(tmp_path: Path, monkeypatch) -> None:
+    from app.api.system import run_automated_nightly_backup
+    from app.config import settings
+    from app.services.response_cache import get_effective_epoch
+
+    db_file = tmp_path / "perf.db"
+    backup_dir = tmp_path / "backups"
+    monkeypatch.setattr(settings, "database_url", f"sqlite+aiosqlite:///{db_file}")
+    monkeypatch.setattr(settings, "backup_dir", backup_dir)
+
+    app, engine, session_factory = await _setup_test_app(tmp_path, name="perf.db")
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            setup_res = await client.post(
+                "/api/auth/setup",
+                json={"email": "admin@koshx.local", "name": "Admin", "password": "StrongPassword1!"},
+            )
+            assert setup_res.status_code == 201
+            # Verify security headers
+            assert setup_res.headers.get("x-content-type-options") == "nosniff"
+            assert setup_res.headers.get("x-frame-options") == "DENY"
+            assert setup_res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
+            # Verify isolated CC & Vehicle mutations do NOT bump portfolio cache epoch
+            async with session_factory() as s1:
+                ep_before = await get_effective_epoch(s1, 1)
+
+            v_res = await client.post(
+                "/api/vehicles",
+                json={
+                    "name": "Test Car",
+                    "registration_no": "GJ01AA0001",
+                    "make": "Honda",
+                    "model": "City",
+                    "fuel_type": "PETROL",
+                },
+            )
+            assert v_res.status_code == 201
+            async with session_factory() as s2:
+                ep_after = await get_effective_epoch(s2, 1)
+            assert ep_after == ep_before
+
+            # Test gzipped nightly backup + /system/storage + /system/backups/{filename} + /system/optimize + .db.gz restore
+            gz_path = run_automated_nightly_backup(keep_last=14)
+            assert gz_path is not None
+            assert gz_path.name.endswith(".db.gz")
+            assert gz_path.exists()
+
+            storage = await client.get("/api/system/storage")
+            assert storage.status_code == 200
+            s_json = storage.json()
+            assert s_json["backup_count"] == 1
+            assert s_json["backups"][0]["filename"] == gz_path.name
+
+            dl = await client.get(f"/api/system/backups/{gz_path.name}")
+            assert dl.status_code == 200
+            assert dl.content.startswith(b"\x1f\x8b")
+
+            # Path traversal rejected
+            bad_dl = await client.get("/api/system/backups/..%2Fperf.db")
+            assert bad_dl.status_code in (400, 404)
+
+            opt = await client.post("/api/system/optimize")
+            assert opt.status_code == 200
+            assert opt.json()["optimized"] is True
+
+            rst = await client.post(
+                "/api/system/restore/sqlite",
+                files={"file": (gz_path.name, dl.content, "application/gzip")},
+            )
+            assert rst.status_code == 200
+            assert rst.json()["restored"] is True
+    finally:
+        await engine.dispose()

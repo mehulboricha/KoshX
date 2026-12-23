@@ -1,11 +1,36 @@
 "use client";
 
 import * as React from "react";
-import * as echarts from "echarts";
+import * as echarts from "echarts/core";
+import { BarChart, LineChart, PieChart } from "echarts/charts";
+import {
+  GridComponent,
+  LegendComponent,
+  MarkLineComponent,
+  MarkPointComponent,
+  TitleComponent,
+  TooltipComponent,
+} from "echarts/components";
+import { CanvasRenderer } from "echarts/renderers";
+import type { EChartsOption } from "echarts";
+import type { EChartsCoreOption } from "echarts/core";
 import { useAppTheme } from "@/components/theme-provider";
 
+echarts.use([
+  LineChart,
+  BarChart,
+  PieChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  TitleComponent,
+  MarkPointComponent,
+  MarkLineComponent,
+  CanvasRenderer,
+]);
+
 interface EChartBoxProps {
-  option: echarts.EChartsOption;
+  option: EChartsOption;
   height?: number;
   className?: string;
   onLegendSelectChanged?: (selected: Record<string, boolean>) => void;
@@ -86,7 +111,7 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
       {
         backgroundColor: "transparent",
         animation: false,
-        ...option,
+        ...(option as EChartsCoreOption),
         ...(optimizedSeries ? { series: optimizedSeries } : {}),
       },
       { notMerge: true, lazyUpdate: true },

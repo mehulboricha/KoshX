@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import gzip
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -25,7 +27,13 @@ from starlette.background import BackgroundTask
 
 from app.api.deps import get_current_user, require_admin
 from app.config import settings
-from app.database import create_engine_from_url, ensure_cache_tables, get_db
+from app.database import (
+    create_engine_from_url,
+    ensure_cache_tables,
+    get_db,
+    resolve_cache_db_path,
+    run_sqlite_optimize_sync,
+)
 from app.database import engine as default_engine
 from app.engine.tax_rules import now_ist
 from app.models import (
@@ -68,6 +76,7 @@ from app.models.cache import CACHE_SCHEMA, AppSetting, ResponseCacheEntry
 from app.services.auth import (
     create_user_session_token,
     get_or_create_session_secret,
+    invalidate_session_secret_cache,
     record_audit_log,
 )
 from app.services.response_cache import (
@@ -155,15 +164,28 @@ def run_sqlite_backup_to_file(dest_path: Path, source_path: Path | None = None) 
     return True
 
 
+def _list_nightly_backups() -> list[Path]:
+    if not settings.backup_dir.exists():
+        return []
+    files = list(settings.backup_dir.glob("koshx_*.db")) + list(settings.backup_dir.glob("koshx_*.db.gz"))
+    return sorted(files, key=lambda p: p.name, reverse=True)
+
+
 def run_automated_nightly_backup(keep_last: int = 14) -> Path | None:
     stamp = now_ist().strftime("%Y%m%d_%H%M%S")
-    dest = settings.backup_dir / f"koshx_{stamp}.db"
-    if not run_sqlite_backup_to_file(dest):
+    raw_tmp = settings.backup_dir / f".tmp_koshx_{stamp}.db"
+    dest_gz = settings.backup_dir / f"koshx_{stamp}.db.gz"
+    if not run_sqlite_backup_to_file(raw_tmp):
+        raw_tmp.unlink(missing_ok=True)
         return None
-    backups = sorted(settings.backup_dir.glob("koshx_*.db"), reverse=True)
-    for old in backups[keep_last:]:
+    try:
+        with open(raw_tmp, "rb") as f_in, gzip.open(dest_gz, "wb", compresslevel=6) as f_out:
+            shutil.copyfileobj(f_in, f_out)
+    finally:
+        raw_tmp.unlink(missing_ok=True)
+    for old in _list_nightly_backups()[keep_last:]:
         old.unlink(missing_ok=True)
-    return dest
+    return dest_gz
 
 
 @router.get("/backup/sqlite")
@@ -966,6 +988,11 @@ async def restore_sqlite_backup(
         )
 
     raw_bytes = await file.read()
+    if raw_bytes.startswith(b"\x1f\x8b"):
+        try:
+            raw_bytes = gzip.decompress(raw_bytes)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid gzip SQLite backup: {exc}") from exc
     if len(raw_bytes) < 100 or not raw_bytes.startswith(b"SQLite format 3\x00"):
         raise HTTPException(status_code=400, detail="Invalid SQLite database file (missing SQLite format 3 header).")
 
@@ -1043,6 +1070,9 @@ async def restore_sqlite_backup(
             raise HTTPException(status_code=500, detail=f"Failed to replace SQLite database: {exc}") from exc
 
         await invalidate_response_cache(None, global_scope=True)
+        invalidate_session_secret_cache()
+        from app.main import invalidate_pin_config_cache
+        invalidate_pin_config_cache()
         temp_engine = create_engine_from_url(f"sqlite+aiosqlite:///{db_path}")
         try:
             await ensure_cache_tables(temp_engine)
@@ -1198,6 +1228,8 @@ async def set_pin(
     else:
         db.add(AppSetting(key="auth_pin_config", value_json=cfg))
     await db.commit()
+    from app.main import invalidate_pin_config_cache
+    invalidate_pin_config_cache()
 
     token = create_session_token(session_secret)
     response.set_cookie(SESSION_COOKIE_NAME, token, httponly=True, samesite="lax", max_age=SESSION_TTL_SECONDS)
@@ -1218,6 +1250,8 @@ async def verify_pin(payload: PinVerifyRequest, response: Response, db: AsyncSes
     if "session_secret" not in row.value_json:
         row.value_json = {**row.value_json, "session_secret": session_secret}
         await db.commit()
+        from app.main import invalidate_pin_config_cache
+        invalidate_pin_config_cache()
 
     token = create_session_token(session_secret)
     response.set_cookie(SESSION_COOKIE_NAME, token, httponly=True, samesite="lax", max_age=SESSION_TTL_SECONDS)
@@ -1234,8 +1268,98 @@ async def disable_pin(
     if row:
         row.value_json = {"enabled": False}
         await db.commit()
+    from app.main import invalidate_pin_config_cache
+    invalidate_pin_config_cache()
     response.delete_cookie(SESSION_COOKIE_NAME)
     return {"pin_enabled": False}
+
+
+_SAFE_BACKUP_NAME_RE = re.compile(r"^koshx_\d{8}_\d{6}\.db(?:\.gz)?$")
+
+
+def _collect_storage_stats(db: AsyncSession) -> dict[str, Any]:
+    cfg_path = _resolve_sqlite_db_path(db)
+    cache_raw = resolve_cache_db_path()
+    cache_path = Path(cache_raw) if cache_raw and cache_raw != ":memory:" else None
+
+    def _db_bytes(p: Path | None) -> int:
+        if p is None or not p.exists():
+            return 0
+        total = p.stat().st_size
+        for s in ("-wal", "-shm"):
+            sp = Path(f"{p}{s}")
+            if sp.exists():
+                total += sp.stat().st_size
+        return total
+
+    backups = _list_nightly_backups()
+    backup_items = []
+    backup_total = 0
+    for b in backups:
+        st = b.stat()
+        backup_total += st.st_size
+        backup_items.append({
+            "filename": b.name,
+            "size_bytes": st.st_size,
+            "created_at": datetime.fromtimestamp(st.st_mtime).isoformat(),
+        })
+
+    return {
+        "config_db_bytes": _db_bytes(cfg_path),
+        "cache_db_bytes": _db_bytes(cache_path),
+        "backup_count": len(backup_items),
+        "backup_total_bytes": backup_total,
+        "backups": backup_items,
+    }
+
+
+@router.get("/storage")
+async def get_system_storage(
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return _collect_storage_stats(db)
+
+
+@router.get("/backups/{filename}")
+async def download_nightly_backup(
+    filename: str,
+    _admin: User = Depends(require_admin),
+) -> FileResponse:
+    if not _SAFE_BACKUP_NAME_RE.match(filename):
+        raise HTTPException(status_code=400, detail="Invalid backup filename")
+    base_dir = settings.backup_dir.resolve()
+    target = (base_dir / filename).resolve()
+    if target.parent != base_dir or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Backup file not found")
+    media_type = "application/gzip" if filename.endswith(".gz") else "application/x-sqlite3"
+    return FileResponse(str(target), media_type=media_type, filename=filename)
+
+
+@router.post("/optimize")
+async def optimize_system_caches(
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    await db.execute(delete(ResponseCacheEntry))
+    await invalidate_response_cache(db, global_scope=True, commit=False)
+    conn = await db.connection()
+    await conn.run_sync(run_sqlite_optimize_sync)
+    try:
+        await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE);")
+        await conn.exec_driver_sql("PRAGMA cache_db.wal_checkpoint(TRUNCATE);")
+    except Exception:
+        pass
+    await record_audit_log(
+        db,
+        "ADMIN_OPTIMIZE_CACHE",
+        actor=admin,
+        request=request,
+        details="Cleared response cache and ran SQLite PRAGMA optimize + WAL checkpoint",
+    )
+    await db.commit()
+    return {"optimized": True, **_collect_storage_stats(db)}
 
 
 class UserPreferencesUpdate(BaseModel):
