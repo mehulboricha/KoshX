@@ -414,6 +414,65 @@ async def create_credit_card(
     return _serialize_card(card)
 
 
+@router.get("/export-summary-csv")
+async def export_all_cards_summary_csv(
+    status: str = Query(default="ALL", pattern="^(ACTIVE|CLOSED|ALL)$"),
+    holder_id: int | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    summary = await get_credit_cards_summary(
+        status=status,
+        holder_id=holder_id,
+        include_closed_in_totals=True,
+        current_user=current_user,
+        db=db,
+    )
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "card_name",
+        "issuer_bank",
+        "network",
+        "last_4_digits",
+        "status",
+        "holder",
+        "renewal_cycle_end",
+        "current_cycle_spend",
+        "all_time_spend",
+        "all_time_gross_reward_inr",
+        "all_time_friend_giveaway_inr",
+        "all_time_fees_inr",
+        "all_time_net_reward_inr",
+        "current_cycle_arr_pct",
+        "all_time_arr_pct",
+    ])
+    for c in summary["cards"]:
+        writer.writerow([
+            c["name"],
+            c["issuer_bank"],
+            c["network"],
+            c["last_4_digits"],
+            c["status"],
+            c.get("holder_name") or "",
+            c["pacing"]["cycle_end"],
+            c["pacing"]["current_cycle_spend"],
+            c["all_time_spend"],
+            c["all_time_gross_reward_inr"],
+            c["all_time_friend_giveaway_inr"],
+            c["all_time_fees_inr"],
+            c["all_time_net_reward_inr"],
+            c["current_cycle_arr_pct"],
+            c["all_time_arr_pct"],
+        ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="credit-cards-summary.csv"'},
+    )
+
+
 @router.get("/{card_id}")
 async def get_credit_card_detail(
     card_id: int,

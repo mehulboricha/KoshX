@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
 import hmac
@@ -106,6 +107,56 @@ class DeleteMyDataRequest(BaseModel):
 
 _USER_SETTINGS_KEYS = ("target_allocation", "india_cpi_by_fy", "action_center_read")
 _REQUIRED_RESTORE_TABLES = frozenset({"users", "holders", "assets", "transactions", "app_settings"})
+
+DEFAULT_BACKUP_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "frequency": "DAILY",  # DAILY | WEEKLY | INTERVAL_HOURS
+    "hour": 23,
+    "minute": 15,
+    "day_of_week": "sun",
+    "interval_hours": 24,
+    "keep_last": 14,
+}
+
+
+def normalize_backup_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    cfg = dict(DEFAULT_BACKUP_CONFIG)
+    if isinstance(raw, dict):
+        if "enabled" in raw:
+            cfg["enabled"] = bool(raw["enabled"])
+        freq = str(raw.get("frequency", cfg["frequency"])).upper()
+        if freq in {"DAILY", "WEEKLY", "INTERVAL_HOURS"}:
+            cfg["frequency"] = freq
+        try:
+            cfg["hour"] = max(0, min(23, int(raw.get("hour", cfg["hour"]))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            cfg["minute"] = max(0, min(59, int(raw.get("minute", cfg["minute"]))))
+        except (TypeError, ValueError):
+            pass
+        dow = str(raw.get("day_of_week", cfg["day_of_week"])).lower()
+        if dow in {"mon", "tue", "wed", "thu", "fri", "sat", "sun"}:
+            cfg["day_of_week"] = dow
+        try:
+            cfg["interval_hours"] = max(1, min(168, int(raw.get("interval_hours", cfg["interval_hours"]))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            cfg["keep_last"] = max(1, min(90, int(raw.get("keep_last", cfg["keep_last"]))))
+        except (TypeError, ValueError):
+            pass
+    return cfg
+
+
+class BackupConfigUpdate(BaseModel):
+    enabled: bool = True
+    frequency: str = Field(default="DAILY", pattern="^(DAILY|WEEKLY|INTERVAL_HOURS)$")
+    hour: int = Field(default=23, ge=0, le=23)
+    minute: int = Field(default=15, ge=0, le=59)
+    day_of_week: str = Field(default="sun", pattern="^(mon|tue|wed|thu|fri|sat|sun)$")
+    interval_hours: int = Field(default=24, ge=1, le=168)
+    keep_last: int = Field(default=14, ge=1, le=90)
 
 
 def _hash_pin(pin: str, salt_hex: str) -> str:
@@ -1360,6 +1411,68 @@ async def optimize_system_caches(
     )
     await db.commit()
     return {"optimized": True, **_collect_storage_stats(db)}
+
+
+@router.get("/backup-config")
+async def get_backup_config(
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await db.get(AppSetting, "automated_backup_config")
+    return normalize_backup_config(row.value_json if row and isinstance(row.value_json, dict) else None)
+
+
+@router.put("/backup-config")
+async def update_backup_config(
+    payload: BackupConfigUpdate,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    cfg = normalize_backup_config(payload.model_dump())
+    row = await db.get(AppSetting, "automated_backup_config")
+    if row:
+        row.value_json = cfg
+    else:
+        db.add(AppSetting(key="automated_backup_config", value_json=cfg))
+    await record_audit_log(
+        db,
+        "ADMIN_UPDATE_BACKUP_CONFIG",
+        actor=admin,
+        request=request,
+        details=f"Updated automated backup schedule: enabled={cfg['enabled']}, freq={cfg['frequency']}, keep_last={cfg['keep_last']}",
+    )
+    await db.commit()
+    sched = getattr(request.app.state, "scheduler", None)
+    if sched is not None:
+        from app.main import apply_backup_schedule
+        apply_backup_schedule(sched, cfg)
+    return cfg
+
+
+@router.post("/backup/run-now")
+async def run_backup_now(
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await db.get(AppSetting, "automated_backup_config")
+    cfg = normalize_backup_config(row.value_json if row and isinstance(row.value_json, dict) else None)
+    dest = await asyncio.to_thread(run_automated_nightly_backup, int(cfg["keep_last"]))
+    if dest is None:
+        raise HTTPException(
+            status_code=400,
+            detail="SQLite file backup is only available for an existing file-backed SQLite database",
+        )
+    await record_audit_log(
+        db,
+        "ADMIN_BACKUP_RUN_NOW",
+        actor=admin,
+        request=request,
+        details=f"Created manual snapshot {dest.name}",
+    )
+    await db.commit()
+    return {"created": dest.name, **_collect_storage_stats(db)}
 
 
 class UserPreferencesUpdate(BaseModel):

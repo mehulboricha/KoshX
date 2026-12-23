@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -29,7 +30,13 @@ from app.api import (
     vehicles_router,
     wealth_router,
 )
-from app.api.system import SESSION_COOKIE_NAME, run_automated_nightly_backup, verify_session_token
+from app.api.system import (
+    DEFAULT_BACKUP_CONFIG,
+    SESSION_COOKIE_NAME,
+    normalize_backup_config,
+    run_automated_nightly_backup,
+    verify_session_token,
+)
 from app.config import settings
 from app.database import (
     AsyncSessionLocal,
@@ -75,6 +82,7 @@ _CACHE_EXEMPT_MUTATION_PREFIXES = (
 _GLOBAL_INVALIDATION_PREFIXES = (
     "/api/assets",
     "/api/cas-rules",
+    "/api/tax/rules",
     "/api/system/restore",
     "/api/system/backup",
 )
@@ -107,19 +115,57 @@ async def _periodic_cache_prewarm_job() -> None:
             logger.exception("Periodic portfolio cache prewarm failed")
 
 
-def _nightly_backup_job() -> None:
+async def _nightly_backup_job() -> None:
+    keep_last = 14
     try:
-        run_automated_nightly_backup()
+        async with AsyncSessionLocal() as db:
+            row = await db.get(AppSetting, "automated_backup_config")
+            cfg = normalize_backup_config(row.value_json if row and isinstance(row.value_json, dict) else None)
+            if not cfg["enabled"]:
+                return
+            keep_last = int(cfg["keep_last"])
+    except Exception:
+        logger.debug("Backup config lookup failed, using defaults", exc_info=True)
+    try:
+        await asyncio.to_thread(run_automated_nightly_backup, keep_last)
     except Exception:
         logger.exception("Nightly SQLite backup failed")
     try:
-        import asyncio as _aio
-        async def _opt():
-            async with engine.begin() as conn:
-                await conn.run_sync(run_sqlite_optimize_sync)
-        _aio.get_event_loop().create_task(_opt())
+        async with engine.begin() as conn:
+            await conn.run_sync(run_sqlite_optimize_sync)
     except Exception:
         logger.debug("Nightly SQLite PRAGMA optimize skipped", exc_info=True)
+
+
+def apply_backup_schedule(scheduler: AsyncIOScheduler | None, raw_cfg: dict | None) -> None:
+    if scheduler is None:
+        return
+    cfg = normalize_backup_config(raw_cfg)
+    if scheduler.get_job("nightly_sqlite_backup") is not None:
+        scheduler.remove_job("nightly_sqlite_backup")
+    if not cfg["enabled"]:
+        return
+    if cfg["frequency"] == "INTERVAL_HOURS":
+        trigger = IntervalTrigger(hours=int(cfg["interval_hours"]), timezone=IST)
+    elif cfg["frequency"] == "WEEKLY":
+        trigger = CronTrigger(
+            day_of_week=str(cfg["day_of_week"]),
+            hour=int(cfg["hour"]),
+            minute=int(cfg["minute"]),
+            timezone=IST,
+        )
+    else:
+        trigger = CronTrigger(
+            hour=int(cfg["hour"]),
+            minute=int(cfg["minute"]),
+            timezone=IST,
+        )
+    scheduler.add_job(
+        _nightly_backup_job,
+        trigger=trigger,
+        id="nightly_sqlite_backup",
+        replace_existing=True,
+    )
 
 
 async def _nightly_mf_research_prewarm_job() -> None:
@@ -132,16 +178,20 @@ async def _nightly_mf_research_prewarm_job() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app_instance: FastAPI):
     try:
         migrate_legacy_single_db_layout()
         await ensure_cache_tables(engine)
     except Exception:
         logger.exception("Cache/layout initialization skipped")
+    backup_cfg: dict | None = None
     async with AsyncSessionLocal() as db:
         try:
             await ensure_default_admin_user(db)
             await reconcile_misclassified_mf_assets(db)
+            row = await db.get(AppSetting, "automated_backup_config")
+            if row and isinstance(row.value_json, dict):
+                backup_cfg = row.value_json
         except Exception:
             logger.exception("Startup initialization skipped")
     scheduler: AsyncIOScheduler | None = None
@@ -153,12 +203,7 @@ async def lifespan(_app: FastAPI):
             id="nightly_price_sync",
             replace_existing=True,
         )
-        scheduler.add_job(
-            _nightly_backup_job,
-            trigger=CronTrigger(hour=23, minute=15, timezone=IST),
-            id="nightly_sqlite_backup",
-            replace_existing=True,
-        )
+        apply_backup_schedule(scheduler, backup_cfg or DEFAULT_BACKUP_CONFIG)
         scheduler.add_job(
             _nightly_mf_research_prewarm_job,
             trigger=CronTrigger(hour=23, minute=30, timezone=IST),
@@ -172,6 +217,7 @@ async def lifespan(_app: FastAPI):
             replace_existing=True,
         )
         scheduler.start()
+        app_instance.state.scheduler = scheduler
         asyncio.create_task(_periodic_cache_prewarm_job())
     try:
         yield

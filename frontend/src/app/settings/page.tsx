@@ -15,6 +15,7 @@ import {
   deleteMyFinanceData,
   disable2fa,
   disableUserPin,
+  fetchBackupConfig,
   fetchSyncStatus,
   fetchSystemStorage,
   fetchTargetAllocation,
@@ -22,12 +23,15 @@ import {
   optimizeSystemCache,
   restoreJsonBackup,
   restoreSqliteBackup,
+  runBackupNow,
   setup2fa,
   setupUserPin,
+  updateBackupConfig,
   updateHolder,
   updateTargetAllocation,
   type Holder,
   type SyncStatusResponse,
+  type SystemBackupConfig,
   type SystemStorageResponse,
 } from "@/lib/api";
 
@@ -76,6 +80,17 @@ export default function SettingsPage() {
   const [sqliteRestoring, setSqliteRestoring] = React.useState(false);
   const [storage, setStorage] = React.useState<SystemStorageResponse | null>(null);
   const [optimizingCache, setOptimizingCache] = React.useState(false);
+  const [backupCfg, setBackupCfg] = React.useState<SystemBackupConfig>({
+    enabled: true,
+    frequency: "DAILY",
+    hour: 23,
+    minute: 15,
+    day_of_week: "sun",
+    interval_hours: 24,
+    keep_last: 14,
+  });
+  const [savingBackupCfg, setSavingBackupCfg] = React.useState(false);
+  const [runningBackupNow, setRunningBackupNow] = React.useState(false);
   const [msg, setMsg] = React.useState<string | null>(null);
   const [errMsg, setErrMsg] = React.useState<string | null>(null);
   const [editingHolder, setEditingHolder] = React.useState<{
@@ -95,6 +110,7 @@ export default function SettingsPage() {
       setAlloc(tgt);
       if (user?.role === "ADMIN") {
         fetchSystemStorage().then(setStorage).catch(() => undefined);
+        fetchBackupConfig().then(setBackupCfg).catch(() => undefined);
       }
     } catch {
       // ignore
@@ -974,9 +990,163 @@ export default function SettingsPage() {
                     </div>
                   ) : (
                     <p className="text-[var(--muted-foreground)]">
-                      No nightly snapshots found yet (runs daily at 23:15 IST).
+                      No snapshots found yet. Configure the automated schedule below or run one now.
                     </p>
                   )}
+
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSavingBackupCfg(true);
+                      setMsg(null);
+                      setErrMsg(null);
+                      try {
+                        const saved = await updateBackupConfig(backupCfg);
+                        setBackupCfg(saved);
+                        setMsg("Automated backup schedule updated.");
+                      } catch (err) {
+                        setErrMsg(err instanceof Error ? err.message : "Failed to save backup schedule.");
+                      } finally {
+                        setSavingBackupCfg(false);
+                      }
+                    }}
+                    className="border-t border-[var(--border)] pt-3 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 font-medium cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={backupCfg.enabled}
+                          onChange={(e) => setBackupCfg({ ...backupCfg, enabled: e.target.checked })}
+                        />
+                        <span>Enable Automated Scheduled Backups (Gzip .db.gz)</span>
+                      </label>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={runningBackupNow}
+                        onClick={async () => {
+                          setRunningBackupNow(true);
+                          setMsg(null);
+                          setErrMsg(null);
+                          try {
+                            const res = await runBackupNow();
+                            setStorage(res);
+                            setMsg(`Created snapshot ${res.created}.`);
+                          } catch (err) {
+                            setErrMsg(err instanceof Error ? err.message : "Failed to run backup.");
+                          } finally {
+                            setRunningBackupNow(false);
+                          }
+                        }}
+                      >
+                        {runningBackupNow ? "Backing up..." : "Run Backup Now"}
+                      </Button>
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-5">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--muted-foreground)]">Frequency</span>
+                        <select
+                          value={backupCfg.frequency}
+                          onChange={(e) =>
+                            setBackupCfg({
+                              ...backupCfg,
+                              frequency: e.target.value as SystemBackupConfig["frequency"],
+                            })
+                          }
+                          className="h-8 w-full rounded border border-[var(--border)] bg-[var(--card)] px-2"
+                        >
+                          <option value="DAILY">Daily (IST)</option>
+                          <option value="WEEKLY">Weekly (IST)</option>
+                          <option value="INTERVAL_HOURS">Every N Hours</option>
+                        </select>
+                      </label>
+
+                      {backupCfg.frequency === "INTERVAL_HOURS" ? (
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-[var(--muted-foreground)]">Interval (Hours)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={168}
+                            value={backupCfg.interval_hours}
+                            onChange={(e) =>
+                              setBackupCfg({ ...backupCfg, interval_hours: Number(e.target.value || 24) })
+                            }
+                            className="h-8 w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 font-mono-num"
+                          />
+                        </label>
+                      ) : (
+                        <>
+                          {backupCfg.frequency === "WEEKLY" && (
+                            <label className="space-y-1">
+                              <span className="text-[11px] text-[var(--muted-foreground)]">Day</span>
+                              <select
+                                value={backupCfg.day_of_week}
+                                onChange={(e) =>
+                                  setBackupCfg({
+                                    ...backupCfg,
+                                    day_of_week: e.target.value as SystemBackupConfig["day_of_week"],
+                                  })
+                                }
+                                className="h-8 w-full rounded border border-[var(--border)] bg-[var(--card)] px-2"
+                              >
+                                <option value="sun">Sunday</option>
+                                <option value="mon">Monday</option>
+                                <option value="tue">Tuesday</option>
+                                <option value="wed">Wednesday</option>
+                                <option value="thu">Thursday</option>
+                                <option value="fri">Friday</option>
+                                <option value="sat">Saturday</option>
+                              </select>
+                            </label>
+                          )}
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-[var(--muted-foreground)]">Hour (0-23 IST)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={23}
+                              value={backupCfg.hour}
+                              onChange={(e) => setBackupCfg({ ...backupCfg, hour: Number(e.target.value || 0) })}
+                              className="h-8 w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 font-mono-num"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-[var(--muted-foreground)]">Minute (0-59)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={59}
+                              value={backupCfg.minute}
+                              onChange={(e) => setBackupCfg({ ...backupCfg, minute: Number(e.target.value || 0) })}
+                              className="h-8 w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 font-mono-num"
+                            />
+                          </label>
+                        </>
+                      )}
+
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-[var(--muted-foreground)]">Keep Last (Files)</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={90}
+                          value={backupCfg.keep_last}
+                          onChange={(e) => setBackupCfg({ ...backupCfg, keep_last: Number(e.target.value || 14) })}
+                          className="h-8 w-full rounded border border-[var(--border)] bg-[var(--card)] px-2 font-mono-num"
+                        />
+                      </label>
+
+                      <div className="flex items-end">
+                        <Button type="submit" size="sm" className="w-full" disabled={savingBackupCfg}>
+                          {savingBackupCfg ? "Saving..." : "Save Schedule"}
+                        </Button>
+                      </div>
+                    </div>
+                  </form>
                 </div>
               )}
             </CardContent>

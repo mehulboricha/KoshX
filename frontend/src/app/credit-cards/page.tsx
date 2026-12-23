@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Calendar, CreditCard, LayoutGrid, List, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
+import { Calendar, CreditCard, Download, LayoutGrid, List, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { EChartBox } from "@/components/charts/echart-box";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
@@ -419,6 +419,12 @@ export default function CreditCardsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <a href={`/api/credit-cards/export-summary-csv?status=${statusTab}${selectedHolderId ? `&holder_id=${selectedHolderId}` : ""}`}>
+            <Button size="sm" variant="outline">
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
+            </Button>
+          </a>
           <Button size="sm" variant="outline" onClick={openQuickMatrix}>
             <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
             Quick Log Month

@@ -13,8 +13,9 @@ from typing import Any
 
 import httpx
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import desc, select
+from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer, load_only
 
 from app.engine.mf_research import (
     _cagr_or_abs,
@@ -369,7 +370,7 @@ async def sync_mf_research_catalog(
         if recent and recent.started_at is not None:
             ts = recent.started_at if recent.started_at.tzinfo else recent.started_at.replace(tzinfo=UTC)
             if ts >= cutoff:
-                total = int((await db.execute(select(MfCatalog.id))).scalars().all().__len__())
+                total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
                 return {"status": "SKIPPED_COOLDOWN", "catalog_count": total, "message": "Catalog recently synced"}
 
     own_client = http_client is None
@@ -393,8 +394,43 @@ async def sync_mf_research_catalog(
 
         existing = {
             r.scheme_code: r
-            for r in (await db.execute(select(MfCatalog))).scalars().all()
+            for r in (
+                await db.execute(
+                    select(MfCatalog).options(
+                        load_only(
+                            MfCatalog.id,
+                            MfCatalog.scheme_code,
+                            MfCatalog.isin_growth,
+                            MfCatalog.isin_reinvest,
+                            MfCatalog.scheme_name,
+                            MfCatalog.amc,
+                            MfCatalog.broad_category,
+                            MfCatalog.sebi_category,
+                            MfCatalog.plan,
+                            MfCatalog.option,
+                            MfCatalog.latest_nav,
+                            MfCatalog.nav_date,
+                            MfCatalog.kuvera_code,
+                            MfCatalog.return_1y,
+                            MfCatalog.return_3y,
+                            MfCatalog.return_5y,
+                            MfCatalog.return_inception,
+                            MfCatalog.volatility,
+                        )
+                    )
+                )
+            ).scalars().all()
         }
+        existing_opt_labels = dict(
+            (
+                await db.execute(
+                    select(
+                        MfCatalog.scheme_code,
+                        func.json_extract(MfCatalog.details_json, "$.option_label"),
+                    ).where(MfCatalog.details_json.is_not(None))
+                )
+            ).all()
+        )
 
         inserted = 0
         updated = 0
@@ -448,7 +484,8 @@ async def sync_mf_research_catalog(
                 row.sebi_category = sebi_cat or row.sebi_category
                 row.plan = item["plan"]
                 row.option = item["option"]
-                if item.get("option_label"):
+                if item.get("option_label") and existing_opt_labels.get(code) != item["option_label"]:
+                    await db.refresh(row, attribute_names=["details_json"])
                     row.details_json = {**(row.details_json or {}), "option_label": item["option_label"]}
                 if item["latest_nav"] is not None:
                     row.latest_nav = item["latest_nav"]
@@ -747,7 +784,11 @@ async def _find_growth_counterpart(db: AsyncSession, row: MfCatalog) -> MfCatalo
     )
     if row.amc:
         stmt = stmt.where(MfCatalog.amc == row.amc)
-    candidates = (await db.execute(stmt.limit(180))).scalars().all()
+    candidates = (
+        await db.execute(
+            stmt.options(defer(MfCatalog.details_json), defer(MfCatalog.holdings_json)).limit(180)
+        )
+    ).scalars().all()
     for c in candidates:
         if _strip_plan_option_suffix(c.scheme_name) == base_clean:
             return c
@@ -995,7 +1036,11 @@ async def _find_counterpart_plan(db: AsyncSession, row: MfCatalog) -> dict[str, 
     )
     if row.amc:
         stmt = stmt.where(MfCatalog.amc == row.amc)
-    candidates = (await db.execute(stmt.limit(120))).scalars().all()
+    candidates = (
+        await db.execute(
+            stmt.options(defer(MfCatalog.details_json), defer(MfCatalog.holdings_json)).limit(120)
+        )
+    ).scalars().all()
     for c in candidates:
         if _strip_plan_option_suffix(c.scheme_name) == base_clean:
             diff_3y = (

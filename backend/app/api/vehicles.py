@@ -987,6 +987,55 @@ async def export_vehicle_fuel_csv(
     )
 
 
+@router.get("/{vehicle_id}/export-service-csv")
+async def export_vehicle_service_csv(
+    vehicle_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> StreamingResponse:
+    detail = await get_vehicle_detail(vehicle_id=vehicle_id, current_user=current_user, db=db)
+    v = detail["vehicle"]
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow([
+        "date",
+        "odometer",
+        "visit_title",
+        "workshop",
+        "item_type",
+        "component_key",
+        "description",
+        "amount",
+        "occurrence_no",
+        "km_since_prev",
+        "days_since_prev",
+    ])
+    for sv in detail["service_visits"]:
+        if not sv["line_items"]:
+            writer.writerow([sv["date"], sv["odometer"], sv["title"], sv["workshop"] or "", "", "", "", 0, "", "", ""])
+            continue
+        for li in sv["line_items"]:
+            writer.writerow([
+                sv["date"],
+                sv["odometer"],
+                sv["title"],
+                sv["workshop"] or "",
+                li["item_type"],
+                li["component_key"] or "",
+                li["description"],
+                li["amount"],
+                li["occurrence_no"] or "",
+                li["km_since_prev"] if li["km_since_prev"] is not None else "",
+                li["days_since_prev"] if li["days_since_prev"] is not None else "",
+            ])
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{v["registration_no"]}-service-history.csv"'},
+    )
+
+
 @router.post("/{vehicle_id}/fuel-logs/import-csv")
 async def import_vehicle_fuel_csv(
     vehicle_id: int,

@@ -476,8 +476,16 @@ const _API_GET_CACHE = new Map<string, { data: unknown; expiresAt: number }>();
 const _API_INFLIGHT_GETS = new Map<string, Promise<unknown>>();
 const _MAX_CLIENT_CACHE_ENTRIES = 120;
 
-export function clearApiClientCache(): void {
-  _API_GET_CACHE.clear();
+export function clearApiClientCache(prefix?: string): void {
+  if (!prefix) {
+    _API_GET_CACHE.clear();
+    return;
+  }
+  for (const key of _API_GET_CACHE.keys()) {
+    if (key.startsWith(prefix)) {
+      _API_GET_CACHE.delete(key);
+    }
+  }
 }
 
 function _clientCacheTtlMs(path: string): number {
@@ -487,6 +495,7 @@ function _clientCacheTtlMs(path: string): number {
     path.startsWith("/sync/") ||
     path.startsWith("/cas/import/status") ||
     path.startsWith("/system/backup") ||
+    path.startsWith("/system/storage") ||
     path.startsWith("/system/export") ||
     path.startsWith("/admin/audit-logs") ||
     path.startsWith("/mf-research/screener/enrich-status")
@@ -503,7 +512,7 @@ function _clientCacheTtlMs(path: string): number {
   return 90_000;
 }
 
-function _shouldInvalidateClientCache(path: string, method: string): boolean {
+function _invalidationPrefix(path: string, method: string): string | null | false {
   if (method === "GET" || method === "HEAD") return false;
   if (
     path.startsWith("/auth/pin/verify") ||
@@ -515,7 +524,9 @@ function _shouldInvalidateClientCache(path: string, method: string): boolean {
   ) {
     return false;
   }
-  return true;
+  if (path.startsWith("/credit-cards")) return "/credit-cards";
+  if (path.startsWith("/vehicles")) return "/vehicles";
+  return null;
 }
 
 function _setClientCache(key: string, data: unknown, ttlMs: number): void {
@@ -568,8 +579,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       throw new Error(msg || `API error ${res.status}`);
     }
     const data = res.status === 204 ? (undefined as T) : ((await res.json()) as T);
-    if (_shouldInvalidateClientCache(path, method)) {
-      clearApiClientCache();
+    const invPrefix = _invalidationPrefix(path, method);
+    if (invPrefix !== false) {
+      clearApiClientCache(invPrefix ?? undefined);
     } else if (ttlMs > 0) {
       _setClientCache(path, data, ttlMs);
     }
@@ -2673,6 +2685,29 @@ export const fetchSystemStorage = () => apiFetch<SystemStorageResponse>("/system
 
 export const optimizeSystemCache = () =>
   apiFetch<SystemStorageResponse & { optimized: boolean }>("/system/optimize", { method: "POST" });
+
+export interface SystemBackupConfig {
+  enabled: boolean;
+  frequency: "DAILY" | "WEEKLY" | "INTERVAL_HOURS";
+  hour: number;
+  minute: number;
+  day_of_week: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+  interval_hours: number;
+  keep_last: number;
+}
+
+export const fetchBackupConfig = () => apiFetch<SystemBackupConfig>("/system/backup-config");
+
+export const updateBackupConfig = (body: SystemBackupConfig) =>
+  apiFetch<SystemBackupConfig>("/system/backup-config", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
+
+export const runBackupNow = () =>
+  apiFetch<SystemStorageResponse & { created: string }>("/system/backup/run-now", {
+    method: "POST",
+  });
 
 export const deleteVehicleNote = (vehicleId: number, noteId: number) =>
   apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "DELETE" });

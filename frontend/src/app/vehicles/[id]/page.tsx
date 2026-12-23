@@ -375,7 +375,13 @@ export default function VehicleDetailPage() {
           <a href={`/api/vehicles/${vehicleId}/export-csv`}>
             <Button size="sm" variant="outline">
               <Download className="h-3.5 w-3.5" />
-              Export Fuel CSV
+              Fuel CSV
+            </Button>
+          </a>
+          <a href={`/api/vehicles/${vehicleId}/export-service-csv`}>
+            <Button size="sm" variant="outline">
+              <Download className="h-3.5 w-3.5" />
+              Service CSV
             </Button>
           </a>
           <label className="cursor-pointer">

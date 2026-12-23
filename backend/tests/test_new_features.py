@@ -770,5 +770,39 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
             )
             assert rst.status_code == 200
             assert rst.json()["restored"] is True
+
+            # Test configurable automated backup schedule + run-now + CSV exports
+            bcfg = await client.get("/api/system/backup-config")
+            assert bcfg.status_code == 200
+            assert bcfg.json()["enabled"] is True
+
+            upd_bcfg = await client.put(
+                "/api/system/backup-config",
+                json={
+                    "enabled": False,
+                    "frequency": "WEEKLY",
+                    "hour": 2,
+                    "minute": 30,
+                    "day_of_week": "sun",
+                    "interval_hours": 24,
+                    "keep_last": 7,
+                },
+            )
+            assert upd_bcfg.status_code == 200
+            assert upd_bcfg.json()["enabled"] is False
+            assert upd_bcfg.json()["keep_last"] == 7
+
+            run_now = await client.post("/api/system/backup/run-now")
+            assert run_now.status_code == 200
+            assert run_now.json()["created"].endswith(".db.gz")
+
+            cc_csv = await client.get("/api/credit-cards/export-summary-csv")
+            assert cc_csv.status_code == 200
+            assert "all_time_net_reward_inr" in cc_csv.text
+
+            vid = v_res.json()["id"]
+            svc_csv = await client.get(f"/api/vehicles/{vid}/export-service-csv")
+            assert svc_csv.status_code == 200
+            assert "component_key" in svc_csv.text
     finally:
         await engine.dispose()

@@ -23,6 +23,7 @@ import {
   ReceiptIndianRupee,
   RefreshCw,
   Scissors,
+  Search,
   Settings,
   ShieldCheck,
   Sun,
@@ -36,6 +37,7 @@ import {
 import { useAuth } from "@/components/auth-context";
 import { useGlobalFilters } from "@/components/filter-context";
 import { useAppTheme } from "@/components/theme-provider";
+import { CommandPalette } from "@/components/layout/command-palette";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { seedDemoData, triggerSyncAll, type JobStatusResponse } from "@/lib/api";
@@ -137,6 +139,7 @@ export function AppShell({
   const [syncProgress, setSyncProgress] = React.useState<JobStatusResponse | null>(null);
   const [seeding, setSeeding] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
+  const [cmdOpen, setCmdOpen] = React.useState(false);
   const [isOffline, setIsOffline] = React.useState(false);
   const [pinInput, setPinInput] = React.useState("");
   const [pinErr, setPinErr] = React.useState<string | null>(null);
@@ -157,6 +160,17 @@ export function AppShell({
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
     };
+  }, []);
+
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   React.useEffect(() => {
@@ -405,6 +419,11 @@ export function AppShell({
             </div>
 
             <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setCmdOpen(true)} title="Quick Jump (⌘K)">
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline text-[var(--muted-foreground)]">Quick Jump</span>
+                <kbd className="hidden xl:inline rounded border border-[var(--border)] px-1 text-[10px] font-mono-num text-[var(--muted-foreground)]">⌘K</kbd>
+              </Button>
               {holders.length === 0 && (
                 <Button variant="secondary" size="sm" onClick={handleSeed} disabled={seeding}>
                   <Database className="h-3.5 w-3.5" />
@@ -503,6 +522,7 @@ export function AppShell({
         </div>
       </nav>
 
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
       {moreOpen && (
         <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="More sections">
           <button
