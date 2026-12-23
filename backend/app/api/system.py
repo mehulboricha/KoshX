@@ -12,7 +12,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -64,6 +64,7 @@ from app.models import (
     RecurringIncome,
     ServiceLineItem,
     ServiceVisit,
+    SyncLog,
     TaxManualIncome,
     TaxPaid,
     Transaction,
@@ -74,6 +75,7 @@ from app.models import (
     VehicleSharedReimbursement,
 )
 from app.models.cache import CACHE_SCHEMA, AppSetting, ResponseCacheEntry
+from app.models.user import AuditLog
 from app.services.auth import (
     create_user_session_token,
     get_or_create_session_secret,
@@ -239,6 +241,68 @@ def run_automated_nightly_backup(keep_last: int = 14) -> Path | None:
     return dest_gz
 
 
+def verify_sqlite_backup_file(backup_path: Path) -> tuple[bool, str]:
+    """Verify a .db or .db.gz SQLite snapshot via PRAGMA integrity_check."""
+    if not backup_path.exists():
+        return False, "Backup file does not exist"
+    tmp_path: Path | None = None
+    target_path = backup_path
+    try:
+        if backup_path.name.endswith(".gz"):
+            tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+            tmp.close()
+            tmp_path = Path(tmp.name)
+            with gzip.open(backup_path, "rb") as f_in, open(tmp_path, "wb") as f_out:
+                shutil.copyfileobj(f_in, f_out)
+            target_path = tmp_path
+        conn = sqlite3.connect(f"file:{target_path}?mode=ro", uri=True)
+        try:
+            row = conn.execute("PRAGMA integrity_check;").fetchone()
+            detail = str(row[0]) if row else "empty result"
+            return detail.lower() == "ok", detail
+        finally:
+            conn.close()
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+BACKUP_VERIFICATION_KEY = "backup_last_verification"
+
+
+async def record_backup_verification(
+    db: AsyncSession,
+    filename: str,
+    ok: bool,
+    detail: str,
+) -> dict[str, Any]:
+    payload = {
+        "filename": filename,
+        "ok": bool(ok),
+        "detail": detail,
+        "checked_at": now_ist().isoformat(),
+    }
+    row = await db.get(AppSetting, BACKUP_VERIFICATION_KEY)
+    if row:
+        row.value_json = payload
+    else:
+        db.add(AppSetting(key=BACKUP_VERIFICATION_KEY, value_json=payload))
+    return payload
+
+
+async def prune_old_logs(db: AsyncSession, retention_days: int = 90) -> dict[str, int]:
+    """Prune audit_logs and sync_logs older than retention_days."""
+    cutoff = datetime.now(UTC) - timedelta(days=max(1, int(retention_days)))
+    res_audit = await db.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
+    res_sync = await db.execute(delete(SyncLog).where(SyncLog.started_at < cutoff))
+    return {
+        "audit_deleted": int(getattr(res_audit, "rowcount", 0) or 0),
+        "sync_deleted": int(getattr(res_sync, "rowcount", 0) or 0),
+    }
+
+
 @router.get("/backup/sqlite")
 async def download_sqlite_backup(
     request: Request,
@@ -247,7 +311,7 @@ async def download_sqlite_backup(
 ) -> FileResponse:
     tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
     tmp.close()
-    ok = run_sqlite_backup_to_file(Path(tmp.name), source_path=_resolve_sqlite_db_path(db))
+    ok = await asyncio.to_thread(run_sqlite_backup_to_file, Path(tmp.name), source_path=_resolve_sqlite_db_path(db))
     if not ok:
         Path(tmp.name).unlink(missing_ok=True)
         raise HTTPException(
@@ -1364,12 +1428,29 @@ def _collect_storage_stats(db: AsyncSession) -> dict[str, Any]:
     }
 
 
+async def _collect_storage_response(db: AsyncSession) -> dict[str, Any]:
+    stats = _collect_storage_stats(db)
+    row = await db.get(AppSetting, BACKUP_VERIFICATION_KEY)
+    stats["last_verification"] = row.value_json if row and isinstance(row.value_json, dict) else None
+    return stats
+
+
 @router.get("/storage")
 async def get_system_storage(
     _admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    return _collect_storage_stats(db)
+    return await _collect_storage_response(db)
+
+
+def _resolve_safe_backup_path(filename: str) -> Path:
+    if not _SAFE_BACKUP_NAME_RE.match(filename):
+        raise HTTPException(status_code=400, detail="Invalid backup filename")
+    base_dir = settings.backup_dir.resolve()
+    target = (base_dir / filename).resolve()
+    if target.parent != base_dir or not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Backup file not found")
+    return target
 
 
 @router.get("/backups/{filename}")
@@ -1377,14 +1458,29 @@ async def download_nightly_backup(
     filename: str,
     _admin: User = Depends(require_admin),
 ) -> FileResponse:
-    if not _SAFE_BACKUP_NAME_RE.match(filename):
-        raise HTTPException(status_code=400, detail="Invalid backup filename")
-    base_dir = settings.backup_dir.resolve()
-    target = (base_dir / filename).resolve()
-    if target.parent != base_dir or not target.exists() or not target.is_file():
-        raise HTTPException(status_code=404, detail="Backup file not found")
+    target = _resolve_safe_backup_path(filename)
     media_type = "application/gzip" if filename.endswith(".gz") else "application/x-sqlite3"
     return FileResponse(str(target), media_type=media_type, filename=filename)
+
+
+@router.delete("/backups/{filename}")
+async def delete_nightly_backup(
+    filename: str,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    target = _resolve_safe_backup_path(filename)
+    target.unlink()
+    await record_audit_log(
+        db,
+        "ADMIN_BACKUP_DELETE",
+        actor=admin,
+        request=request,
+        details=f"Deleted snapshot {filename}",
+    )
+    await db.commit()
+    return {"deleted": filename, **(await _collect_storage_response(db))}
 
 
 @router.post("/optimize")
@@ -1410,7 +1506,7 @@ async def optimize_system_caches(
         details="Cleared response cache and ran SQLite PRAGMA optimize + WAL checkpoint",
     )
     await db.commit()
-    return {"optimized": True, **_collect_storage_stats(db)}
+    return {"optimized": True, **(await _collect_storage_response(db))}
 
 
 @router.get("/backup-config")
@@ -1464,15 +1560,40 @@ async def run_backup_now(
             status_code=400,
             detail="SQLite file backup is only available for an existing file-backed SQLite database",
         )
+    ok, detail = await asyncio.to_thread(verify_sqlite_backup_file, dest)
+    verification = await record_backup_verification(db, dest.name, ok, detail)
     await record_audit_log(
         db,
         "ADMIN_BACKUP_RUN_NOW",
         actor=admin,
         request=request,
-        details=f"Created manual snapshot {dest.name}",
+        details=f"Created manual snapshot {dest.name} (integrity={'ok' if ok else detail})",
     )
     await db.commit()
-    return {"created": dest.name, **_collect_storage_stats(db)}
+    return {"created": dest.name, "verification": verification, **(await _collect_storage_response(db))}
+
+
+@router.post("/backup/verify-latest")
+async def verify_latest_backup(
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    backups = _list_nightly_backups()
+    if not backups:
+        raise HTTPException(status_code=404, detail="No backup snapshots found to verify")
+    latest = backups[0]
+    ok, detail = await asyncio.to_thread(verify_sqlite_backup_file, latest)
+    verification = await record_backup_verification(db, latest.name, ok, detail)
+    await record_audit_log(
+        db,
+        "ADMIN_BACKUP_VERIFY",
+        actor=admin,
+        request=request,
+        details=f"Verified snapshot {latest.name}: {'ok' if ok else detail}",
+    )
+    await db.commit()
+    return {"verified": ok, "verification": verification, **(await _collect_storage_response(db))}
 
 
 class UserPreferencesUpdate(BaseModel):

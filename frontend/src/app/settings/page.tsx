@@ -13,6 +13,7 @@ import {
   confirm2fa,
   createHolder,
   deleteMyFinanceData,
+  deleteNightlyBackup,
   disable2fa,
   disableUserPin,
   fetchBackupConfig,
@@ -29,6 +30,7 @@ import {
   updateBackupConfig,
   updateHolder,
   updateTargetAllocation,
+  verifyLatestBackup,
   type Holder,
   type SyncStatusResponse,
   type SystemBackupConfig,
@@ -91,6 +93,8 @@ export default function SettingsPage() {
   });
   const [savingBackupCfg, setSavingBackupCfg] = React.useState(false);
   const [runningBackupNow, setRunningBackupNow] = React.useState(false);
+  const [verifyingBackup, setVerifyingBackup] = React.useState(false);
+  const [deletingBackup, setDeletingBackup] = React.useState<string | null>(null);
   const [msg, setMsg] = React.useState<string | null>(null);
   const [errMsg, setErrMsg] = React.useState<string | null>(null);
   const [editingHolder, setEditingHolder] = React.useState<{
@@ -946,28 +950,71 @@ export default function SettingsPage() {
                         <strong className="font-mono-num">{(storage.backup_total_bytes / (1024 * 1024)).toFixed(2)} MB</strong>
                       </div>
                     </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={optimizingCache}
-                      onClick={async () => {
-                        setOptimizingCache(true);
-                        setMsg(null);
-                        setErrMsg(null);
-                        try {
-                          const res = await optimizeSystemCache();
-                          setStorage(res);
-                          setMsg("Response cache cleared and SQLite PRAGMA optimize + WAL checkpoint completed.");
-                        } catch (err) {
-                          setErrMsg(err instanceof Error ? err.message : "Failed to optimize caches.");
-                        } finally {
-                          setOptimizingCache(false);
-                        }
-                      }}
-                    >
-                      {optimizingCache ? "Optimizing..." : "Optimize & Trim Cache"}
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {storage.backups.length > 0 && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={verifyingBackup}
+                          onClick={async () => {
+                            setVerifyingBackup(true);
+                            setMsg(null);
+                            setErrMsg(null);
+                            try {
+                              const res = await verifyLatestBackup();
+                              setStorage(res);
+                              if (res.verified) {
+                                setMsg(`Integrity check passed for ${res.verification.filename}.`);
+                              } else {
+                                setErrMsg(`Integrity check failed for ${res.verification.filename}: ${res.verification.detail}`);
+                              }
+                            } catch (err) {
+                              setErrMsg(err instanceof Error ? err.message : "Failed to verify backup.");
+                            } finally {
+                              setVerifyingBackup(false);
+                            }
+                          }}
+                        >
+                          {verifyingBackup ? "Verifying..." : "Verify Latest"}
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={optimizingCache}
+                        onClick={async () => {
+                          setOptimizingCache(true);
+                          setMsg(null);
+                          setErrMsg(null);
+                          try {
+                            const res = await optimizeSystemCache();
+                            setStorage(res);
+                            setMsg("Response cache cleared and SQLite PRAGMA optimize + WAL checkpoint completed.");
+                          } catch (err) {
+                            setErrMsg(err instanceof Error ? err.message : "Failed to optimize caches.");
+                          } finally {
+                            setOptimizingCache(false);
+                          }
+                        }}
+                      >
+                        {optimizingCache ? "Optimizing..." : "Optimize & Trim Cache"}
+                      </Button>
+                    </div>
                   </div>
+
+                  {storage.last_verification && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      <Badge variant={storage.last_verification.ok ? "emerald" : "rose"}>
+                        {storage.last_verification.ok ? "Integrity OK" : "Integrity Failed"}
+                      </Badge>
+                      <span className="font-mono-num text-[var(--muted-foreground)]">
+                        {storage.last_verification.filename}
+                      </span>
+                      <span className="text-[var(--muted-foreground)]">
+                        checked {storage.last_verification.checked_at.slice(0, 19).replace("T", " ")} IST
+                      </span>
+                    </div>
+                  )}
 
                   {storage.backups.length > 0 ? (
                     <div className="max-h-44 overflow-y-auto divide-y divide-[var(--border)] rounded border border-[var(--border)]">
@@ -984,6 +1031,30 @@ export default function SettingsPage() {
                                 Download
                               </Button>
                             </a>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              className="h-6 px-2 text-xs text-rose-400 hover:text-rose-300"
+                              disabled={deletingBackup === b.filename}
+                              onClick={async () => {
+                                if (!window.confirm(`Delete backup snapshot ${b.filename}?`)) return;
+                                setDeletingBackup(b.filename);
+                                setMsg(null);
+                                setErrMsg(null);
+                                try {
+                                  const res = await deleteNightlyBackup(b.filename);
+                                  setStorage(res);
+                                  setMsg(`Deleted snapshot ${res.deleted}.`);
+                                } catch (err) {
+                                  setErrMsg(err instanceof Error ? err.message : "Failed to delete snapshot.");
+                                } finally {
+                                  setDeletingBackup(null);
+                                }
+                              }}
+                              title={`Delete ${b.filename}`}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
                           </div>
                         </div>
                       ))}

@@ -203,10 +203,17 @@ class AuthRateLimiter:
             self._attempts.pop(key, None)
         return recent
 
+    def _prune_stale_keys(self, now: float, window_s: int) -> None:
+        if len(self._attempts) <= 500:
+            return
+        for k in list(self._attempts.keys()):
+            self._prune(k, now, window_s)
+
     def check_allowed(self, key: str, max_attempts: int | None = None, window_seconds: int | None = None) -> tuple[bool, int]:
         limit = max_attempts or settings.login_rate_limit_max_attempts
         win = window_seconds or settings.login_rate_limit_window_seconds
         now = time.monotonic()
+        self._prune_stale_keys(now, win)
         recent = self._prune(key, now, win)
         if len(recent) >= limit:
             retry_after = max(1, int(recent[0] + win - now))
@@ -216,6 +223,7 @@ class AuthRateLimiter:
     def record_failure(self, key: str, window_seconds: int | None = None) -> None:
         win = window_seconds or settings.login_rate_limit_window_seconds
         now = time.monotonic()
+        self._prune_stale_keys(now, win)
         recent = self._prune(key, now, win)
         recent.append(now)
         self._attempts[key] = recent

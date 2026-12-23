@@ -112,6 +112,17 @@ export default function VehicleDetailPage() {
     | null
   >(null);
 
+  React.useEffect(() => {
+    if (!editVehicleOpen && !confirmDelete) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (confirmDelete) setConfirmDelete(null);
+      else if (editVehicleOpen) setEditVehicleOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editVehicleOpen, confirmDelete]);
+
   // Fuel add/edit
   const [editingFuelId, setEditingFuelId] = React.useState<number | null>(null);
   const [fuelForm, setFuelForm] = React.useState({

@@ -62,6 +62,19 @@ export default function VehiclesPage() {
   const [deleteTarget, setDeleteTarget] = React.useState<VehicleSummaryItem | null>(null);
 
   const [quickOpen, setQuickOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!vehicleModalOpen && !deleteTarget && !quickOpen && !compModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (deleteTarget) setDeleteTarget(null);
+      else if (compModalOpen) setCompModalOpen(false);
+      else if (vehicleModalOpen) setVehicleModalOpen(false);
+      else if (quickOpen) setQuickOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [vehicleModalOpen, deleteTarget, quickOpen, compModalOpen]);
   const [saving, setSaving] = React.useState(false);
   const [warnings, setWarnings] = React.useState<string[]>([]);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);

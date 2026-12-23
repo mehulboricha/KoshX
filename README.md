@@ -112,12 +112,13 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **Cookie-Session Auth & Role Access:** Secure `PBKDF2-SHA256` password hashing (`600,000` iterations), HttpOnly signed session cookies, login IP/account rate limiting, and full user data isolation across holders, assets ledger, goals, and exports.
 - **Google Authenticator (TOTP 2FA):** Per-user QR provisioning, single-use recovery backup codes, and Admin 2FA reset.
 - **Admin Console (`/users`):** Create/edit/enable/disable users, **Impersonate** any user without their password/2FA to inspect their view, and review an immutable **Audit Log** of sign-ins, 2FA events, impersonations, exports, and backups.
-- **Shared Market Price Sync & Backups:** Background APScheduler nightly sync (`23:00 IST`) + shared market price cache with 30-minute multi-user cooldown across `mfapi.in`, AMFI, Yahoo Finance, and IBJA 999. Nightly automated SQLite backups (`23:15 IST`), per-user JSON export (`/api/system/export/my-data`), and full Admin JSON/SQLite backup & restore.
+- **Shared Market Price Sync, Configurable Gzipped Backups & Storage Diagnostics:** Background APScheduler nightly sync (`23:00 IST`) + shared market price cache with 30-minute multi-user cooldown across `mfapi.in`, AMFI, Yahoo Finance, and IBJA 999. Configurable automated SQLite `.db.gz` backups (Daily / Weekly / Every N Hours, default `23:15 IST`, with automatic `PRAGMA integrity_check` verification, 90-day `audit_logs`/`sync_logs` pruning, and on-demand `Run Backup Now` / `Verify Latest`), Admin Storage Diagnostics (`Optimize & Trim Cache`), per-user JSON export/import/delete (`/api/system/export/my-data`), and full Admin JSON/SQLite backup & restore.
+- **Quick Navigation (`⌘K` / `Ctrl+K`):** Global Command Palette for instant keyboard navigation across all wealth, tax, calculator, card, and vehicle pages.
 
 ### 9. Credit Cards ("Cards" — `/credit-cards`) & Vehicles ("Garage" — `/vehicles`)
 - **Strictly Isolated Modules:** Both modules live outside Net Worth, Assets, Liabilities, FY Snapshots, Action Center, and Tax calculations while sharing KoshX's theme, `en-IN` formatting, Privacy Mode blur, and backup/restore pipeline.
-- **Credit Cards (`/credit-cards`, `/credit-cards/[id]`):** Track Active vs. Closed cards (`•••• 4860`), renewal cycles & monthly spend pacing (`"Spend ₹X/mo for next N mo to waive ₹Y fee"`), dual reward currencies (Points + Secondary Coins + Cashback), friend giveaway deductions, annual fee + 18% GST net ARR %, point devaluation history, spend milestones, a **Quick-Log Month Matrix** across all active cards, and dry-run CSV import/export.
-- **Vehicles Garage (`/vehicles`, `/vehicles/[id]`):** Multi-vehicle cards + **Quick Refuel** with a live **2-of-3 Fuel Calculator** (`ROUND_HALF_UP`), deterministic tank-to-tank mileage accumulation across partial fills, weighted Yearly / Indian FY / All-Time `km/L` summaries, FASTag & annual passes, parent-child Service Visits with negative discount/claim lines and auto-numbered `#1, #2` component intervals, Accessories, Shared Trip Recoveries (Gross vs. Net `₹/km`), and pinned/tagged Notes.
+- **Credit Cards (`/credit-cards`, `/credit-cards/[id]`):** Track Active vs. Closed cards (`•••• 4860`), 45-day upcoming renewal/waiver alert strip, renewal cycles & monthly spend pacing (`"Spend ₹X/mo for next N mo to waive ₹Y fee"`), dual reward currencies (Points + Secondary Coins + Cashback), friend giveaway deductions, annual fee + 18% GST net ARR %, point devaluation history, spend milestones, a **Quick-Log Month Matrix** across all active cards, Net ARR leaderboard, and CSV summary export / dry-run import.
+- **Vehicles Garage (`/vehicles`, `/vehicles/[id]`):** Multi-vehicle cards + **Quick Refuel** with a live **2-of-3 Fuel Calculator** (`ROUND_HALF_UP`), deterministic tank-to-tank mileage accumulation across partial fills, weighted Yearly / Indian FY / All-Time `km/L` summaries, FASTag & annual passes, parent-child Service Visits with negative discount/claim lines, customizable per-user Service Components & optional `km`/`months` interval reminders (`Due Soon` / `Overdue`), Accessories, Shared Trip Recoveries (Gross vs. Net `₹/km`), Expense Breakdown chart, service-history CSV export, and pinned/tagged Notes.
 
 ---
 
@@ -174,7 +175,7 @@ npm run dev
 ## Testing & Verification
 
 ```bash
-# Backend static checks + full pytest suite inside Docker (80 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles, Smart Action Center, Multi-User Auth, Split DB Migration)
+# Backend static checks + full pytest suite inside Docker (81 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles, Smart Action Center, Multi-User Auth, Split DB Migration, Backup Integrity)
 docker build --target test -t koshx_backend-test ./backend && docker run --rm koshx_backend-test sh -c "ruff check app tests && pytest -v"
 
 # Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build inside Docker

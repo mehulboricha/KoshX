@@ -112,6 +112,18 @@ export default function CreditCardDetailPage() {
     | null
   >(null);
 
+  React.useEffect(() => {
+    if (!editCardOpen && !closeModalOpen && !confirmDelete) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (confirmDelete) setConfirmDelete(null);
+      else if (closeModalOpen) setCloseModalOpen(false);
+      else if (editCardOpen) setEditCardOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editCardOpen, closeModalOpen, confirmDelete]);
+
   // Point value rule add/edit
   const [editingPvId, setEditingPvId] = React.useState<number | null>(null);
   const [pvForm, setPvForm] = React.useState({

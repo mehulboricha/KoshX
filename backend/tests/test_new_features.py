@@ -795,6 +795,61 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
             run_now = await client.post("/api/system/backup/run-now")
             assert run_now.status_code == 200
             assert run_now.json()["created"].endswith(".db.gz")
+            assert run_now.json()["verification"]["ok"] is True
+            assert run_now.json()["last_verification"]["ok"] is True
+
+            ver_res = await client.post("/api/system/backup/verify-latest")
+            assert ver_res.status_code == 200
+            assert ver_res.json()["verified"] is True
+
+            # Test deleting a backup snapshot
+            created_name = run_now.json()["created"]
+            del_bk = await client.delete(f"/api/system/backups/{created_name}")
+            assert del_bk.status_code == 200
+            assert del_bk.json()["deleted"] == created_name
+            assert all(b["filename"] != created_name for b in del_bk.json()["backups"])
+
+            # Verify corrupted gzip backup is flagged
+            from app.api.system import prune_old_logs, verify_sqlite_backup_file
+
+            bad_gz = tmp_path / "corrupt.db.gz"
+            bad_gz.write_bytes(b"not-a-valid-gzip-sqlite")
+            ok_bad, _detail_bad = verify_sqlite_backup_file(bad_gz)
+            assert ok_bad is False
+
+            # Test log retention pruning
+            from datetime import UTC, datetime, timedelta
+
+            from app.models.cache import SyncLog
+            from app.models.user import AuditLog
+
+            async with session_factory() as s:
+                s.add(
+                    AuditLog(
+                        action="OLD_TEST",
+                        created_at=datetime.now(UTC) - timedelta(days=120),
+                    )
+                )
+                s.add(
+                    SyncLog(
+                        source="TEST_OLD",
+                        status="SUCCESS",
+                        started_at=datetime.now(UTC) - timedelta(days=120),
+                    )
+                )
+                await s.commit()
+                pruned = await prune_old_logs(s, retention_days=90)
+                await s.commit()
+                assert pruned["audit_deleted"] >= 1
+                assert pruned["sync_deleted"] >= 1
+
+            # Test AuthRateLimiter stale key cleanup
+            from app.services.auth import AuthRateLimiter
+            rl = AuthRateLimiter()
+            for idx in range(520):
+                rl._attempts[f"ip:{idx}"] = [0.0]
+            rl.record_failure("ip:fresh", window_seconds=60)
+            assert len(rl._attempts) == 1
 
             cc_csv = await client.get("/api/credit-cards/export-summary-csv")
             assert cc_csv.status_code == 200

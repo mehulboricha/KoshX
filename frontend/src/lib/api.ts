@@ -2679,12 +2679,32 @@ export interface SystemStorageResponse {
     size_bytes: number;
     created_at: string;
   }>;
+  last_verification?: {
+    filename: string;
+    ok: boolean;
+    detail: string;
+    checked_at: string;
+  } | null;
 }
 
 export const fetchSystemStorage = () => apiFetch<SystemStorageResponse>("/system/storage");
 
 export const optimizeSystemCache = () =>
   apiFetch<SystemStorageResponse & { optimized: boolean }>("/system/optimize", { method: "POST" });
+
+export const verifyLatestBackup = () =>
+  apiFetch<
+    SystemStorageResponse & {
+      verified: boolean;
+      verification: NonNullable<SystemStorageResponse["last_verification"]>;
+    }
+  >("/system/backup/verify-latest", { method: "POST" });
+
+export const deleteNightlyBackup = (filename: string) =>
+  apiFetch<SystemStorageResponse & { deleted: string }>(
+    `/system/backups/${encodeURIComponent(filename)}`,
+    { method: "DELETE" },
+  );
 
 export interface SystemBackupConfig {
   enabled: boolean;

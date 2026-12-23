@@ -34,8 +34,11 @@ from app.api.system import (
     DEFAULT_BACKUP_CONFIG,
     SESSION_COOKIE_NAME,
     normalize_backup_config,
+    prune_old_logs,
+    record_backup_verification,
     run_automated_nightly_backup,
     verify_session_token,
+    verify_sqlite_backup_file,
 )
 from app.config import settings
 from app.database import (
@@ -127,7 +130,15 @@ async def _nightly_backup_job() -> None:
     except Exception:
         logger.debug("Backup config lookup failed, using defaults", exc_info=True)
     try:
-        await asyncio.to_thread(run_automated_nightly_backup, keep_last)
+        dest = await asyncio.to_thread(run_automated_nightly_backup, keep_last)
+        if dest is not None:
+            ok, detail = await asyncio.to_thread(verify_sqlite_backup_file, dest)
+            if not ok:
+                logger.warning("Nightly SQLite backup %s failed integrity check: %s", dest.name, detail)
+            async with AsyncSessionLocal() as db:
+                await record_backup_verification(db, dest.name, ok, detail)
+                await prune_old_logs(db, retention_days=90)
+                await db.commit()
     except Exception:
         logger.exception("Nightly SQLite backup failed")
     try:

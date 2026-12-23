@@ -115,6 +115,18 @@ export default function CreditCardsPage() {
     load();
   }, [load]);
 
+  React.useEffect(() => {
+    if (!cardModalOpen && !deleteTarget && !quickOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (deleteTarget) setDeleteTarget(null);
+      else if (cardModalOpen) setCardModalOpen(false);
+      else if (quickOpen) setQuickOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cardModalOpen, deleteTarget, quickOpen]);
+
   const populateQuickMonth = React.useCallback(
     async (ym: string, activeCards: CreditCardItem[]) => {
       try {
