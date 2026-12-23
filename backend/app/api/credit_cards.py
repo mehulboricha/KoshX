@@ -109,10 +109,35 @@ class BatchMonthlyLogRequest(BaseModel):
     entries: list[BatchMonthlyEntry]
 
 
+class MonthlyLogUpdate(BaseModel):
+    year_month: str | None = Field(default=None, pattern="^\\d{4}-\\d{2}$")
+    total_debits: Decimal | None = Field(default=None, ge=0)
+    reward_points_earned: Decimal | None = Field(default=None, ge=0)
+    secondary_coins_earned: Decimal | None = Field(default=None, ge=0)
+    cashback_earned_inr: Decimal | None = Field(default=None, ge=0)
+    reward_points_given_to_friends: Decimal | None = Field(default=None, ge=0)
+    cashback_given_to_friends_inr: Decimal | None = Field(default=None, ge=0)
+    annual_fee_charged_inr: Decimal | None = Field(default=None, ge=0)
+    notes: str | None = None
+
+
+class PointValueUpdate(BaseModel):
+    currency_slot: str | None = Field(default=None, pattern="^(PRIMARY|SECONDARY)$")
+    value_inr: Decimal | None = Field(default=None, ge=0)
+    effective_from_month: str | None = Field(default=None, pattern="^\\d{4}-\\d{2}$")
+
+
 class MilestoneCreate(BaseModel):
     label: str = Field(..., min_length=1, max_length=150)
     target_spend: Decimal = Field(..., gt=0)
     period_type: str = Field(default="MEMBERSHIP_YEAR", pattern="^(MEMBERSHIP_YEAR|CALENDAR_YEAR|QUARTER)$")
+    reward_description: str | None = None
+
+
+class MilestoneUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=150)
+    target_spend: Decimal | None = Field(default=None, gt=0)
+    period_type: str | None = Field(default=None, pattern="^(MEMBERSHIP_YEAR|CALENDAR_YEAR|QUARTER)$")
     reward_description: str | None = None
 
 
@@ -396,10 +421,10 @@ async def get_credit_card_detail(
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     card = await _get_owned_card(db, card_id, current_user.id)
-    holder_name = None
-    if card.holder_id is not None:
-        h = await db.get(Holder, card.holder_id)
-        holder_name = h.name if h else None
+    holders = (
+        await db.execute(select(Holder).where(Holder.user_id == current_user.id).order_by(Holder.id))
+    ).scalars().all()
+    holder_name = next((h.name for h in holders if h.id == card.holder_id), None)
 
     logs_rows = (
         await db.execute(
@@ -526,7 +551,7 @@ async def get_credit_card_detail(
             b["net_reward_inr"] += ev.net_reward_inr
             b["logs"].append(row_dict)
 
-    def _finalize_groups(grp_map: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    def _finalize_groups(grp_map: dict[str, dict[str, Any]], active_label: str | None = None) -> list[dict[str, Any]]:
         out = []
         for lbl in sorted(grp_map.keys(), reverse=True):
             b = grp_map[lbl]
@@ -534,6 +559,7 @@ async def get_credit_card_detail(
             net = b["net_reward_inr"]
             out.append({
                 "label": lbl,
+                "is_current": active_label is not None and lbl == active_label,
                 "spend": float(round(sp, 2)),
                 "gross_reward_inr": float(round(b["gross_reward_inr"], 2)),
                 "friend_giveaway_inr": float(round(b["friend_giveaway_inr"], 2)),
@@ -607,9 +633,10 @@ async def get_credit_card_detail(
         ],
         "milestones": milestones_out,
         "logs": evaluated_logs,
+        "holders": [{"id": h.id, "name": h.name, "pan": h.pan} for h in holders],
         "grouped": {
             "calendar_year": _finalize_groups(cal_groups),
-            "membership_year": _finalize_groups(mem_groups),
+            "membership_year": _finalize_groups(mem_groups, f"{pacing.cycle_start_ym} → {pacing.cycle_end_ym}"),
             "fy": _finalize_groups(fy_groups),
         },
     }
@@ -673,6 +700,78 @@ async def upsert_point_value_rule(
     return {"saved": True}
 
 
+@router.get("/logs/by-month")
+async def get_logs_by_month(
+    year_month: str = Query(..., pattern="^\\d{4}-\\d{2}$"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    cards = (
+        await db.execute(select(CreditCard.id).where(CreditCard.user_id == current_user.id))
+    ).scalars().all()
+    if not cards:
+        return {"year_month": year_month, "logs": {}}
+    rows = (
+        await db.execute(
+            select(CreditCardMonthlyLog).where(
+                CreditCardMonthlyLog.card_id.in_(cards),
+                CreditCardMonthlyLog.year_month == year_month,
+            )
+        )
+    ).scalars().all()
+    return {
+        "year_month": year_month,
+        "logs": {
+            str(r.card_id): {
+                "id": r.id,
+                "total_debits": float(r.total_debits),
+                "reward_points_earned": float(r.reward_points_earned),
+                "secondary_coins_earned": float(r.secondary_coins_earned),
+                "cashback_earned_inr": float(r.cashback_earned_inr),
+                "reward_points_given_to_friends": float(r.reward_points_given_to_friends),
+                "cashback_given_to_friends_inr": float(r.cashback_given_to_friends_inr),
+                "annual_fee_charged_inr": float(r.annual_fee_charged_inr),
+                "notes": r.notes,
+            }
+            for r in rows
+        },
+    }
+
+
+@router.patch("/{card_id}/point-values/{rule_id}")
+async def update_point_value_rule(
+    card_id: int,
+    rule_id: int,
+    payload: PointValueUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    card = await _get_owned_card(db, card_id, current_user.id)
+    row = await db.get(CreditCardPointValueHistory, rule_id)
+    if not row or row.card_id != card.id:
+        raise HTTPException(status_code=404, detail="Point value rule not found")
+    updates = payload.model_dump(exclude_unset=True)
+    next_slot = updates.get("currency_slot", row.currency_slot)
+    next_month = updates.get("effective_from_month", row.effective_from_month)
+    if next_slot != row.currency_slot or next_month != row.effective_from_month:
+        dup = (
+            await db.execute(
+                select(CreditCardPointValueHistory).where(
+                    CreditCardPointValueHistory.card_id == card.id,
+                    CreditCardPointValueHistory.currency_slot == next_slot,
+                    CreditCardPointValueHistory.effective_from_month == next_month,
+                    CreditCardPointValueHistory.id != row.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=409, detail=f"Rule for {next_slot} from {next_month} already exists")
+    for k, v in updates.items():
+        setattr(row, k, v)
+    await db.commit()
+    return {"id": row.id}
+
+
 @router.delete("/{card_id}/point-values/{rule_id}", status_code=204)
 async def delete_point_value_rule(
     card_id: int,
@@ -686,6 +785,69 @@ async def delete_point_value_rule(
         raise HTTPException(status_code=404, detail="Point value rule not found")
     await db.delete(row)
     await db.commit()
+
+
+@router.post("/{card_id}/logs", status_code=201)
+async def create_monthly_log(
+    card_id: int,
+    payload: MonthlyLogUpsert,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    card = await _get_owned_card(db, card_id, current_user.id)
+    existing = (
+        await db.execute(
+            select(CreditCardMonthlyLog).where(
+                CreditCardMonthlyLog.card_id == card.id,
+                CreditCardMonthlyLog.year_month == payload.year_month,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail=f"An entry for {payload.year_month} already exists on this card. Edit the existing entry instead.",
+        )
+    row = CreditCardMonthlyLog(card_id=card.id, **payload.model_dump())
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id, "year_month": row.year_month}
+
+
+@router.patch("/{card_id}/logs/{log_id}")
+async def update_monthly_log(
+    card_id: int,
+    log_id: int,
+    payload: MonthlyLogUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    card = await _get_owned_card(db, card_id, current_user.id)
+    row = await db.get(CreditCardMonthlyLog, log_id)
+    if not row or row.card_id != card.id:
+        raise HTTPException(status_code=404, detail="Monthly log not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "year_month" in updates and updates["year_month"] != row.year_month:
+        dup = (
+            await db.execute(
+                select(CreditCardMonthlyLog).where(
+                    CreditCardMonthlyLog.card_id == card.id,
+                    CreditCardMonthlyLog.year_month == updates["year_month"],
+                    CreditCardMonthlyLog.id != row.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if dup:
+            raise HTTPException(
+                status_code=409,
+                detail=f"An entry for {updates['year_month']} already exists on this card.",
+            )
+    for k, v in updates.items():
+        setattr(row, k, v)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id, "year_month": row.year_month}
 
 
 @router.put("/{card_id}/logs")
@@ -782,6 +944,24 @@ async def create_milestone(
     db.add(row)
     await db.commit()
     await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.patch("/{card_id}/milestones/{milestone_id}")
+async def update_milestone(
+    card_id: int,
+    milestone_id: int,
+    payload: MilestoneUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    card = await _get_owned_card(db, card_id, current_user.id)
+    row = await db.get(CreditCardMilestone, milestone_id)
+    if not row or row.card_id != card.id:
+        raise HTTPException(status_code=404, detail="Milestone not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(row, k, v)
+    await db.commit()
     return {"id": row.id}
 
 

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Calendar, CreditCard, LayoutGrid, List, Plus, Sparkles, X } from "lucide-react";
+import { Calendar, CreditCard, LayoutGrid, List, Pencil, Plus, Sparkles, Trash2, X } from "lucide-react";
 import { EChartBox } from "@/components/charts/echart-box";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
@@ -10,14 +10,19 @@ import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { MonthYearPicker } from "@/components/ui/month-year-picker";
 import {
   batchUpsertCreditCardLogs,
   createCreditCard,
+  deleteCreditCard,
+  fetchCreditCardLogsByMonth,
   fetchCreditCardsSummary,
+  updateCreditCard,
   type CreditCardItem,
   type CreditCardsSummaryResponse,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatINRCompact } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, getCurrentYearMonthIST, getTodayIST } from "@/lib/format";
+import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
 
 const CARD_COLORS: Record<string, string> = {
@@ -36,59 +41,62 @@ function PacingBadge({ pacing }: { pacing: CreditCardItem["pacing"] }) {
   return <Badge variant="amber">Action Needed</Badge>;
 }
 
+const EMPTY_CARD_FORM = {
+  holder_id: "",
+  name: "",
+  issuer_bank: "",
+  network: "VISA",
+  last_4_digits: "",
+  issuance_or_renewal_date: getTodayIST(),
+  statement_day: "",
+  due_day: "",
+  is_ltf: false,
+  annual_fee: "500",
+  include_gst_on_fee: true,
+  annual_waiver_target: "100000",
+  primary_reward_name: "Reward Points",
+  primary_point_value_inr: "0.25",
+  secondary_reward_name: "",
+  secondary_point_value_inr: "",
+  card_color: "emerald",
+  notes: "",
+  status: "ACTIVE" as "ACTIVE" | "CLOSED",
+  closed_date: "",
+  closed_reason: "",
+};
+
+type QuickRow = {
+  existing: boolean;
+  total_debits: string;
+  reward_points_earned: string;
+  secondary_coins_earned: string;
+  cashback_earned_inr: string;
+  reward_points_given_to_friends: string;
+  annual_fee_charged_inr: string;
+};
+
 export default function CreditCardsPage() {
   const { selectedHolderId } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
   const blur = privacyMode ? "privacy-blur" : "";
 
+  const { prefs, updatePrefs } = useUserPreferences();
   const [statusTab, setStatusTab] = React.useState<"ACTIVE" | "CLOSED">("ACTIVE");
-  const [includeClosedTotals, setIncludeClosedTotals] = React.useState(false);
-  const [viewMode, setViewMode] = React.useState<"cards" | "table">("cards");
+  const includeClosedTotals = prefs.cc_include_closed ?? true;
+  const viewMode = prefs.cc_view_mode ?? "cards";
   const [data, setData] = React.useState<CreditCardsSummaryResponse | null>(null);
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
-  const [addOpen, setAddOpen] = React.useState(false);
+  const [cardModalOpen, setCardModalOpen] = React.useState(false);
+  const [editingCardId, setEditingCardId] = React.useState<number | null>(null);
+  const [cardForm, setCardForm] = React.useState({ ...EMPTY_CARD_FORM });
+  const [deleteTarget, setDeleteTarget] = React.useState<CreditCardItem | null>(null);
+
   const [quickOpen, setQuickOpen] = React.useState(false);
+  const [quickCards, setQuickCards] = React.useState<CreditCardItem[]>([]);
+  const [quickYm, setQuickYm] = React.useState(() => getCurrentYearMonthIST());
+  const [quickRows, setQuickRows] = React.useState<Record<number, QuickRow>>({});
   const [saving, setSaving] = React.useState(false);
-
-  const defaultYm = React.useMemo(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-  }, []);
-  const [quickYm, setQuickYm] = React.useState(defaultYm);
-  const [quickRows, setQuickRows] = React.useState<
-    Record<
-      number,
-      {
-        total_debits: string;
-        reward_points_earned: string;
-        secondary_coins_earned: string;
-        cashback_earned_inr: string;
-        reward_points_given_to_friends: string;
-        annual_fee_charged_inr: string;
-      }
-    >
-  >({});
-
-  const [cardForm, setCardForm] = React.useState({
-    holder_id: "",
-    name: "",
-    issuer_bank: "",
-    network: "VISA",
-    last_4_digits: "",
-    issuance_or_renewal_date: new Date().toISOString().slice(0, 10),
-    statement_day: "",
-    due_day: "",
-    is_ltf: false,
-    annual_fee: "500",
-    include_gst_on_fee: true,
-    annual_waiver_target: "100000",
-    primary_reward_name: "Reward Points",
-    primary_point_value_inr: "0.25",
-    secondary_reward_name: "",
-    secondary_point_value_inr: "",
-    card_color: "emerald",
-    notes: "",
-  });
 
   const load = React.useCallback(async () => {
     try {
@@ -98,8 +106,8 @@ export default function CreditCardsPage() {
         includeClosedInTotals: includeClosedTotals,
       });
       setData(res);
-    } catch {
-      // ignore
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load credit cards");
     }
   }, [statusTab, selectedHolderId, includeClosedTotals]);
 
@@ -107,29 +115,107 @@ export default function CreditCardsPage() {
     load();
   }, [load]);
 
+  const populateQuickMonth = React.useCallback(
+    async (ym: string, activeCards: CreditCardItem[]) => {
+      try {
+        const res = await fetchCreditCardLogsByMonth(ym);
+        const existingMap = res.logs ?? {};
+        const next: Record<number, QuickRow> = {};
+        for (const c of activeCards) {
+          const ex = existingMap[String(c.id)];
+          if (ex) {
+            next[c.id] = {
+              existing: true,
+              total_debits: String(ex.total_debits),
+              reward_points_earned: String(ex.reward_points_earned),
+              secondary_coins_earned: String(ex.secondary_coins_earned),
+              cashback_earned_inr: String(ex.cashback_earned_inr),
+              reward_points_given_to_friends: String(ex.reward_points_given_to_friends),
+              annual_fee_charged_inr: String(ex.annual_fee_charged_inr),
+            };
+          } else {
+            next[c.id] = {
+              existing: false,
+              total_debits: "",
+              reward_points_earned: "",
+              secondary_coins_earned: "",
+              cashback_earned_inr: "",
+              reward_points_given_to_friends: "",
+              annual_fee_charged_inr: "",
+            };
+          }
+        }
+        setQuickRows(next);
+      } catch {
+        // fallback blank
+      }
+    },
+    [],
+  );
+
   const openQuickMatrix = async () => {
     const res = await fetchCreditCardsSummary({ status: "ACTIVE", holderId: selectedHolderId });
-    const init: typeof quickRows = {};
-    for (const c of res.cards) {
-      init[c.id] = {
-        total_debits: "",
-        reward_points_earned: "",
-        secondary_coins_earned: "",
-        cashback_earned_inr: "",
-        reward_points_given_to_friends: "",
-        annual_fee_charged_inr: "",
-      };
-    }
-    setQuickRows(init);
+    setQuickCards(res.cards);
+    const ym = getCurrentYearMonthIST();
+    setQuickYm(ym);
+    await populateQuickMonth(ym, res.cards);
     setQuickOpen(true);
   };
 
-  const handleCreateCard = async (e: React.FormEvent) => {
+  const handleQuickMonthChange = async (nextYm: string) => {
+    setQuickYm(nextYm);
+    await populateQuickMonth(nextYm, quickCards);
+  };
+
+  const openAddCard = () => {
+    setEditingCardId(null);
+    setCardForm({
+      ...EMPTY_CARD_FORM,
+      holder_id: selectedHolderId ? String(selectedHolderId) : "",
+      issuance_or_renewal_date: getTodayIST(),
+    });
+    setCardModalOpen(true);
+  };
+
+  const openEditCard = (c: CreditCardItem, e?: React.MouseEvent) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    setEditingCardId(c.id);
+    setCardForm({
+      holder_id: c.holder_id ? String(c.holder_id) : "",
+      name: c.name,
+      issuer_bank: c.issuer_bank,
+      network: c.network,
+      last_4_digits: c.last_4_digits,
+      issuance_or_renewal_date: c.issuance_or_renewal_date,
+      statement_day: c.statement_day !== null ? String(c.statement_day) : "",
+      due_day: c.due_day !== null ? String(c.due_day) : "",
+      is_ltf: c.is_ltf,
+      annual_fee: String(c.annual_fee),
+      include_gst_on_fee: c.include_gst_on_fee,
+      annual_waiver_target: c.annual_waiver_target !== null ? String(c.annual_waiver_target) : "",
+      primary_reward_name: c.primary_reward_name,
+      primary_point_value_inr: String(c.primary_point_value_inr),
+      secondary_reward_name: c.secondary_reward_name ?? "",
+      secondary_point_value_inr: c.secondary_point_value_inr !== null ? String(c.secondary_point_value_inr) : "",
+      card_color: c.card_color ?? "emerald",
+      notes: c.notes ?? "",
+      status: c.status,
+      closed_date: c.closed_date ?? "",
+      closed_reason: c.closed_reason ?? "",
+    });
+    setCardModalOpen(true);
+  };
+
+  const handleSaveCard = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setErrorMsg(null);
     try {
-      await createCreditCard({
-        holder_id: cardForm.holder_id ? Number(cardForm.holder_id) : selectedHolderId || null,
+      const payload: Record<string, unknown> = {
+        holder_id: cardForm.holder_id ? Number(cardForm.holder_id) : null,
         name: cardForm.name.trim(),
         issuer_bank: cardForm.issuer_bank.trim(),
         network: cardForm.network,
@@ -150,10 +236,24 @@ export default function CreditCardsPage() {
           : null,
         card_color: cardForm.card_color,
         notes: cardForm.notes.trim() || null,
-      });
-      setAddOpen(false);
-      setCardForm((f) => ({ ...f, name: "", issuer_bank: "", last_4_digits: "", notes: "" }));
+      };
+      if (editingCardId !== null) {
+        payload.status = cardForm.status;
+        if (cardForm.status === "CLOSED") {
+          payload.closed_date = cardForm.closed_date || getTodayIST();
+          payload.closed_reason = cardForm.closed_reason.trim() || null;
+        } else {
+          payload.closed_date = null;
+          payload.closed_reason = null;
+        }
+        await updateCreditCard(editingCardId, payload);
+      } else {
+        await createCreditCard(payload);
+      }
+      setCardModalOpen(false);
       await load();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save credit card");
     } finally {
       setSaving(false);
     }
@@ -162,10 +262,18 @@ export default function CreditCardsPage() {
   const handleBatchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setErrorMsg(null);
     try {
       const entries = Object.entries(quickRows)
         .filter(([, r]) =>
-          Object.values(r).some((v) => v.trim() !== ""),
+          [
+            r.total_debits,
+            r.reward_points_earned,
+            r.secondary_coins_earned,
+            r.cashback_earned_inr,
+            r.reward_points_given_to_friends,
+            r.annual_fee_charged_inr,
+          ].some((v) => v.trim() !== ""),
         )
         .map(([cid, r]) => ({
           card_id: Number(cid),
@@ -181,6 +289,8 @@ export default function CreditCardsPage() {
       }
       setQuickOpen(false);
       await load();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save monthly matrix");
     } finally {
       setSaving(false);
     }
@@ -238,6 +348,50 @@ export default function CreditCardsPage() {
     };
   }, [data?.monthly_trend, privacyMode]);
 
+  const leaderboardOption = React.useMemo(() => {
+    const sorted = [...(data?.cards ?? [])]
+      .filter((c) => c.all_time_spend > 0)
+      .sort((a, b) => a.all_time_arr_pct - b.all_time_arr_pct);
+    return {
+      tooltip: {
+        trigger: "axis" as const,
+        axisPointer: { type: "shadow" as const },
+        formatter: (params: unknown) => {
+          const arr = Array.isArray(params) ? params : [];
+          if (!arr.length) return "";
+          const idx = (arr[0] as { dataIndex?: number }).dataIndex ?? 0;
+          const c = sorted[idx];
+          if (!c) return "";
+          const fmt = (n: number) => (privacyMode ? "•••••" : formatINR(n));
+          return [
+            `<div style="font-weight:600;margin-bottom:4px">${c.name} (•••• ${c.last_4_digits})</div>`,
+            `<div>Net ARR: <b style="color:#10b981">${c.all_time_arr_pct.toFixed(2)}%</b></div>`,
+            `<div>Spend: <b>${fmt(c.all_time_spend)}</b></div>`,
+            `<div>Net Reward: <b>${fmt(c.all_time_net_reward_inr)}</b></div>`,
+          ].join("");
+        },
+      },
+      grid: { left: 130, right: 32, top: 14, bottom: 24 },
+      xAxis: {
+        type: "value" as const,
+        axisLabel: { fontSize: 10, formatter: (v: number) => `${v}%` },
+      },
+      yAxis: {
+        type: "category" as const,
+        data: sorted.map((c) => `${c.name} (${c.last_4_digits})`),
+        axisLabel: { fontSize: 10 },
+      },
+      series: [
+        {
+          name: "Net ARR %",
+          type: "bar" as const,
+          data: sorted.map((c) => c.all_time_arr_pct),
+          itemStyle: { color: "#10b981", borderRadius: [0, 4, 4, 0] },
+        },
+      ],
+    };
+  }, [data?.cards, privacyMode]);
+
   const kpis = data?.kpis;
   const cards = data?.cards ?? [];
 
@@ -258,12 +412,23 @@ export default function CreditCardsPage() {
             <Sparkles className="h-3.5 w-3.5 text-emerald-500" />
             Quick Log Month
           </Button>
-          <Button size="sm" onClick={() => setAddOpen(true)}>
+          <Button size="sm" onClick={openAddCard}>
             <Plus className="h-3.5 w-3.5" />
             Add Card
           </Button>
         </div>
       </div>
+
+      {errorMsg && (
+        <Card className="border-rose-500/40 bg-rose-500/10">
+          <CardContent className="py-2.5 text-xs text-rose-400 flex items-center justify-between">
+            <span>{errorMsg}</span>
+            <Button size="icon" variant="ghost" onClick={() => setErrorMsg(null)}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
@@ -334,11 +499,11 @@ export default function CreditCardsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+          <label className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] cursor-pointer">
             <input
               type="checkbox"
               checked={includeClosedTotals}
-              onChange={(e) => setIncludeClosedTotals(e.target.checked)}
+              onChange={(e) => updatePrefs({ cc_include_closed: e.target.checked })}
             />
             Include Closed Cards in All-Time Totals
           </label>
@@ -347,7 +512,7 @@ export default function CreditCardsPage() {
               size="sm"
               variant={viewMode === "cards" ? "secondary" : "ghost"}
               className="h-7 px-2"
-              onClick={() => setViewMode("cards")}
+              onClick={() => updatePrefs({ cc_view_mode: "cards" })}
             >
               <LayoutGrid className="h-3.5 w-3.5" />
             </Button>
@@ -355,7 +520,7 @@ export default function CreditCardsPage() {
               size="sm"
               variant={viewMode === "table" ? "secondary" : "ghost"}
               className="h-7 px-2"
-              onClick={() => setViewMode("table")}
+              onClick={() => updatePrefs({ cc_view_mode: "table" })}
             >
               <List className="h-3.5 w-3.5" />
             </Button>
@@ -388,13 +553,26 @@ export default function CreditCardsPage() {
                         </div>
                         <CardTitle className="text-base truncate mt-0.5">{c.name}</CardTitle>
                       </div>
-                      <PacingBadge pacing={c.pacing} />
+                      <div className="flex items-center gap-1 shrink-0">
+                        <PacingBadge pacing={c.pacing} />
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-6 w-6 opacity-70 hover:opacity-100"
+                          title="Edit Card"
+                          onClick={(e) => openEditCard(c, e)}
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </Button>
+                      </div>
                     </div>
                     <div className="flex items-center justify-between text-xs font-mono-num text-[var(--muted-foreground)] pt-1">
                       <span>&bull;&bull;&bull;&bull; {c.last_4_digits}</span>
                       <span className="flex items-center gap-1">
                         <Calendar className="h-3 w-3" />
-                        Renews {formatDateIN(c.pacing.cycle_end).slice(0, 5)}
+                        {c.status === "CLOSED" && c.closed_date
+                          ? `Closed ${formatDateIN(c.closed_date)}`
+                          : `Renews ${formatDateIN(c.pacing.cycle_end).slice(0, 5)}`}
                       </span>
                     </div>
                   </CardHeader>
@@ -470,7 +648,8 @@ export default function CreditCardsPage() {
                   <th className="py-2 pr-3 text-right">Cycle Spend</th>
                   <th className="py-2 pr-3 text-right">All-Time Spend</th>
                   <th className="py-2 pr-3 text-right">Net Reward</th>
-                  <th className="py-2 text-right">Net ARR</th>
+                  <th className="py-2 pr-3 text-right">Net ARR</th>
+                  <th className="py-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border)]">
@@ -488,7 +667,15 @@ export default function CreditCardsPage() {
                     <td className={cn("py-2 pr-3 text-right font-mono-num", blur)}>{formatINR(c.pacing.current_cycle_spend)}</td>
                     <td className={cn("py-2 pr-3 text-right font-mono-num", blur)}>{formatINR(c.all_time_spend)}</td>
                     <td className={cn("py-2 pr-3 text-right font-mono-num text-emerald-500", blur)}>{formatINR(c.all_time_net_reward_inr)}</td>
-                    <td className="py-2 text-right font-mono-num font-semibold text-emerald-500">{c.all_time_arr_pct.toFixed(2)}%</td>
+                    <td className="py-2 pr-3 text-right font-mono-num font-semibold text-emerald-500">{c.all_time_arr_pct.toFixed(2)}%</td>
+                    <td className="py-2 text-right whitespace-nowrap">
+                      <Button size="icon" variant="ghost" title="Edit Card" onClick={() => openEditCard(c)}>
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button size="icon" variant="ghost" title="Delete Card" onClick={() => setDeleteTarget(c)}>
+                        <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                      </Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -497,28 +684,45 @@ export default function CreditCardsPage() {
         </Card>
       )}
 
-      {(data?.monthly_trend?.length ?? 0) > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Monthly Spend &amp; Blended Net ARR %</CardTitle>
-            <CardDescription>Aggregate card spend vs. effective net reward rate across active portfolio</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <EChartBox option={trendOption} height={240} />
-          </CardContent>
-        </Card>
+      {((data?.monthly_trend?.length ?? 0) > 0 || cards.some((c) => c.all_time_spend > 0)) && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {(data?.monthly_trend?.length ?? 0) > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Monthly Spend &amp; Blended Net ARR %</CardTitle>
+                <CardDescription>
+                  Aggregate card spend vs. effective net reward rate across {includeClosedTotals ? "active & closed cards" : "active portfolio"}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <EChartBox option={trendOption} height={240} />
+              </CardContent>
+            </Card>
+          )}
+          {cards.some((c) => c.all_time_spend > 0) && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Card-vs-Card Reward Rate Leaderboard</CardTitle>
+                <CardDescription>All-time Net ARR % comparison across {statusTab.toLowerCase()} cards</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <EChartBox option={leaderboardOption} height={240} />
+              </CardContent>
+            </Card>
+          )}
+        </div>
       )}
 
-      {addOpen && (
+      {cardModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4">
+          <div className="w-full max-w-2xl rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Add Credit Card</h2>
-              <Button size="icon" variant="ghost" onClick={() => setAddOpen(false)}>
+              <h2 className="text-base font-semibold">{editingCardId !== null ? "Edit Credit Card" : "Add Credit Card"}</h2>
+              <Button size="icon" variant="ghost" onClick={() => setCardModalOpen(false)}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
-            <form onSubmit={handleCreateCard} className="grid gap-3 sm:grid-cols-2 text-xs">
+            <form onSubmit={handleSaveCard} className="grid gap-3 sm:grid-cols-2 text-xs">
               <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">Card Name *</span>
                 <input
@@ -586,14 +790,50 @@ export default function CreditCardsPage() {
                   ))}
                 </select>
               </label>
-              <label className="flex items-center gap-2 sm:col-span-2 pt-1">
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">Statement Day (1-31)</span>
                 <input
-                  type="checkbox"
-                  checked={cardForm.is_ltf}
-                  onChange={(e) => setCardForm({ ...cardForm, is_ltf: e.target.checked })}
+                  type="number"
+                  min={1}
+                  max={31}
+                  placeholder="Optional"
+                  value={cardForm.statement_day}
+                  onChange={(e) => setCardForm({ ...cardForm, statement_day: e.target.value })}
+                  className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
                 />
-                <span>Lifetime Free (LTF)</span>
               </label>
+              <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">Due Day (1-31)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  placeholder="Optional"
+                  value={cardForm.due_day}
+                  onChange={(e) => setCardForm({ ...cardForm, due_day: e.target.value })}
+                  className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
+              </label>
+              <div className="sm:col-span-2 flex flex-wrap items-center gap-6 pt-1">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={cardForm.is_ltf}
+                    onChange={(e) => setCardForm({ ...cardForm, is_ltf: e.target.checked })}
+                  />
+                  <span>Lifetime Free (LTF)</span>
+                </label>
+                {!cardForm.is_ltf && (
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={cardForm.include_gst_on_fee}
+                      onChange={(e) => setCardForm({ ...cardForm, include_gst_on_fee: e.target.checked })}
+                    />
+                    <span>Include 18% GST on Annual Fee</span>
+                  </label>
+                )}
+              </div>
               {!cardForm.is_ltf && (
                 <>
                   <label className="space-y-1">
@@ -680,11 +920,97 @@ export default function CreditCardsPage() {
                   className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5"
                 />
               </label>
-              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setAddOpen(false)}>Cancel</Button>
-                <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving..." : "Create Card"}</Button>
+              {editingCardId !== null && (
+                <>
+                  <label className="space-y-1">
+                    <span className="text-[var(--muted-foreground)]">Card Status</span>
+                    <select
+                      value={cardForm.status}
+                      onChange={(e) => setCardForm({ ...cardForm, status: e.target.value as "ACTIVE" | "CLOSED" })}
+                      className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2"
+                    >
+                      <option value="ACTIVE">ACTIVE</option>
+                      <option value="CLOSED">CLOSED</option>
+                    </select>
+                  </label>
+                  {cardForm.status === "CLOSED" && (
+                    <>
+                      <label className="space-y-1">
+                        <span className="text-[var(--muted-foreground)]">Closed Date</span>
+                        <input
+                          type="date"
+                          value={cardForm.closed_date}
+                          onChange={(e) => setCardForm({ ...cardForm, closed_date: e.target.value })}
+                          className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+                        />
+                      </label>
+                      <label className="space-y-1 sm:col-span-2">
+                        <span className="text-[var(--muted-foreground)]">Closed Reason</span>
+                        <input
+                          placeholder="e.g. Upgraded / Annual fee not worth it"
+                          value={cardForm.closed_reason}
+                          onChange={(e) => setCardForm({ ...cardForm, closed_reason: e.target.value })}
+                          className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5"
+                        />
+                      </label>
+                    </>
+                  )}
+                </>
+              )}
+              <div className="sm:col-span-2 flex justify-between gap-2 pt-2">
+                <div>
+                  {editingCardId !== null && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="text-rose-500 border-rose-500/40 hover:bg-rose-500/10"
+                      onClick={() => {
+                        const found = cards.find((x) => x.id === editingCardId);
+                        if (found) {
+                          setCardModalOpen(false);
+                          setDeleteTarget(found);
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete Card
+                    </Button>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setCardModalOpen(false)}>Cancel</Button>
+                  <Button type="submit" size="sm" disabled={saving}>
+                    {saving ? "Saving..." : editingCardId !== null ? "Save Changes" : "Create Card"}
+                  </Button>
+                </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 text-xs">
+            <h2 className="text-base font-semibold">Delete Credit Card?</h2>
+            <p className="text-[var(--muted-foreground)]">
+              This will permanently delete <strong>{deleteTarget.name} (&bull;&bull;&bull;&bull; {deleteTarget.last_4_digits})</strong> and all of its monthly logs, point value rules, and milestones.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+              <Button
+                size="sm"
+                className="bg-rose-600 hover:bg-rose-700 text-white"
+                onClick={async () => {
+                  await deleteCreditCard(deleteTarget.id);
+                  setDeleteTarget(null);
+                  await load();
+                }}
+              >
+                Delete Permanently
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -695,15 +1021,12 @@ export default function CreditCardsPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-semibold">Quick Log Month Matrix</h2>
-                <p className="text-xs text-[var(--muted-foreground)]">Enter monthly spend &amp; rewards across all active cards in one pass</p>
+                <p className="text-xs text-[var(--muted-foreground)]">
+                  Pre-fills any existing entries for the selected month; leave blank to skip unchanged cards
+                </p>
               </div>
               <div className="flex items-center gap-2">
-                <input
-                  type="month"
-                  value={quickYm}
-                  onChange={(e) => setQuickYm(e.target.value)}
-                  className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-mono-num"
-                />
+                <MonthYearPicker value={quickYm} onChange={handleQuickMonthChange} />
                 <Button size="icon" variant="ghost" onClick={() => setQuickOpen(false)}>
                   <X className="h-4 w-4" />
                 </Button>
@@ -724,8 +1047,9 @@ export default function CreditCardsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--border)]">
-                    {cards.filter((c) => c.status === "ACTIVE").map((c) => {
+                    {quickCards.map((c) => {
                       const row = quickRows[c.id] ?? {
+                        existing: false,
                         total_debits: "",
                         reward_points_earned: "",
                         secondary_coins_earned: "",
@@ -733,12 +1057,16 @@ export default function CreditCardsPage() {
                         reward_points_given_to_friends: "",
                         annual_fee_charged_inr: "",
                       };
-                      const upd = (field: keyof typeof row, val: string) =>
+                      const upd = (field: Exclude<keyof QuickRow, "existing">, val: string) =>
                         setQuickRows((prev) => ({ ...prev, [c.id]: { ...row, [field]: val } }));
                       return (
                         <tr key={c.id}>
                           <td className="px-2.5 py-1.5 font-medium whitespace-nowrap">
-                            {c.name} <span className="font-mono-num text-[var(--muted-foreground)]">({c.last_4_digits})</span>
+                            <div className="flex items-center gap-1.5">
+                              <span>{c.name}</span>
+                              <span className="font-mono-num text-[var(--muted-foreground)]">({c.last_4_digits})</span>
+                              {row.existing && <Badge variant="emerald">Existing</Badge>}
+                            </div>
                           </td>
                           {(
                             [

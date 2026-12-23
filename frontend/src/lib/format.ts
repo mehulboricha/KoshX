@@ -97,6 +97,32 @@ export function formatPercent(
   return `${sign}${num.toFixed(decimals)}%`;
 }
 
+export function getTodayIST(dateInput: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(dateInput);
+  const y = parts.find((p) => p.type === "year")?.value ?? String(dateInput.getFullYear());
+  const m = parts.find((p) => p.type === "month")?.value ?? String(dateInput.getMonth() + 1).padStart(2, "0");
+  const d = parts.find((p) => p.type === "day")?.value ?? String(dateInput.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function getCurrentYearMonthIST(dateInput: Date = new Date()): string {
+  return getTodayIST(dateInput).slice(0, 7);
+}
+
+export function formatYearMonthIN(ym: string | null | undefined): string {
+  if (!ym) return "—";
+  const m = /^(\d{4})-(\d{2})$/.exec(ym.trim());
+  if (!m) return ym;
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const idx = Number(m[2]) - 1;
+  return `${names[idx] ?? m[2]} ${m[1]}`;
+}
+
 export function getIndianFY(dateInput: Date | string = new Date()): string {
   const d = typeof dateInput === "string" ? new Date(dateInput) : dateInput;
   const parts = new Intl.DateTimeFormat("en-CA", {

@@ -2155,6 +2155,10 @@ export interface UserUiPreferences {
   mf_timeframe?: string;
   mf_cost_overlay?: boolean;
   mf_deep_timeframe?: string;
+  cc_include_closed?: boolean;
+  cc_view_mode?: "cards" | "table";
+  cc_group_mode?: "membership_year" | "fy" | "calendar_year";
+  veh_summary_mode?: "yearly" | "fy" | "all_time";
   [key: string]: unknown;
 }
 
@@ -2264,6 +2268,7 @@ export interface CreditCardLogRow {
 
 export interface CreditCardLogGroup {
   label: string;
+  is_current?: boolean;
   spend: number;
   gross_reward_inr: number;
   friend_giveaway_inr: number;
@@ -2286,6 +2291,7 @@ export interface CreditCardDetailResponse {
     | "current_cycle_arr_pct"
     | "latest_log_month"
   >;
+  holders?: Array<{ id: number; name: string; pan: string }>;
   pacing: CreditCardPacing;
   grand_total: {
     spend: number;
@@ -2344,8 +2350,39 @@ export const deleteCreditCard = (id: number) =>
 export const fetchCreditCardDetail = (id: number) =>
   apiFetch<CreditCardDetailResponse>(`/credit-cards/${id}`);
 
+export const createCreditCardLog = (cardId: number, body: Record<string, unknown>) =>
+  apiFetch<{ id: number; year_month: string }>(`/credit-cards/${cardId}/logs`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const updateCreditCardLog = (cardId: number, logId: number, body: Record<string, unknown>) =>
+  apiFetch<{ id: number; year_month: string }>(`/credit-cards/${cardId}/logs/${logId}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+
 export const upsertCreditCardLog = (cardId: number, body: Record<string, unknown>) =>
   apiFetch(`/credit-cards/${cardId}/logs`, { method: "PUT", body: JSON.stringify(body) });
+
+export const fetchCreditCardLogsByMonth = (yearMonth: string) =>
+  apiFetch<{
+    year_month: string;
+    logs: Record<
+      string,
+      {
+        id: number;
+        total_debits: number;
+        reward_points_earned: number;
+        secondary_coins_earned: number;
+        cashback_earned_inr: number;
+        reward_points_given_to_friends: number;
+        cashback_given_to_friends_inr: number;
+        annual_fee_charged_inr: number;
+        notes: string | null;
+      }
+    >;
+  }>(`/credit-cards/logs/by-month?year_month=${encodeURIComponent(yearMonth)}`);
 
 export const batchUpsertCreditCardLogs = (body: {
   year_month: string;
@@ -2358,11 +2395,17 @@ export const deleteCreditCardLog = (cardId: number, logId: number) =>
 export const upsertCreditCardPointValue = (cardId: number, body: Record<string, unknown>) =>
   apiFetch(`/credit-cards/${cardId}/point-values`, { method: "POST", body: JSON.stringify(body) });
 
+export const updateCreditCardPointValue = (cardId: number, ruleId: number, body: Record<string, unknown>) =>
+  apiFetch(`/credit-cards/${cardId}/point-values/${ruleId}`, { method: "PATCH", body: JSON.stringify(body) });
+
 export const deleteCreditCardPointValue = (cardId: number, ruleId: number) =>
   apiFetch(`/credit-cards/${cardId}/point-values/${ruleId}`, { method: "DELETE" });
 
 export const createCreditCardMilestone = (cardId: number, body: Record<string, unknown>) =>
   apiFetch(`/credit-cards/${cardId}/milestones`, { method: "POST", body: JSON.stringify(body) });
+
+export const updateCreditCardMilestone = (cardId: number, milestoneId: number, body: Record<string, unknown>) =>
+  apiFetch(`/credit-cards/${cardId}/milestones/${milestoneId}`, { method: "PATCH", body: JSON.stringify(body) });
 
 export const deleteCreditCardMilestone = (cardId: number, milestoneId: number) =>
   apiFetch(`/credit-cards/${cardId}/milestones/${milestoneId}`, { method: "DELETE" });
@@ -2483,6 +2526,13 @@ export interface VehicleDetailResponse {
       days_since_prev: number | null;
     }>;
   }>;
+  component_summary?: Array<{
+    component_key: string;
+    count: number;
+    last_date: string;
+    last_odometer: number;
+    km_since_last: number;
+  }>;
   accessories: Array<{
     id: number;
     item_name: string;
@@ -2530,11 +2580,20 @@ export const addFuelLog = (vehicleId: number, body: Record<string, unknown>) =>
     body: JSON.stringify(body),
   });
 
+export const updateFuelLog = (vehicleId: number, logId: number, body: Record<string, unknown>) =>
+  apiFetch<{ id: number; warnings: string[] }>(`/vehicles/${vehicleId}/fuel-logs/${logId}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+
 export const deleteFuelLog = (vehicleId: number, logId: number) =>
   apiFetch(`/vehicles/${vehicleId}/fuel-logs/${logId}`, { method: "DELETE" });
 
 export const addFastagLog = (vehicleId: number, body: Record<string, unknown>) =>
   apiFetch(`/vehicles/${vehicleId}/fastag-logs`, { method: "POST", body: JSON.stringify(body) });
+
+export const updateFastagLog = (vehicleId: number, logId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/fastag-logs/${logId}`, { method: "PATCH", body: JSON.stringify(body) });
 
 export const deleteFastagLog = (vehicleId: number, logId: number) =>
   apiFetch(`/vehicles/${vehicleId}/fastag-logs/${logId}`, { method: "DELETE" });
@@ -2542,17 +2601,26 @@ export const deleteFastagLog = (vehicleId: number, logId: number) =>
 export const addServiceVisit = (vehicleId: number, body: Record<string, unknown>) =>
   apiFetch(`/vehicles/${vehicleId}/service-visits`, { method: "POST", body: JSON.stringify(body) });
 
+export const updateServiceVisit = (vehicleId: number, visitId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/service-visits/${visitId}`, { method: "PATCH", body: JSON.stringify(body) });
+
 export const deleteServiceVisit = (vehicleId: number, visitId: number) =>
   apiFetch(`/vehicles/${vehicleId}/service-visits/${visitId}`, { method: "DELETE" });
 
 export const addVehicleAccessory = (vehicleId: number, body: Record<string, unknown>) =>
   apiFetch(`/vehicles/${vehicleId}/accessories`, { method: "POST", body: JSON.stringify(body) });
 
+export const updateVehicleAccessory = (vehicleId: number, accId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/accessories/${accId}`, { method: "PATCH", body: JSON.stringify(body) });
+
 export const deleteVehicleAccessory = (vehicleId: number, accId: number) =>
   apiFetch(`/vehicles/${vehicleId}/accessories/${accId}`, { method: "DELETE" });
 
 export const addVehicleReimbursement = (vehicleId: number, body: Record<string, unknown>) =>
   apiFetch(`/vehicles/${vehicleId}/reimbursements`, { method: "POST", body: JSON.stringify(body) });
+
+export const updateVehicleReimbursement = (vehicleId: number, reimbId: number, body: Record<string, unknown>) =>
+  apiFetch(`/vehicles/${vehicleId}/reimbursements/${reimbId}`, { method: "PATCH", body: JSON.stringify(body) });
 
 export const deleteVehicleReimbursement = (vehicleId: number, reimbId: number) =>
   apiFetch(`/vehicles/${vehicleId}/reimbursements/${reimbId}`, { method: "DELETE" });

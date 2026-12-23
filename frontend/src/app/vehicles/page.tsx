@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Car, Fuel, Plus, X } from "lucide-react";
+import { Car, Fuel, Pencil, Plus, Trash2, X } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
@@ -11,11 +11,26 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import {
   addFuelLog,
   createVehicle,
+  deleteVehicle,
   fetchVehicles,
+  updateVehicle,
   type VehicleSummaryItem,
 } from "@/lib/api";
-import { formatINR } from "@/lib/format";
+import { formatINR, getTodayIST } from "@/lib/format";
 import { cn } from "@/lib/utils";
+
+const EMPTY_VEHICLE_FORM = {
+  name: "",
+  registration_no: "",
+  make: "",
+  model: "",
+  year: String(new Date().getFullYear()),
+  fuel_type: "PETROL",
+  tank_capacity: "",
+  purchase_date: getTodayIST(),
+  purchase_odometer: "0",
+  is_archived: false,
+};
 
 export default function VehiclesPage() {
   const { privacyMode } = useAppTheme();
@@ -23,26 +38,19 @@ export default function VehiclesPage() {
 
   const [vehicles, setVehicles] = React.useState<VehicleSummaryItem[]>([]);
   const [includeArchived, setIncludeArchived] = React.useState(false);
-  const [addOpen, setAddOpen] = React.useState(false);
+  const [vehicleModalOpen, setVehicleModalOpen] = React.useState(false);
+  const [editingVehicleId, setEditingVehicleId] = React.useState<number | null>(null);
+  const [vForm, setVForm] = React.useState({ ...EMPTY_VEHICLE_FORM });
+  const [deleteTarget, setDeleteTarget] = React.useState<VehicleSummaryItem | null>(null);
+
   const [quickOpen, setQuickOpen] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [warnings, setWarnings] = React.useState<string[]>([]);
-
-  const [vForm, setVForm] = React.useState({
-    name: "",
-    registration_no: "",
-    make: "",
-    model: "",
-    year: String(new Date().getFullYear()),
-    fuel_type: "PETROL",
-    tank_capacity: "",
-    purchase_date: new Date().toISOString().slice(0, 10),
-    purchase_odometer: "0",
-  });
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
   const [refuel, setRefuel] = React.useState({
     vehicle_id: 0,
-    date: new Date().toISOString().slice(0, 10),
+    date: getTodayIST(),
     odometer: "",
     total_cost: "",
     litres: "",
@@ -59,8 +67,8 @@ export default function VehiclesPage() {
       if (res.vehicles.length > 0 && refuel.vehicle_id === 0) {
         setRefuel((r) => ({ ...r, vehicle_id: res.vehicles[0].id }));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load vehicles");
     }
   }, [includeArchived, refuel.vehicle_id]);
 
@@ -68,11 +76,46 @@ export default function VehiclesPage() {
     load();
   }, [load]);
 
-  const handleCreateVehicle = async (e: React.FormEvent) => {
+  const openAddVehicle = () => {
+    setEditingVehicleId(null);
+    setVForm({ ...EMPTY_VEHICLE_FORM, purchase_date: getTodayIST() });
+    setVehicleModalOpen(true);
+  };
+
+  const openEditVehicle = (v: VehicleSummaryItem, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setEditingVehicleId(v.id);
+    setVForm({
+      name: v.name,
+      registration_no: v.registration_no,
+      make: v.make,
+      model: v.model,
+      year: v.year !== null ? String(v.year) : "",
+      fuel_type: v.fuel_type,
+      tank_capacity: v.tank_capacity !== null ? String(v.tank_capacity) : "",
+      purchase_date: v.purchase_date ?? "",
+      purchase_odometer: String(v.purchase_odometer),
+      is_archived: v.is_archived,
+    });
+    setVehicleModalOpen(true);
+  };
+
+  const openQuickRefuelFor = (vehicleId: number, e?: React.MouseEvent) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    setRefuel((r) => ({ ...r, vehicle_id: vehicleId, date: getTodayIST() }));
+    setQuickOpen(true);
+  };
+
+  const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setErrorMsg(null);
     try {
-      await createVehicle({
+      const payload: Record<string, unknown> = {
         name: vForm.name.trim(),
         registration_no: vForm.registration_no.trim().toUpperCase(),
         make: vForm.make.trim(),
@@ -82,16 +125,22 @@ export default function VehiclesPage() {
         tank_capacity: vForm.tank_capacity ? Number(vForm.tank_capacity) : null,
         purchase_date: vForm.purchase_date || null,
         purchase_odometer: Number(vForm.purchase_odometer || 0),
-      });
-      setAddOpen(false);
-      setVForm((f) => ({ ...f, name: "", registration_no: "", make: "", model: "" }));
+      };
+      if (editingVehicleId !== null) {
+        payload.is_archived = vForm.is_archived;
+        await updateVehicle(editingVehicleId, payload);
+      } else {
+        await createVehicle(payload);
+      }
+      setVehicleModalOpen(false);
       await load();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save vehicle");
     } finally {
       setSaving(false);
     }
   };
 
-  // Live 2-of-3 hint
   const computedHint = React.useMemo(() => {
     const c = Number(refuel.total_cost);
     const l = Number(refuel.litres);
@@ -107,6 +156,7 @@ export default function VehiclesPage() {
     if (!refuel.vehicle_id) return;
     setSaving(true);
     setWarnings([]);
+    setErrorMsg(null);
     try {
       const res = await addFuelLog(refuel.vehicle_id, {
         date: refuel.date,
@@ -122,6 +172,8 @@ export default function VehiclesPage() {
       setQuickOpen(false);
       setRefuel((r) => ({ ...r, odometer: "", total_cost: "", litres: "", price_per_litre: "", notes: "" }));
       await load();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save fuel log");
     } finally {
       setSaving(false);
     }
@@ -141,17 +193,28 @@ export default function VehiclesPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {vehicles.length > 0 && (
-            <Button size="sm" variant="outline" onClick={() => setQuickOpen(true)}>
+            <Button size="sm" variant="outline" onClick={() => openQuickRefuelFor(refuel.vehicle_id || vehicles[0].id)}>
               <Fuel className="h-3.5 w-3.5 text-emerald-500" />
               Quick Refuel
             </Button>
           )}
-          <Button size="sm" onClick={() => setAddOpen(true)}>
+          <Button size="sm" onClick={openAddVehicle}>
             <Plus className="h-3.5 w-3.5" />
             Add Vehicle
           </Button>
         </div>
       </div>
+
+      {errorMsg && (
+        <Card className="border-rose-500/40 bg-rose-500/10">
+          <CardContent className="py-2.5 text-xs text-rose-400 flex items-center justify-between">
+            <span>{errorMsg}</span>
+            <Button size="icon" variant="ghost" onClick={() => setErrorMsg(null)}>
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </CardContent>
+        </Card>
+      )}
 
       {warnings.length > 0 && (
         <Card className="border-amber-500/40 bg-amber-500/10">
@@ -165,7 +228,7 @@ export default function VehiclesPage() {
       )}
 
       <div className="flex items-center justify-end">
-        <label className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+        <label className="flex items-center gap-1.5 text-xs text-[var(--muted-foreground)] cursor-pointer">
           <input
             type="checkbox"
             checked={includeArchived}
@@ -189,14 +252,37 @@ export default function VehiclesPage() {
               <Card className="h-full transition-colors group-hover:border-emerald-500/50">
                 <CardHeader className="pb-2">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <CardTitle className="text-base">{v.name}</CardTitle>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <CardTitle className="text-base truncate">{v.name}</CardTitle>
+                        {v.is_archived && <Badge variant="outline">Archived</Badge>}
+                      </div>
                       <CardDescription className="text-xs">
                         {v.make} {v.model}{v.year ? ` (${v.year})` : ""} &bull;{" "}
                         <span className="font-mono-num">{v.registration_no}</span>
                       </CardDescription>
                     </div>
-                    <Badge variant="emerald">{v.fuel_type}</Badge>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Badge variant="emerald">{v.fuel_type}</Badge>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-6 w-6 opacity-70 hover:opacity-100"
+                        title="Quick Refuel"
+                        onClick={(e) => openQuickRefuelFor(v.id, e)}
+                      >
+                        <Fuel className="h-3 w-3 text-emerald-500" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-6 w-6 opacity-70 hover:opacity-100"
+                        title="Edit Vehicle"
+                        onClick={(e) => openEditVehicle(v, e)}
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </Button>
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs">
@@ -241,16 +327,16 @@ export default function VehiclesPage() {
         </div>
       )}
 
-      {addOpen && (
+      {vehicleModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4">
+          <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Add Vehicle</h2>
-              <Button size="icon" variant="ghost" onClick={() => setAddOpen(false)}>
+              <h2 className="text-base font-semibold">{editingVehicleId !== null ? "Edit Vehicle" : "Add Vehicle"}</h2>
+              <Button size="icon" variant="ghost" onClick={() => setVehicleModalOpen(false)}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
-            <form onSubmit={handleCreateVehicle} className="grid gap-3 sm:grid-cols-2 text-xs">
+            <form onSubmit={handleSaveVehicle} className="grid gap-3 sm:grid-cols-2 text-xs">
               <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">Nickname *</span>
                 <input
@@ -323,6 +409,15 @@ export default function VehiclesPage() {
                 />
               </label>
               <label className="space-y-1">
+                <span className="text-[var(--muted-foreground)]">Purchase Date</span>
+                <input
+                  type="date"
+                  value={vForm.purchase_date}
+                  onChange={(e) => setVForm({ ...vForm, purchase_date: e.target.value })}
+                  className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
+              </label>
+              <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">Purchase Odometer (km)</span>
                 <input
                   type="number"
@@ -332,11 +427,70 @@ export default function VehiclesPage() {
                   className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
                 />
               </label>
-              <div className="sm:col-span-2 flex justify-end gap-2 pt-2">
-                <Button type="button" variant="outline" size="sm" onClick={() => setAddOpen(false)}>Cancel</Button>
-                <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving..." : "Add Vehicle"}</Button>
+              {editingVehicleId !== null && (
+                <label className="flex items-center gap-2 pt-5">
+                  <input
+                    type="checkbox"
+                    checked={vForm.is_archived}
+                    onChange={(e) => setVForm({ ...vForm, is_archived: e.target.checked })}
+                  />
+                  <span>Archived / Sold</span>
+                </label>
+              )}
+              <div className="sm:col-span-2 flex justify-between gap-2 pt-2">
+                <div>
+                  {editingVehicleId !== null && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="text-rose-500 border-rose-500/40 hover:bg-rose-500/10"
+                      onClick={() => {
+                        const found = vehicles.find((x) => x.id === editingVehicleId);
+                        if (found) {
+                          setVehicleModalOpen(false);
+                          setDeleteTarget(found);
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Delete
+                    </Button>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => setVehicleModalOpen(false)}>Cancel</Button>
+                  <Button type="submit" size="sm" disabled={saving}>
+                    {saving ? "Saving..." : editingVehicleId !== null ? "Save Changes" : "Add Vehicle"}
+                  </Button>
+                </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 text-xs">
+            <h2 className="text-base font-semibold">Delete Vehicle?</h2>
+            <p className="text-[var(--muted-foreground)]">
+              This will permanently delete <strong>{deleteTarget.name} ({deleteTarget.registration_no})</strong> and all fuel, FASTag, maintenance, accessory, recovery, and note logs.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" size="sm" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+              <Button
+                size="sm"
+                className="bg-rose-600 hover:bg-rose-700 text-white"
+                onClick={async () => {
+                  await deleteVehicle(deleteTarget.id);
+                  setDeleteTarget(null);
+                  await load();
+                }}
+              >
+                Delete Permanently
+              </Button>
+            </div>
           </div>
         </div>
       )}
@@ -422,6 +576,15 @@ export default function VehiclesPage() {
                 </label>
               </div>
               <div className="text-[11px] text-emerald-500 font-mono-num">{computedHint}</div>
+              <label className="block space-y-1">
+                <span className="text-[var(--muted-foreground)]">Notes (Optional)</span>
+                <input
+                  placeholder="e.g. Highway trip"
+                  value={refuel.notes}
+                  onChange={(e) => setRefuel({ ...refuel, notes: e.target.value })}
+                  className="h-8 w-full rounded border border-[var(--border)] bg-[var(--background)] px-2"
+                />
+              </label>
               <div className="flex flex-wrap gap-4">
                 <label className="flex items-center gap-2">
                   <input

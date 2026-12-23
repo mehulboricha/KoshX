@@ -269,6 +269,35 @@ async def test_credit_cards_and_vehicles_api_isolation_and_backup(tmp_path) -> N
             assert (await client.get("/api/credit-cards/summary", params={"status": "CLOSED"})).json()["counts"]["closed"] == 1
             await client.patch(f"/api/credit-cards/{cid}", json={"status": "ACTIVE"})
 
+            # Strict 1-entry-per-month + PATCH endpoints on Credit Cards
+            dup_post = await client.post(
+                f"/api/credit-cards/{cid}/logs",
+                json={"year_month": "2026-11", "total_debits": 1000},
+            )
+            assert dup_post.status_code == 409
+            ok_post = await client.post(
+                f"/api/credit-cards/{cid}/logs",
+                json={"year_month": "2026-10", "total_debits": 5000, "reward_points_earned": 200},
+            )
+            assert ok_post.status_code == 201
+            oct_log_id = ok_post.json()["id"]
+
+            by_mo = (await client.get("/api/credit-cards/logs/by-month", params={"year_month": "2026-10"})).json()
+            assert str(cid) in by_mo["logs"]
+            assert by_mo["logs"][str(cid)]["total_debits"] == pytest.approx(5000.0)
+
+            colliding_patch = await client.patch(
+                f"/api/credit-cards/{cid}/logs/{oct_log_id}",
+                json={"year_month": "2026-11"},
+            )
+            assert colliding_patch.status_code == 409
+            ok_patch = await client.patch(
+                f"/api/credit-cards/{cid}/logs/{oct_log_id}",
+                json={"total_debits": 6000, "notes": "Updated Oct"},
+            )
+            assert ok_patch.status_code == 200
+            await client.delete(f"/api/credit-cards/{cid}/logs/{oct_log_id}")
+
             # 2. Vehicles lifecycle + 2-of-3 fuel + intervals + gross/net
             v_res = await client.post(
                 "/api/vehicles",
@@ -297,12 +326,25 @@ async def test_credit_cards_and_vehicles_api_isolation_and_backup(tmp_path) -> N
                 json={"date": "2026-10-15", "odometer": 10600, "litres": 25, "price_per_litre": 100, "is_full_tank": True},
             )
             assert f2.status_code == 201
+            f2_id = f2.json()["id"]
 
-            await client.post(
+            # Edit fuel log with 2-of-3 recalculation
+            f2_patch = await client.patch(
+                f"/api/vehicles/{vid}/fuel-logs/{f2_id}",
+                json={"litres": 26, "price_per_litre": 100, "total_cost": None, "notes": "Highway fill"},
+            )
+            assert f2_patch.status_code == 200
+
+            ft_res = await client.post(
                 f"/api/vehicles/{vid}/fastag-logs",
                 json={"date": "2026-10-10", "entry_type": "TOLL", "description": "Vadodara Toll", "amount": 250},
             )
-            await client.post(
+            assert (await client.patch(
+                f"/api/vehicles/{vid}/fastag-logs/{ft_res.json()['id']}",
+                json={"amount": 300},
+            )).status_code == 200
+
+            sv_res = await client.post(
                 f"/api/vehicles/{vid}/service-visits",
                 json={
                     "date": "2026-10-20",
@@ -315,10 +357,35 @@ async def test_credit_cards_and_vehicles_api_isolation_and_backup(tmp_path) -> N
                     ],
                 },
             )
-            await client.post(
+            assert (await client.patch(
+                f"/api/vehicles/{vid}/service-visits/{sv_res.json()['id']}",
+                json={
+                    "title": "10k Service Updated",
+                    "line_items": [
+                        {"component_key": "engine_oil", "item_type": "PART", "description": "0W-20 Oil", "amount": 2400},
+                        {"item_type": "DISCOUNT", "description": "Coupon", "amount": -400},
+                    ],
+                },
+            )).status_code == 200
+
+            acc_res = await client.post(
+                f"/api/vehicles/{vid}/accessories",
+                json={"item_name": "Dashcam", "date": "2026-10-20", "amount": 5000},
+            )
+            assert (await client.patch(
+                f"/api/vehicles/{vid}/accessories/{acc_res.json()['id']}",
+                json={"amount": 4500, "category": "Electronics"},
+            )).status_code == 200
+
+            rb_res = await client.post(
                 f"/api/vehicles/{vid}/reimbursements",
                 json={"date": "2026-10-21", "payer_name": "Friend", "description": "Highway Trip", "amount": 1000},
             )
+            assert (await client.patch(
+                f"/api/vehicles/{vid}/reimbursements/{rb_res.json()['id']}",
+                json={"amount": 1200},
+            )).status_code == 200
+
             await client.post(
                 f"/api/vehicles/{vid}/notes",
                 json={"title": "Infotainment Firmware", "content": "80TA_08_10", "tag": "Firmware", "is_pinned": True},
@@ -326,11 +393,17 @@ async def test_credit_cards_and_vehicles_api_isolation_and_backup(tmp_path) -> N
 
             v_det = (await client.get(f"/api/vehicles/{vid}")).json()
             assert v_det["live_odometer"] == pytest.approx(10800.0, abs=0.1)
-            assert v_det["totals"]["fuel_total"] == pytest.approx(5500.0, abs=0.1)
-            assert v_det["totals"]["fastag_total"] == pytest.approx(250.0, abs=0.1)
+            assert v_det["totals"]["fuel_total"] == pytest.approx(5600.0, abs=0.1)
+            assert v_det["totals"]["fastag_total"] == pytest.approx(300.0, abs=0.1)
             assert v_det["totals"]["maintenance_total"] == pytest.approx(2000.0, abs=0.1)
-            assert v_det["totals"]["gross_total"] == pytest.approx(7750.0, abs=0.1)
-            assert v_det["totals"]["net_total"] == pytest.approx(6750.0, abs=0.1)
+            assert v_det["totals"]["accessories_total"] == pytest.approx(4500.0, abs=0.1)
+            assert v_det["totals"]["gross_total"] == pytest.approx(12400.0, abs=0.1)
+            assert v_det["totals"]["net_total"] == pytest.approx(11200.0, abs=0.1)
+            assert len(v_det["component_summary"]) == 1
+            assert v_det["component_summary"][0]["component_key"] == "engine_oil"
+
+            # Revert extra edits to keep original export/summary assertions clean
+            await client.delete(f"/api/vehicles/{vid}/accessories/{acc_res.json()['id']}")
 
             # 3. Verify strict isolation from Net Worth & Tax
             assert (await client.get("/api/portfolio/summary")).json()["kpis"]["total_net_worth"] == 0.0

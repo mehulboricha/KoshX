@@ -74,11 +74,31 @@ class FuelLogCreate(BaseModel):
     notes: str | None = None
 
 
+class FuelLogUpdate(BaseModel):
+    date: dt.date | None = None
+    odometer: Decimal | None = Field(default=None, ge=0)
+    litres: Decimal | None = Field(default=None, gt=0)
+    total_cost: Decimal | None = Field(default=None, gt=0)
+    price_per_litre: Decimal | None = Field(default=None, gt=0)
+    is_full_tank: bool | None = None
+    missed_previous_fill: bool | None = None
+    notes: str | None = None
+
+
 class FastagLogCreate(BaseModel):
     date: dt.date
     entry_type: str = Field(..., pattern="^(TOLL|PARKING|ANNUAL_PASS|RECHARGE|OTHER)$")
     description: str = Field(..., min_length=1, max_length=200)
     amount: Decimal = Field(..., ge=0)
+    pass_expiry_date: dt.date | None = None
+    notes: str | None = None
+
+
+class FastagLogUpdate(BaseModel):
+    date: dt.date | None = None
+    entry_type: str | None = Field(default=None, pattern="^(TOLL|PARKING|ANNUAL_PASS|RECHARGE|OTHER)$")
+    description: str | None = Field(default=None, min_length=1, max_length=200)
+    amount: Decimal | None = Field(default=None, ge=0)
     pass_expiry_date: dt.date | None = None
     notes: str | None = None
 
@@ -102,10 +122,27 @@ class ServiceVisitCreate(BaseModel):
     line_items: list[ServiceItemCreate] = Field(default_factory=list)
 
 
+class ServiceVisitUpdate(BaseModel):
+    date: dt.date | None = None
+    odometer: Decimal | None = Field(default=None, ge=0)
+    title: str | None = Field(default=None, min_length=1, max_length=150)
+    workshop: str | None = Field(default=None, max_length=120)
+    notes: str | None = None
+    line_items: list[ServiceItemCreate] | None = None
+
+
 class AccessoryCreate(BaseModel):
     item_name: str = Field(..., min_length=1, max_length=150)
     date: dt.date
     amount: Decimal = Field(..., ge=0)
+    category: str | None = Field(default=None, max_length=60)
+    notes: str | None = None
+
+
+class AccessoryUpdate(BaseModel):
+    item_name: str | None = Field(default=None, min_length=1, max_length=150)
+    date: dt.date | None = None
+    amount: Decimal | None = Field(default=None, ge=0)
     category: str | None = Field(default=None, max_length=60)
     notes: str | None = None
 
@@ -115,6 +152,14 @@ class ReimbursementCreate(BaseModel):
     payer_name: str | None = Field(default=None, max_length=120)
     description: str | None = Field(default=None, max_length=200)
     amount: Decimal = Field(..., gt=0)
+    notes: str | None = None
+
+
+class ReimbursementUpdate(BaseModel):
+    date: dt.date | None = None
+    payer_name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=200)
+    amount: Decimal | None = Field(default=None, gt=0)
     notes: str | None = None
 
 
@@ -368,6 +413,26 @@ async def get_vehicle_detail(
     live_odo = max(odos)
     dist_driven = max(Decimal("0"), live_odo - Decimal(str(v.purchase_odometer)))
 
+    visit_map = {sv.id: sv for sv in visits}
+    comp_latest: dict[str, dict[str, Any]] = {}
+    for it in svc_items:
+        if not it.component_key:
+            continue
+        occ = intervals.get(it.id)
+        sv = visit_map.get(it.visit_id)
+        if not occ or not sv:
+            continue
+        prev = comp_latest.get(it.component_key)
+        if prev is None or occ.occurrence_no > prev["count"]:
+            km_since = float(round(max(Decimal("0"), live_odo - Decimal(str(sv.odometer))), 1))
+            comp_latest[it.component_key] = {
+                "component_key": it.component_key,
+                "count": occ.occurrence_no,
+                "last_date": sv.date.isoformat(),
+                "last_odometer": float(sv.odometer),
+                "km_since_last": km_since,
+            }
+
     fuel_total = sum((Decimal(str(f.total_cost)) for f in fuels), Decimal("0"))
     fastag_total = sum((Decimal(str(ft.amount)) for ft in fastags), Decimal("0"))
     acc_total = sum((Decimal(str(a.amount)) for a in accs), Decimal("0"))
@@ -449,6 +514,7 @@ async def get_vehicle_detail(
             }
             for sv in visits
         ],
+        "component_summary": sorted(comp_latest.values(), key=lambda x: (-x["count"], x["component_key"])),
         "accessories": [
             {
                 "id": a.id,
@@ -556,6 +622,46 @@ async def add_fuel_log(
     return {"id": row.id, "warnings": warnings}
 
 
+@router.patch("/{vehicle_id}/fuel-logs/{log_id}")
+async def update_fuel_log(
+    vehicle_id: int,
+    log_id: int,
+    payload: FuelLogUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(FuelLog, log_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Fuel log not found")
+    updates = payload.model_dump(exclude_unset=True)
+
+    # If any of the 3 fuel math fields are present in the update, resolve 2-of-3 cleanly
+    if any(k in updates for k in ("total_cost", "litres", "price_per_litre")):
+        tc = updates.get("total_cost", row.total_cost if "total_cost" not in updates else None)
+        lt = updates.get("litres", row.litres if "litres" not in updates else None)
+        pp = updates.get("price_per_litre", row.price_per_litre if "price_per_litre" not in updates else None)
+        try:
+            tot_cost, litres, ppl = resolve_fuel_math(total_cost=tc, litres=lt, price_per_litre=pp)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        row.total_cost = tot_cost
+        row.litres = litres
+        row.price_per_litre = ppl
+
+    for k in ("date", "odometer", "is_full_tank", "missed_previous_fill", "notes"):
+        if k in updates:
+            setattr(row, k, updates[k])
+
+    warnings: list[str] = []
+    if v.tank_capacity is not None and Decimal(str(row.litres)) > Decimal(str(v.tank_capacity)):
+        warnings.append(f"Litres ({row.litres}) exceeds tank capacity ({v.tank_capacity} L).")
+
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id, "warnings": warnings}
+
+
 @router.delete("/{vehicle_id}/fuel-logs/{log_id}", status_code=204)
 async def delete_fuel_log(
     vehicle_id: int,
@@ -583,6 +689,24 @@ async def add_fastag_log(
     db.add(row)
     await db.commit()
     await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.patch("/{vehicle_id}/fastag-logs/{log_id}")
+async def update_fastag_log(
+    vehicle_id: int,
+    log_id: int,
+    payload: FastagLogUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(FastagLog, log_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="FASTag log not found")
+    for k, val in payload.model_dump(exclude_unset=True).items():
+        setattr(row, k, val)
+    await db.commit()
     return {"id": row.id}
 
 
@@ -634,6 +758,43 @@ async def add_service_visit(
     return {"id": visit.id}
 
 
+@router.patch("/{vehicle_id}/service-visits/{visit_id}")
+async def update_service_visit(
+    vehicle_id: int,
+    visit_id: int,
+    payload: ServiceVisitUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    visit = await db.get(ServiceVisit, visit_id)
+    if not visit or visit.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Service visit not found")
+    updates = payload.model_dump(exclude_unset=True)
+    line_items_payload = updates.pop("line_items", None)
+    for k, val in updates.items():
+        setattr(visit, k, val)
+    if line_items_payload is not None:
+        existing_items = (
+            await db.execute(select(ServiceLineItem).where(ServiceLineItem.visit_id == visit.id))
+        ).scalars().all()
+        for ex in existing_items:
+            await db.delete(ex)
+        await db.flush()
+        for item in payload.line_items or []:
+            db.add(
+                ServiceLineItem(
+                    visit_id=visit.id,
+                    component_key=(item.component_key or "").strip().lower() or None,
+                    item_type=item.item_type,
+                    description=item.description,
+                    amount=item.amount,
+                )
+            )
+    await db.commit()
+    return {"id": visit.id}
+
+
 @router.delete("/{vehicle_id}/service-visits/{visit_id}", status_code=204)
 async def delete_service_visit(
     vehicle_id: int,
@@ -664,6 +825,24 @@ async def add_accessory(
     return {"id": row.id}
 
 
+@router.patch("/{vehicle_id}/accessories/{acc_id}")
+async def update_accessory(
+    vehicle_id: int,
+    acc_id: int,
+    payload: AccessoryUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleAccessory, acc_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Accessory not found")
+    for k, val in payload.model_dump(exclude_unset=True).items():
+        setattr(row, k, val)
+    await db.commit()
+    return {"id": row.id}
+
+
 @router.delete("/{vehicle_id}/accessories/{acc_id}", status_code=204)
 async def delete_accessory(
     vehicle_id: int,
@@ -691,6 +870,24 @@ async def add_reimbursement(
     db.add(row)
     await db.commit()
     await db.refresh(row)
+    return {"id": row.id}
+
+
+@router.patch("/{vehicle_id}/reimbursements/{reimb_id}")
+async def update_reimbursement(
+    vehicle_id: int,
+    reimb_id: int,
+    payload: ReimbursementUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleSharedReimbursement, reimb_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Reimbursement not found")
+    for k, val in payload.model_dump(exclude_unset=True).items():
+        setattr(row, k, val)
+    await db.commit()
     return {"id": row.id}
 
 
