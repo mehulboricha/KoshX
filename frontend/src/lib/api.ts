@@ -2159,6 +2159,7 @@ export interface UserUiPreferences {
   cc_view_mode?: "cards" | "table";
   cc_group_mode?: "membership_year" | "fy" | "calendar_year";
   veh_summary_mode?: "yearly" | "fy" | "all_time";
+  veh_service_components?: Array<{ key: string; label: string }>;
   [key: string]: unknown;
 }
 

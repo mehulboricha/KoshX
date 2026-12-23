@@ -416,7 +416,7 @@ async def get_vehicle_detail(
     visit_map = {sv.id: sv for sv in visits}
     comp_latest: dict[str, dict[str, Any]] = {}
     for it in svc_items:
-        if not it.component_key:
+        if not it.component_key or it.component_key == "oil_filter":
             continue
         occ = intervals.get(it.id)
         sv = visit_map.get(it.visit_id)

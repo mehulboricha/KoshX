@@ -612,7 +612,7 @@ async def seed_demo_family_data(db: AsyncSession, user_id: int = 1) -> dict:
     await db.flush()
     db.add_all([
         ServiceLineItem(visit_id=sv1.id, component_key="engine_oil", item_type="PART", description="Honda 0W-20 Synthetic Oil", amount=Decimal("2650")),
-        ServiceLineItem(visit_id=sv1.id, component_key="oil_filter", item_type="PART", description="Oil Filter", amount=Decimal("380")),
+        ServiceLineItem(visit_id=sv1.id, component_key=None, item_type="PART", description="Oil Filter", amount=Decimal("380")),
         ServiceLineItem(visit_id=sv2.id, component_key="engine_oil", item_type="PART", description="Honda 0W-20 Synthetic Oil", amount=Decimal("2790")),
         ServiceLineItem(visit_id=sv2.id, component_key="cabin_filter", item_type="PART", description="HEPA Cabin Filter", amount=Decimal("890")),
         ServiceLineItem(visit_id=sv2.id, item_type="LABOR", description="Periodic Service Labor", amount=Decimal("1950")),

@@ -47,23 +47,11 @@ import {
 } from "@/lib/api";
 import { formatDateIN, formatINR, getTodayIST } from "@/lib/format";
 import { useUserPreferences } from "@/lib/user-prefs";
+import { getComponentLabelMap, getVehicleComponents } from "@/lib/vehicle-components";
 import { cn } from "@/lib/utils";
 
 type TabKey = "fuel" | "fastag" | "maintenance" | "accessories" | "recoveries" | "notes";
 const VALID_TABS = new Set<TabKey>(["fuel", "fastag", "maintenance", "accessories", "recoveries", "notes"]);
-
-const COMPONENT_OPTIONS = [
-  { key: "", label: "None / General" },
-  { key: "engine_oil", label: "Engine Oil" },
-  { key: "oil_filter", label: "Oil Filter" },
-  { key: "air_filter", label: "Air Filter" },
-  { key: "cabin_filter", label: "Cabin / AC Filter" },
-  { key: "spark_plugs", label: "Spark Plugs" },
-  { key: "brake_flush", label: "Brake Fluid Flush" },
-  { key: "transfer_case_oil", label: "Transfer Case / Gear Oil" },
-  { key: "battery", label: "Battery" },
-  { key: "tyres", label: "Tyres / Alignment" },
-];
 
 export default function VehicleDetailPage() {
   const params = useParams<{ id: string }>();
@@ -83,6 +71,11 @@ export default function VehicleDetailPage() {
   };
 
   const { prefs, updatePrefs } = useUserPreferences();
+  const componentOptions = React.useMemo(
+    () => [{ key: "", label: "None / General" }, ...getVehicleComponents(prefs)],
+    [prefs],
+  );
+  const componentLabelMap = React.useMemo(() => getComponentLabelMap(prefs), [prefs]);
   const [detail, setDetail] = React.useState<VehicleDetailResponse | null>(null);
   const summaryMode = prefs.veh_summary_mode ?? "yearly";
   const [warnings, setWarnings] = React.useState<string[]>([]);
@@ -944,7 +937,7 @@ export default function VehicleDetailPage() {
                         onChange={(e) => setSvcItems((arr) => arr.map((x, i) => (i === idx ? { ...x, component_key: e.target.value } : x)))}
                         className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2"
                       >
-                        {COMPONENT_OPTIONS.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                        {componentOptions.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
                       </select>
                       <select
                         value={it.item_type}
@@ -1017,7 +1010,7 @@ export default function VehicleDetailPage() {
                         : "border-[var(--border)] hover:bg-[var(--muted)]/40",
                     )}
                   >
-                    <span className="font-semibold">{cs.component_key}</span>{" "}
+                    <span className="font-semibold">{componentLabelMap[cs.component_key] ?? cs.component_key}</span>{" "}
                     <Badge variant="emerald" className="ml-1">{cs.count}x</Badge>
                     <div className="text-[10px] text-[var(--muted-foreground)] font-mono-num mt-0.5">
                       Last: {formatDateIN(cs.last_date)} • {cs.km_since_last.toLocaleString("en-IN")} km ago

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Car, Fuel, Pencil, Plus, Trash2, X } from "lucide-react";
+import { Car, Fuel, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
@@ -17,6 +17,13 @@ import {
   type VehicleSummaryItem,
 } from "@/lib/api";
 import { formatINR, getTodayIST } from "@/lib/format";
+import { useUserPreferences } from "@/lib/user-prefs";
+import {
+  DEFAULT_VEHICLE_COMPONENTS,
+  getVehicleComponents,
+  slugifyComponentKey,
+  type VehicleComponentOption,
+} from "@/lib/vehicle-components";
 import { cn } from "@/lib/utils";
 
 const EMPTY_VEHICLE_FORM = {
@@ -35,6 +42,13 @@ const EMPTY_VEHICLE_FORM = {
 export default function VehiclesPage() {
   const { privacyMode } = useAppTheme();
   const blur = privacyMode ? "privacy-blur" : "";
+  const { prefs, updatePrefs } = useUserPreferences();
+  const components = React.useMemo(() => getVehicleComponents(prefs), [prefs]);
+
+  const [compModalOpen, setCompModalOpen] = React.useState(false);
+  const [newCompLabel, setNewCompLabel] = React.useState("");
+  const [editingCompKey, setEditingCompKey] = React.useState<string | null>(null);
+  const [editingCompLabel, setEditingCompLabel] = React.useState("");
 
   const [vehicles, setVehicles] = React.useState<VehicleSummaryItem[]>([]);
   const [includeArchived, setIncludeArchived] = React.useState(false);
@@ -192,6 +206,10 @@ export default function VehiclesPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" variant="outline" onClick={() => setCompModalOpen(true)}>
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Service Components
+          </Button>
           {vehicles.length > 0 && (
             <Button size="sm" variant="outline" onClick={() => openQuickRefuelFor(refuel.vehicle_id || vehicles[0].id)}>
               <Fuel className="h-3.5 w-3.5 text-emerald-500" />
@@ -608,6 +626,128 @@ export default function VehiclesPage() {
                 <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving..." : "Log Refuel"}</Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {compModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
+          <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto text-xs">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-semibold">Customize Service Components</h2>
+                <p className="text-[var(--muted-foreground)]">
+                  Used for Maintenance line items &amp; auto-calculated interval tracking
+                </p>
+              </div>
+              <Button size="icon" variant="ghost" onClick={() => setCompModalOpen(false)}>
+                <X className="h-4 w-4" />
+              </Button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const label = newCompLabel.trim();
+                const key = slugifyComponentKey(label);
+                if (!label || !key) return;
+                if (components.some((c) => c.key === key)) {
+                  setErrorMsg(`Component "${key}" already exists`);
+                  return;
+                }
+                const next: VehicleComponentOption[] = [...components, { key, label }];
+                updatePrefs({ veh_service_components: next });
+                setNewCompLabel("");
+              }}
+              className="flex gap-2"
+            >
+              <input
+                required
+                placeholder="New component name (e.g. Coolant Flush)"
+                value={newCompLabel}
+                onChange={(e) => setNewCompLabel(e.target.value)}
+                className="h-8 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2.5"
+              />
+              <Button type="submit" size="sm">
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </Button>
+            </form>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border)] rounded-lg border border-[var(--border)]">
+              {components.map((c) => (
+                <div key={c.key} className="flex items-center justify-between gap-2 px-3 py-2">
+                  {editingCompKey === c.key ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const lbl = editingCompLabel.trim();
+                        if (!lbl) return;
+                        const next = components.map((x) => (x.key === c.key ? { ...x, label: lbl } : x));
+                        updatePrefs({ veh_service_components: next });
+                        setEditingCompKey(null);
+                      }}
+                      className="flex flex-1 items-center gap-2"
+                    >
+                      <input
+                        autoFocus
+                        value={editingCompLabel}
+                        onChange={(e) => setEditingCompLabel(e.target.value)}
+                        className="h-7 flex-1 rounded border border-[var(--border)] bg-[var(--background)] px-2"
+                      />
+                      <Button type="submit" size="sm" className="h-7">Save</Button>
+                      <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setEditingCompKey(null)}>Cancel</Button>
+                    </form>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-medium truncate">{c.label}</span>
+                        <Badge variant="outline" className="font-mono-num text-[10px]">{c.key}</Badge>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          title="Rename Component"
+                          onClick={() => {
+                            setEditingCompKey(c.key);
+                            setEditingCompLabel(c.label);
+                          }}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          title="Delete Component"
+                          onClick={() => {
+                            const next = components.filter((x) => x.key !== c.key);
+                            updatePrefs({ veh_service_components: next });
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => updatePrefs({ veh_service_components: DEFAULT_VEHICLE_COMPONENTS })}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset Defaults
+              </Button>
+              <Button type="button" size="sm" onClick={() => setCompModalOpen(false)}>Done</Button>
+            </div>
           </div>
         </div>
       )}
