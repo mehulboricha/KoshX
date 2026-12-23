@@ -244,6 +244,8 @@ export default function VehicleDetailPage() {
       setCsvPreview({ file, parsed_count: json.parsed_count, errors: json.errors ?? [] });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to parse CSV");
+    } finally {
+      e.target.value = "";
     }
   };
 

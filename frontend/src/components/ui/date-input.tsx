@@ -73,8 +73,12 @@ export function DateInput({
         onClick={() => {
           const el = pickerRef.current;
           if (!el) return;
-          if (typeof el.showPicker === "function") el.showPicker();
-          else el.click();
+          try {
+            if (typeof el.showPicker === "function") el.showPicker();
+            else el.click();
+          } catch {
+            el.click();
+          }
         }}
         className="absolute right-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
       >

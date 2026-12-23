@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_admin
 from app.database import get_db, get_session_factory
 from app.models import Asset, SyncLog, User
 from app.services.auth import record_audit_log
@@ -186,7 +186,7 @@ async def get_sync_job_status(
 async def import_ibja_csv(
     file: UploadFile = File(...),
     is_per_10g: bool | None = Form(default=None),
-    _current_user: User = Depends(get_current_user),
+    _admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     content = (await file.read()).decode("utf-8-sig")

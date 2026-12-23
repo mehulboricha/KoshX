@@ -11,6 +11,7 @@ from typing import Any
 class JobState:
     job_id: str
     kind: str  # "CAS_IMPORT" | "PRICE_SYNC"
+    user_id: int | None = None
     status: str = "RUNNING"  # "RUNNING" | "DONE" | "FAILED"
     stage: str = "QUEUED"
     percent: int = 0
@@ -51,10 +52,10 @@ def _prune_old_jobs() -> None:
         _TASKS.pop(jid, None)
 
 
-def create_job(kind: str, message: str = "Queued...") -> JobState:
+def create_job(kind: str, message: str = "Queued...", *, user_id: int | None = None) -> JobState:
     _prune_old_jobs()
     jid = uuid.uuid4().hex[:12]
-    job = JobState(job_id=jid, kind=kind, message=message)
+    job = JobState(job_id=jid, kind=kind, user_id=user_id, message=message)
     _JOBS[jid] = job
     return job
 

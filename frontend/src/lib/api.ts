@@ -475,15 +475,23 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 const _API_GET_CACHE = new Map<string, { data: unknown; expiresAt: number }>();
 const _API_INFLIGHT_GETS = new Map<string, Promise<unknown>>();
 const _MAX_CLIENT_CACHE_ENTRIES = 120;
+let _API_CACHE_EPOCH = 0;
 
 export function clearApiClientCache(prefix?: string): void {
+  _API_CACHE_EPOCH += 1;
   if (!prefix) {
     _API_GET_CACHE.clear();
+    _API_INFLIGHT_GETS.clear();
     return;
   }
   for (const key of _API_GET_CACHE.keys()) {
     if (key.startsWith(prefix)) {
       _API_GET_CACHE.delete(key);
+    }
+  }
+  for (const key of _API_INFLIGHT_GETS.keys()) {
+    if (key.startsWith(prefix)) {
+      _API_INFLIGHT_GETS.delete(key);
     }
   }
 }
@@ -556,6 +564,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     }
   }
 
+  const reqEpoch = _API_CACHE_EPOCH;
   const run = (async (): Promise<T> => {
     const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
     const res = await fetch(`${API_BASE}${path}`, {
@@ -582,7 +591,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     const invPrefix = _invalidationPrefix(path, method);
     if (invPrefix !== false) {
       clearApiClientCache(invPrefix ?? undefined);
-    } else if (ttlMs > 0) {
+    } else if (ttlMs > 0 && reqEpoch === _API_CACHE_EPOCH) {
       _setClientCache(path, data, ttlMs);
     }
     return data;
@@ -697,10 +706,14 @@ export async function triggerSyncAll(
   const initial = await startSyncAll(sources);
   onProgress?.(initial);
   let current = initial;
-  while (current.status === "RUNNING") {
+  const maxPolls = 600; // 6 minutes max @ 600ms
+  for (let i = 0; i < maxPolls && current.status === "RUNNING"; i++) {
     await new Promise((r) => setTimeout(r, 600));
     current = await fetchSyncJobStatus(current.job_id);
     onProgress?.(current);
+  }
+  if (current.status === "RUNNING") {
+    throw new Error("Price sync timed out while waiting for background job.");
   }
   if (current.status === "FAILED") {
     throw new Error(current.error || current.message || "Price sync failed");
@@ -731,10 +744,14 @@ export async function uploadCasFile(
   const initial = await startCasImport(file, fallbackHolderId, password);
   onProgress?.(initial);
   let current = initial;
-  while (current.status === "RUNNING") {
+  const maxPolls = 600; // 6 minutes max @ 600ms
+  for (let i = 0; i < maxPolls && current.status === "RUNNING"; i++) {
     await new Promise((r) => setTimeout(r, 600));
     current = await fetchCasImportStatus(current.job_id);
     onProgress?.(current);
+  }
+  if (current.status === "RUNNING") {
+    throw new Error("CAS import timed out while waiting for background job.");
   }
   if (current.status === "FAILED" || !current.result) {
     throw new Error(current.error || current.message || "CAS import failed");

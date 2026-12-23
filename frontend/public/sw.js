@@ -1,4 +1,5 @@
-const CACHE_NAME = "koshx-static-v2";
+const CACHE_NAME = "koshx-static-v3";
+const MAX_IMMUTABLE_ENTRIES = 160;
 const STATIC_ASSETS = new Set([
   "/manifest.json",
   "/logo.png",
@@ -7,6 +8,13 @@ const STATIC_ASSETS = new Set([
   "/icon-512.png",
   "/apple-touch-icon.png",
 ]);
+
+async function trimStaticCache(cache) {
+  const keys = await cache.keys();
+  if (keys.length <= MAX_IMMUTABLE_ENTRIES) return;
+  const excess = keys.length - MAX_IMMUTABLE_ENTRIES;
+  await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+}
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -36,16 +44,34 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache financial/auth API responses in the Service Worker
-  if (url.pathname.startsWith("/api/")) return;
+  // Never cache financial/auth API responses or the Service Worker script itself
+  if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
-  // Cache-first for hashed Next static bundles, fonts, and PWA icons
-  const isImmutableAsset =
+  // Stale-while-revalidate for unhashed PWA icons & manifest so updates propagate
+  if (STATIC_ASSETS.has(url.pathname)) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        const netPromise = fetch(request)
+          .then((response) => {
+            if (response && response.ok && response.type === "basic") {
+              cache.put(request, response.clone());
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || netPromise;
+      }),
+    );
+    return;
+  }
+
+  // Cache-first for hashed Next.js static chunks & fonts with bounded eviction
+  const isImmutableChunk =
     url.pathname.startsWith("/_next/static/") ||
-    STATIC_ASSETS.has(url.pathname) ||
-    /\.(?:woff2?|png|svg|ico|css|js)$/i.test(url.pathname);
+    /\.(?:woff2?)$/i.test(url.pathname);
 
-  if (isImmutableAsset) {
+  if (isImmutableChunk) {
     event.respondWith(
       caches.match(request).then(
         (cached) =>
@@ -53,7 +79,10 @@ self.addEventListener("fetch", (event) => {
           fetch(request).then((response) => {
             if (response && response.ok && response.type === "basic") {
               const copy = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+              caches.open(CACHE_NAME).then(async (cache) => {
+                await cache.put(request, copy);
+                await trimStaticCache(cache);
+              });
             }
             return response;
           }),

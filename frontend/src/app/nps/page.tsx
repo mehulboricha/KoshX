@@ -27,7 +27,7 @@ import {
   type JobStatusResponse,
   type NpsSummaryResponse,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatINRCompact, formatPercent } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, formatPercent, getTodayIST } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export default function NpsPage() {
@@ -39,7 +39,7 @@ export default function NpsPage() {
   const [formErr, setFormErr] = React.useState<string | null>(null);
   const [statusMsg, setStatusMsg] = React.useState<string | null>(null);
 
-  const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = React.useMemo(() => getTodayIST(), []);
   const [addHolderId, setAddHolderId] = React.useState<number | "">(selectedHolderId ?? "");
 
   // Add simple contribution form
@@ -591,7 +591,11 @@ export default function NpsPage() {
                           XIRR: <strong className="text-amber-500">{acct.xirr_pct !== null ? `${acct.xirr_pct}%` : "—"}</strong> &bull;{" "}
                           Annual Interest: <strong className={blur}>{formatINR(acct.annual_interest)}/yr</strong>
                           {acct.latest_manual_date && (
-                            <> &bull; Last Manual Value: {formatINR(acct.latest_manual_value ?? 0)} ({formatDateIN(acct.latest_manual_date)})</>
+                            <>
+                              {" "}&bull; Last Manual Value:{" "}
+                              <span className={blur}>{formatINR(acct.latest_manual_value ?? 0)}</span> (
+                              {formatDateIN(acct.latest_manual_date)})
+                            </>
                           )}
                         </div>
                       </div>
@@ -851,7 +855,7 @@ export default function NpsPage() {
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <div>
                 <CardTitle>Scheme-Level NPS Holdings (Unit &amp; NAV Linked)</CardTitle>
-                <CardDescription>
+                <CardDescription className={blur}>
                   E: {formatINR(nps?.scheme_split.E ?? 0)} | C: {formatINR(nps?.scheme_split.C ?? 0)} | G: {formatINR(nps?.scheme_split.G ?? 0)}
                 </CardDescription>
               </div>

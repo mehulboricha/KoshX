@@ -12,6 +12,17 @@ const hydratingUsers = new Map<number, Promise<UserUiPreferences>>();
 const pendingPatches = new Map<number, Partial<UserUiPreferences>>();
 const flushTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
+export function resetUserPrefsMemory(): void {
+  for (const t of flushTimers.values()) {
+    clearTimeout(t);
+  }
+  flushTimers.clear();
+  pendingPatches.clear();
+  hydratingUsers.clear();
+  hydratedUsers.clear();
+  memoryPrefs.clear();
+}
+
 function storageKey(userId: number): string {
   return `koshx_ui_prefs_u${userId}`;
 }

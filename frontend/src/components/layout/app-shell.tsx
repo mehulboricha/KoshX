@@ -163,6 +163,7 @@ export function AppShell({
   }, []);
 
   React.useEffect(() => {
+    if (!authenticated || pinLocked) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -171,7 +172,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [authenticated, pinLocked]);
 
   React.useEffect(() => {
     if (!moreOpen) return;
@@ -278,6 +279,8 @@ export function AppShell({
     try {
       await triggerSyncAll((job) => setSyncProgress(job));
       onDataMutated?.();
+    } catch {
+      // keep shell responsive on cooldown (429) or transient network errors
     } finally {
       setSyncing(false);
       setSyncProgress(null);
@@ -290,6 +293,8 @@ export function AppShell({
       await seedDemoData();
       await refreshHolders();
       onDataMutated?.();
+    } catch {
+      // keep shell responsive if demo seed fails
     } finally {
       setSeeding(false);
     }

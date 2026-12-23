@@ -95,13 +95,13 @@ export default function VehiclesPage() {
     try {
       const res = await fetchVehicles(includeArchived);
       setVehicles(res.vehicles);
-      if (res.vehicles.length > 0 && refuel.vehicle_id === 0) {
-        setRefuel((r) => ({ ...r, vehicle_id: res.vehicles[0].id }));
+      if (res.vehicles.length > 0) {
+        setRefuel((r) => (r.vehicle_id === 0 ? { ...r, vehicle_id: res.vehicles[0].id } : r));
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to load vehicles");
     }
-  }, [includeArchived, refuel.vehicle_id]);
+  }, [includeArchived]);
 
   React.useEffect(() => {
     load();

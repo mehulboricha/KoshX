@@ -53,7 +53,7 @@ import {
   type MfPortfolioOverlapResponse,
   type MfResearchFilters,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatINRCompact } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, getTodayIST } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
@@ -174,7 +174,7 @@ function MutualFundExploreInner() {
   const [btMode, setBtMode] = React.useState<"SIP" | "LUMPSUM">("SIP");
   const [btAmount, setBtAmount] = React.useState(10000);
   const [btStart, setBtStart] = React.useState("2021-01-01");
-  const [btEnd, setBtEnd] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [btEnd, setBtEnd] = React.useState(() => getTodayIST());
   const [btStepUp, setBtStepUp] = React.useState(10);
   const [btRes, setBtRes] = React.useState<MfBacktestResponse | null>(null);
   const [btBusy, setBtBusy] = React.useState(false);
@@ -252,6 +252,8 @@ function MutualFundExploreInner() {
       setScreenerScoredCount(res.scored_count ?? res.items.filter((i) => i.quant_score !== null).length);
       setSchemes(res.items);
       if (res.refresh_interval_days) setRefreshIntervalDays(res.refresh_interval_days);
+    } catch {
+      // keep existing items if screener refresh fails transiently
     } finally {
       setLoadingScreener(false);
     }
@@ -348,10 +350,15 @@ function MutualFundExploreInner() {
     if (tab !== "screener" || pendingEnrichCount === 0 || !trackedCodesKey) return;
     const trackedList = trackedCodesKey.split(",").filter(Boolean);
     let polls = 0;
+    let inFlight = false;
+    let cancelled = false;
     const timer = setInterval(async () => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       polls += 1;
       try {
         const res = await fetchMfScreenerEnrichStatus(trackedList, selectedHolderId);
+        if (cancelled) return;
         if (res.items.length) {
           const byCode = new Map(res.items.map((it) => [it.scheme_code, it]));
           setSchemes((prev) => prev.map((r) => byCode.get(r.scheme_code) ?? r));
@@ -379,9 +386,14 @@ function MutualFundExploreInner() {
           batchScoringActiveRef.current = false;
           setBatchEnriching(false);
         }
+      } finally {
+        inFlight = false;
       }
     }, 1200);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [loadScreener, pendingEnrichCount, selectedHolderId, sortBy, tab, trackedCodesKey]);
 
   const handleScoreRemaining = React.useCallback(async () => {
@@ -1404,11 +1416,11 @@ function MutualFundExploreInner() {
                       <Button size="sm" variant="outline" onClick={() => openFactsheet(factsheet.scheme.scheme_code, true)}>
                         <RefreshCw className="h-3.5 w-3.5" />
                       </Button>
-                      {factsheet.meta.detail_info && (
+                      {factsheet.meta.detail_info && /^https?:\/\//i.test(factsheet.meta.detail_info) && (
                         <a
                           href={factsheet.meta.detail_info}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border)] px-2.5 text-xs hover:bg-[var(--muted)]"
                         >
                           SID/KIM <ExternalLink className="h-3 w-3" />
@@ -2598,8 +2610,13 @@ function MutualFundExploreInner() {
 
       {/* Modal: Import AMC Portfolio Holdings CSV/JSON */}
       {showHoldingsModal && factsheet && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <Card className="w-full max-w-lg">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowHoldingsModal(false);
+          }}
+        >
+          <Card className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
             <CardHeader>
               <CardTitle>Import Stock Holdings CSV / JSON</CardTitle>
               <CardDescription>

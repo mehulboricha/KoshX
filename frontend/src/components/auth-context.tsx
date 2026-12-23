@@ -10,6 +10,7 @@ import {
   verifyUserPin,
   type AuthUser,
 } from "@/lib/api";
+import { resetUserPrefsMemory } from "@/lib/user-prefs";
 
 const PIN_TIMEOUT_MS = 30 * 60 * 1000;
 
@@ -183,24 +184,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user?.id]);
 
   const signOut = React.useCallback(async () => {
-    clearApiClientCache();
-    if (user?.id) {
-      writePinUnlockedAt(user.id, null);
+    try {
+      await logoutUser();
+    } catch {
+      // clear client session state even if network/server fails
+    } finally {
+      clearApiClientCache();
+      resetUserPrefsMemory();
+      if (user?.id) {
+        writePinUnlockedAt(user.id, null);
+      }
+      setAuthenticated(false);
+      setUser(null);
+      setImpersonating(false);
+      setImpersonator(null);
+      setPinLocked(false);
+      router.replace("/login");
     }
-    await logoutUser();
-    setAuthenticated(false);
-    setUser(null);
-    setImpersonating(false);
-    setImpersonator(null);
-    setPinLocked(false);
-    router.replace("/login");
   }, [router, user?.id]);
 
   const exitImpersonation = React.useCallback(async () => {
-    clearApiClientCache();
-    await apiStopImpersonation();
-    await refreshAuth();
-    window.location.href = "/users";
+    try {
+      await apiStopImpersonation();
+    } finally {
+      clearApiClientCache();
+      resetUserPrefsMemory();
+      await refreshAuth();
+      window.location.href = "/users";
+    }
   }, [refreshAuth]);
 
   return (

@@ -51,7 +51,7 @@ import {
   type MfTimelineStats,
   type TransactionItem,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatINRCompact, formatPercent } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, formatPercent, getTodayIST } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
@@ -111,7 +111,7 @@ function MutualFundsInner() {
     holder_id: 0,
     asset_id: 0,
     folio_or_ref: "",
-    date: new Date().toISOString().slice(0, 10),
+    date: getTodayIST(),
     type: "BUY",
     units: "",
     nav_or_price: "",
@@ -315,7 +315,7 @@ function MutualFundsInner() {
     a.href = url;
     a.download = viewMode === "exited" ? "koshx-mf-schemes-exited.csv" : "koshx-mf-schemes-active.csv";
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleCasUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -429,7 +429,7 @@ function MutualFundsInner() {
         ),
       },
       { accessorKey: "last_txn_date", header: "Last Txn", cell: ({ getValue }) => formatDateIN(String(getValue())) },
-      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(3)}</span> },
+      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(3)}</span> },
       {
         accessorKey: "latest_nav",
         header: "Latest NAV",
@@ -524,7 +524,7 @@ function MutualFundsInner() {
       { accessorKey: "holder_name", header: "Holder" },
       { accessorKey: "asset_name", header: "Asset", cell: ({ row }) => <div className="max-w-[220px] truncate">{row.original.asset_name}</div> },
       { accessorKey: "type", header: "Type", cell: ({ getValue }) => <Badge variant="outline">{String(getValue())}</Badge> },
-      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className="font-mono-num">{Number(getValue()).toFixed(3)}</span> },
+      { accessorKey: "units", header: "Units", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{Number(getValue()).toFixed(3)}</span> },
       { accessorKey: "nav_or_price", header: "Price", cell: ({ getValue }) => <span className="font-mono-num">₹{Number(getValue()).toFixed(2)}</span> },
       { accessorKey: "amount", header: "Amount", cell: ({ getValue }) => <span className={cn("font-mono-num", blur)}>{formatINR(Number(getValue()))}</span> },
       {

@@ -476,7 +476,7 @@ export default function CreditCardsPage() {
                   <span className={cn("font-mono-num text-amber-400", blur)}>
                     {formatINR(c.pacing.remaining_waiver_spend)} left
                   </span>{" "}
-                  ({formatINR(c.pacing.required_monthly_spend)}/mo)
+                  <span className={blur}>({formatINR(c.pacing.required_monthly_spend)}/mo)</span>
                 </Link>
               ))}
             </div>

@@ -37,11 +37,22 @@ const STATIC_PAGES: QuickTarget[] = [
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
   const [query, setQuery] = React.useState("");
+  const [selectedIdx, setSelectedIdx] = React.useState(0);
   const [dynamicTargets, setDynamicTargets] = React.useState<QuickTarget[]>([]);
 
   React.useEffect(() => {
     if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  React.useEffect(() => {
+    if (!open) return;
     setQuery("");
+    setSelectedIdx(0);
     let cancelled = false;
     Promise.allSettled([
       fetchCreditCardsSummary({ status: "ALL" }),
@@ -104,6 +115,9 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick command palette"
         className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -112,10 +126,22 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           <input
             autoFocus
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIdx(0);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Escape") onClose();
-              else if (e.key === "Enter" && results.length > 0) navigate(results[0].href);
+              else if (e.key === "ArrowDown" && results.length > 0) {
+                e.preventDefault();
+                setSelectedIdx((i) => (i + 1) % results.length);
+              } else if (e.key === "ArrowUp" && results.length > 0) {
+                e.preventDefault();
+                setSelectedIdx((i) => (i - 1 + results.length) % results.length);
+              } else if (e.key === "Enter" && results.length > 0) {
+                const target = results[selectedIdx] ?? results[0];
+                if (target) navigate(target.href);
+              }
             }}
             placeholder="Jump to page, Credit Card, or Vehicle..."
             className="flex-1 bg-transparent text-xs outline-none placeholder:text-[var(--muted-foreground)]"
@@ -130,12 +156,15 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           </button>
         </div>
         <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border)]/50">
-          {results.map((item) => (
+          {results.map((item, idx) => (
             <button
               key={item.id}
               type="button"
+              onMouseEnter={() => setSelectedIdx(idx)}
               onClick={() => navigate(item.href)}
-              className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-left text-xs hover:bg-[var(--muted)]/50 transition-colors"
+              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2 text-left text-xs transition-colors ${
+                idx === selectedIdx ? "bg-[var(--muted)]/80" : "hover:bg-[var(--muted)]/50"
+              }`}
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 {item.kind === "card" ? (

@@ -59,6 +59,15 @@ _enrich_failed_until: dict[str, datetime] = {}
 _enrich_worker_task: asyncio.Task[None] | None = None
 
 
+def _sanitize_http_url(url: Any) -> str | None:
+    if not isinstance(url, str):
+        return None
+    clean = url.strip()
+    if clean.lower().startswith(("https://", "http://")):
+        return clean
+    return None
+
+
 def _is_quant_fresh_ts(
     quant_score: float | None,
     ts_str: Any,
@@ -673,7 +682,7 @@ async def _ensure_mfapi_and_kuvera_meta(
                     "sip_min": _safe_float(k_obj.get("sip_min")),
                     "lock_in_period": _safe_int(k_obj.get("lock_in_period")) or 0,
                     "jan_31_nav": _safe_float(k_obj.get("jan_31_nav")),
-                    "detail_info": k_obj.get("detail_info"),
+                    "detail_info": _sanitize_http_url(k_obj.get("detail_info")),
                     "expense_ratio_date": k_obj.get("expense_ratio_date"),
                     "comparison": k_obj.get("comparison") or [],
                     "enriched_at": now.isoformat(),
@@ -840,7 +849,8 @@ async def build_scheme_factsheet(
                 merged_det = dict(row.details_json or {})
                 for dk in ("investment_objective", "lump_min", "sip_min", "lock_in_period", "detail_info"):
                     if not merged_det.get(dk) and growth_row.details_json.get(dk) is not None:
-                        merged_det[dk] = growth_row.details_json[dk]
+                        val = growth_row.details_json[dk]
+                        merged_det[dk] = _sanitize_http_url(val) if dk == "detail_info" else val
                 row.details_json = merged_det
 
         idcw_events, _ = _extract_idcw_events(fund_series, growth_series)
@@ -996,7 +1006,7 @@ async def build_scheme_factsheet(
             "sip_min": details.get("sip_min"),
             "lock_in_period": details.get("lock_in_period"),
             "jan_31_nav": details.get("jan_31_nav"),
-            "detail_info": details.get("detail_info"),
+            "detail_info": _sanitize_http_url(details.get("detail_info")),
             "expense_ratio_date": details.get("expense_ratio_date"),
             "peers": details.get("comparison") or [],
             "nav_history_days": len(fund_series.dates),
@@ -1453,6 +1463,8 @@ async def enqueue_screener_enrichment(
         for r in (await db.execute(select(MfCatalog).where(MfCatalog.scheme_code.in_(clean_codes)))).scalars().all()
     }
     now = datetime.now(UTC)
+    for k in [k for k, until in _enrich_failed_until.items() if until <= now]:
+        _enrich_failed_until.pop(k, None)
     newly_queued: list[str] = []
 
     # Push visible schemes to the front of the queue in display order

@@ -17,23 +17,34 @@ import { DateInput } from "@/components/ui/date-input";
 import { SyncProgressBanner } from "@/components/ui/sync-progress";
 import { fetchMfDeepDive, triggerSyncAll, type JobStatusResponse, type MfDeepDive } from "@/lib/api";
 import { calculateXirr } from "@/lib/calculators";
-import { formatDateIN, formatINR, formatINRCompact, formatPercent, isLtcgEligible } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, formatPercent, getTodayIST, isLtcgEligible } from "@/lib/format";
 import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
 
 const MF_TIMEFRAMES = ["1M", "3M", "6M", "1Y", "3Y", "5Y", "ALL"] as const;
 
+function subtractMonthsSafeUTC(isoDate: string, months: number): string {
+  const [y, m, d] = isoDate.slice(0, 10).split("-").map(Number);
+  const year = y || 1970;
+  const monthIdx = (m || 1) - 1;
+  const day = d || 1;
+  const targetTotalMonths = year * 12 + monthIdx - months;
+  const targetYear = Math.floor(targetTotalMonths / 12);
+  const targetMonth = ((targetTotalMonths % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const dt = new Date(Date.UTC(targetYear, targetMonth, Math.min(day, maxDay)));
+  return dt.toISOString().slice(0, 10);
+}
+
 function subtractTimeframeIso(latestIso: string, tf: string): string | null {
   if (!latestIso || tf === "ALL") return null;
-  const [y, m, d] = latestIso.slice(0, 10).split("-").map(Number);
-  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
-  if (tf === "1M") dt.setUTCMonth(dt.getUTCMonth() - 1);
-  else if (tf === "3M") dt.setUTCMonth(dt.getUTCMonth() - 3);
-  else if (tf === "6M") dt.setUTCMonth(dt.getUTCMonth() - 6);
-  else if (tf === "1Y") dt.setUTCFullYear(dt.getUTCFullYear() - 1);
-  else if (tf === "3Y") dt.setUTCFullYear(dt.getUTCFullYear() - 3);
-  else if (tf === "5Y") dt.setUTCFullYear(dt.getUTCFullYear() - 5);
-  return dt.toISOString().slice(0, 10);
+  if (tf === "1M") return subtractMonthsSafeUTC(latestIso, 1);
+  if (tf === "3M") return subtractMonthsSafeUTC(latestIso, 3);
+  if (tf === "6M") return subtractMonthsSafeUTC(latestIso, 6);
+  if (tf === "1Y") return subtractMonthsSafeUTC(latestIso, 12);
+  if (tf === "3Y") return subtractMonthsSafeUTC(latestIso, 36);
+  if (tf === "5Y") return subtractMonthsSafeUTC(latestIso, 60);
+  return null;
 }
 
 export default function MfDeepDivePage() {
@@ -50,7 +61,7 @@ export default function MfDeepDivePage() {
         : undefined,
     [prefs.mf_deep_legend],
   );
-  const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = React.useMemo(() => getTodayIST(), []);
   const [data, setData] = React.useState<MfDeepDive | null>(null);
   const [benchmark, setBenchmark] = React.useState<"^NSEI" | "^CRSLDX" | "^BSESN">("^NSEI");
   const [navTf, setNavTf] = React.useState<"6M" | "1Y" | "3Y" | "5Y" | "TXN" | "ALL">("ALL");
@@ -234,7 +245,10 @@ export default function MfDeepDivePage() {
       },
       yAxis: {
         type: "value" as const,
-        axisLabel: { fontSize: 10, formatter: (v: number) => formatINRCompact(v) },
+        axisLabel: {
+          fontSize: 10,
+          formatter: (v: number) => (privacyMode ? "••••" : formatINRCompact(v)),
+        },
       },
       series: [
         {
@@ -309,10 +323,8 @@ export default function MfDeepDivePage() {
     if (navTf === "TXN" && data?.first_txn_date) {
       cutoff = data.first_txn_date;
     } else if (navTf !== "ALL") {
-      const endDt = new Date(`${endDateStr}T00:00:00`);
       const months = navTf === "6M" ? 6 : navTf === "1Y" ? 12 : navTf === "3Y" ? 36 : 60;
-      endDt.setMonth(endDt.getMonth() - months);
-      cutoff = endDt.toISOString().slice(0, 10);
+      cutoff = subtractMonthsSafeUTC(endDateStr, months);
     }
 
     let sliced = rawPts.filter((p) => p.date >= cutoff && pickNav(p) > 0);

@@ -664,8 +664,9 @@ async def import_my_user_data(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """Replace the current user's personal wealth/tax/goal records from a koshx-user-export-v1 JSON file."""
     raw_bytes = await file.read()
+    if len(raw_bytes) > 100 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Personal data export file exceeds 100 MB limit.")
     try:
         payload = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1103,11 +1104,15 @@ async def restore_sqlite_backup(
         )
 
     raw_bytes = await file.read()
+    if len(raw_bytes) > 200 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Backup file exceeds 200 MB limit.")
     if raw_bytes.startswith(b"\x1f\x8b"):
         try:
-            raw_bytes = gzip.decompress(raw_bytes)
+            raw_bytes = await asyncio.to_thread(gzip.decompress, raw_bytes)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Invalid gzip SQLite backup: {exc}") from exc
+    if len(raw_bytes) > 512 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Decompressed SQLite backup exceeds 512 MB limit.")
     if len(raw_bytes) < 100 or not raw_bytes.startswith(b"SQLite format 3\x00"):
         raise HTTPException(status_code=400, detail="Invalid SQLite database file (missing SQLite format 3 header).")
 
@@ -1117,7 +1122,7 @@ async def restore_sqlite_backup(
     tmp_dir = tempfile.mkdtemp(prefix="koshx_sqlite_restore_")
     uploaded_path = Path(tmp_dir) / "uploaded.db"
     safety_path = Path(tmp_dir) / "safety_pre_restore.db"
-    try:
+    def _validate_and_prep_upload() -> None:
         uploaded_path.write_bytes(raw_bytes)
         check_conn = sqlite3.connect(str(uploaded_path))
         try:
@@ -1160,6 +1165,18 @@ async def restore_sqlite_backup(
                 s_dst.close()
                 s_src.close()
 
+    def _swap_sqlite_file() -> None:
+        src_conn = sqlite3.connect(str(uploaded_path))
+        dst_conn = sqlite3.connect(str(db_path))
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+
+    try:
+        await asyncio.to_thread(_validate_and_prep_upload)
+
         # Release current session & pooled SQLite connections before overwriting target file
         raw_bind = db.get_bind()
         await db.close()
@@ -1172,13 +1189,7 @@ async def restore_sqlite_backup(
             Path(f"{db_path}{suffix}").unlink(missing_ok=True)
 
         try:
-            src_conn = sqlite3.connect(str(uploaded_path))
-            dst_conn = sqlite3.connect(str(db_path))
-            try:
-                src_conn.backup(dst_conn)
-            finally:
-                dst_conn.close()
-                src_conn.close()
+            await asyncio.to_thread(_swap_sqlite_file)
         except Exception as exc:
             if safety_path.exists():
                 shutil.copy2(str(safety_path), str(db_path))
@@ -1234,6 +1245,8 @@ async def restore_json_backup(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     raw_bytes = await file.read()
+    if len(raw_bytes) > 200 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="JSON backup file exceeds 200 MB limit.")
     try:
         payload = json.loads(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -1246,7 +1259,11 @@ async def restore_json_backup(
     actor_email = admin.email
 
     for table in reversed(Base.metadata.sorted_tables):
+        if table.schema == CACHE_SCHEMA:
+            continue
         await db.execute(table.delete())
+    await db.execute(delete(DailyValuationCache))
+    await db.execute(delete(ResponseCacheEntry))
 
     restored_counts: dict[str, int] = {}
     for table in Base.metadata.sorted_tables:

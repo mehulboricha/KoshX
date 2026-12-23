@@ -107,7 +107,7 @@ async def start_cas_import(
         await assert_holder_owned(db, fallback_holder_id, current_user.id)
     filename = file.filename or "cas.csv"
     raw_bytes = await file.read()
-    job = create_job("CAS_IMPORT", message=f"Queued {filename}...")
+    job = create_job("CAS_IMPORT", message=f"Queued {filename}...", user_id=current_user.id)
     task = asyncio.create_task(
         _run_cas_import_job(
             job.job_id,
@@ -126,9 +126,9 @@ async def start_cas_import(
 @router.get("/import/status/{job_id}")
 async def get_cas_import_status(
     job_id: str,
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict:
     job = get_job(job_id)
-    if not job:
+    if not job or (job.user_id is not None and job.user_id != current_user.id):
         raise HTTPException(status_code=404, detail="Import job not found")
     return job.to_dict()

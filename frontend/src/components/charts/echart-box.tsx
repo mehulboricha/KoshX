@@ -97,6 +97,7 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
             s &&
             typeof s === "object" &&
             (s as { type?: string }).type === "line" &&
+            !(s as { stack?: string }).stack &&
             Array.isArray((s as { data?: unknown[] }).data) &&
             (s as { data: unknown[] }).data.length > 250 &&
             !(s as { sampling?: string }).sampling

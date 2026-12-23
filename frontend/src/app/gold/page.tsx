@@ -26,7 +26,7 @@ import {
   type GoldSummary,
   type JobStatusResponse,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatINRCompact, formatPercent } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, formatPercent, getTodayIST } from "@/lib/format";
 import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
 
@@ -102,7 +102,7 @@ export default function GoldPage() {
   const [syncing, setSyncing] = React.useState(false);
   const [syncJob, setSyncJob] = React.useState<JobStatusResponse | null>(null);
   const [editing, setEditing] = React.useState<EditGoldTarget | null>(null);
-  const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = React.useMemo(() => getTodayIST(), []);
   const [goldForm, setGoldForm] = React.useState({
     holder_id: "" as string | number,
     asset_class: "GOLD_ETF" as "SGB" | "PHYSICAL_GOLD" | "GOLD_ETF",
@@ -390,7 +390,7 @@ export default function GoldPage() {
         ),
       },
     ],
-    [blur, handleDeleteTx],
+    [blur, handleDeleteTx, holders],
   );
 
   type EtfRow = GoldSummary["gold_etfs"][number];
@@ -449,8 +449,8 @@ export default function GoldPage() {
                   asset_class: "GOLD_ETF",
                   symbol: row.original.symbol,
                   name: row.original.name,
-                  date: row.original.purchase_date ?? new Date().toISOString().slice(0, 10),
-                  issue_date: row.original.purchase_date ?? new Date().toISOString().slice(0, 10),
+                  date: row.original.purchase_date ?? getTodayIST(),
+                  issue_date: row.original.purchase_date ?? getTodayIST(),
                   issue_price: String(row.original.unit_price ?? row.original.latest_price ?? 0),
                   coupon_rate: "2.50",
                   first_interest: "0",
@@ -479,7 +479,7 @@ export default function GoldPage() {
         ),
       },
     ],
-    [blur, handleDeleteTx],
+    [blur, handleDeleteTx, holders],
   );
 
   const goldHistOption = React.useMemo(() => {

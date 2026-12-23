@@ -48,8 +48,9 @@ export function DataTable<TData extends object>({
     const firstObj = rows[0].original as Record<string, unknown>;
     const keys = Object.keys(firstObj);
     const escape = (val: unknown) => {
-      const s = val === null || val === undefined ? "" : String(val);
-      return `"${s.replace(/"/g, '""')}"`;
+      const raw = val === null || val === undefined ? "" : String(val);
+      const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+      return `"${safe.replace(/"/g, '""')}"`;
     };
     const csv = [
       keys.join(","),
@@ -63,7 +64,7 @@ export function DataTable<TData extends object>({
     a.href = url;
     a.download = exportFilename;
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

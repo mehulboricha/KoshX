@@ -25,7 +25,7 @@ import {
   type FixedDepositsResponse,
   type PpfEpfResponse,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatINRCompact } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, getTodayIST } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const FD_TYPE_LABELS: Record<string, string> = {
@@ -156,7 +156,7 @@ export default function FixedDepositsPage() {
   const [addErr, setAddErr] = React.useState<string | null>(null);
 
   const [newFd, setNewFd] = React.useState(() => {
-    const start = new Date().toISOString().slice(0, 10);
+    const start = getTodayIST();
     return {
       fd_type: "FD",
       payout_type: "CUMULATIVE",
@@ -199,12 +199,12 @@ export default function FixedDepositsPage() {
     account_type: "PPF",
     institution: "SBI",
     account_number: "",
-    start_date: new Date().toISOString().slice(0, 10),
+    start_date: getTodayIST(),
     interest_rate: "7.1",
   });
   const [ppfEntry, setPpfEntry] = React.useState({
     account_id: 0,
-    date: new Date().toISOString().slice(0, 10),
+    date: getTodayIST(),
     entry_type: "CONTRIBUTION",
     amount: "",
   });
@@ -516,7 +516,10 @@ export default function FixedDepositsPage() {
           <CardContent className="flex flex-wrap gap-2 text-xs">
             {fds?.dicgc_warnings.map((w) => (
               <Badge key={`${w.holder_id}-${w.bank}`} variant="amber">
-                {w.holder_name} @ {w.bank}: {formatINR(w.total_exposure)} (+{formatINR(w.excess_above_5l)} uninsured)
+                {w.holder_name} @ {w.bank}:{" "}
+                <span className={blur}>
+                  {formatINR(w.total_exposure)} (+{formatINR(w.excess_above_5l)} uninsured)
+                </span>
               </Badge>
             ))}
           </CardContent>

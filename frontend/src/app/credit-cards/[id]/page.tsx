@@ -309,6 +309,8 @@ export default function CreditCardDetailPage() {
       setCsvPreview({ file, parsed_count: json.parsed_count, errors: json.errors ?? [] });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to parse CSV");
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -471,7 +473,14 @@ export default function CreditCardDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>Waiver Pacing</CardDescription>
-              <CardTitle className="font-mono-num text-lg">
+              <CardTitle
+                className={cn(
+                  "font-mono-num text-lg",
+                  pacing && pacing.status_badge !== "CLOSED" && pacing.status_badge !== "LTF" && pacing.remaining_waiver_spend > 0
+                    ? blur
+                    : "",
+                )}
+              >
                 {pacing?.status_badge === "CLOSED"
                   ? "Closed"
                   : pacing?.status_badge === "LTF"

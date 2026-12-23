@@ -21,17 +21,30 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
   const [privacyMode, setPrivacyMode] = React.useState(false);
 
   React.useEffect(() => {
-    const saved = window.localStorage.getItem("koshx_theme");
+    let saved: string | null = null;
+    try {
+      saved = window.localStorage.getItem("koshx_theme");
+    } catch {
+      saved = null;
+    }
     const initial = saved === "light" ? "light" : "dark";
     setTheme(initial);
     document.documentElement.classList.toggle("dark", initial === "dark");
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", initial === "dark" ? "#0b1120" : "#f8fafc");
   }, []);
 
   const toggleTheme = React.useCallback(() => {
     setTheme((prev) => {
       const next = prev === "dark" ? "light" : "dark";
       document.documentElement.classList.toggle("dark", next === "dark");
-      window.localStorage.setItem("koshx_theme", next);
+      const meta = document.querySelector('meta[name="theme-color"]');
+      if (meta) meta.setAttribute("content", next === "dark" ? "#0b1120" : "#f8fafc");
+      try {
+        window.localStorage.setItem("koshx_theme", next);
+      } catch {
+        // ignore storage restrictions
+      }
       return next;
     });
   }, []);

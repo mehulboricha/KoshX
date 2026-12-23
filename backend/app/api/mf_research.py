@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import assert_holder_owned, get_current_user
+from app.api.deps import assert_holder_owned, get_current_user, require_admin
 from app.database import get_db
 from app.engine.mf_research import compute_correlation_matrix, compute_stock_overlap, summarize_holdings_analytics
 from app.engine.tax_rules import today_ist
@@ -494,7 +494,7 @@ async def backtest_scheme(
 async def import_scheme_holdings(
     scheme_code: str,
     payload: HoldingsImportRequest,
-    _current_user: User = Depends(get_current_user),
+    _admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     row = await ensure_scheme_catalog_row(db, scheme_code.strip())

@@ -23,7 +23,7 @@ import {
   type LoanSimulationResponse,
   type LoansResponse,
 } from "@/lib/api";
-import { formatDateIN, formatINR, formatINRCompact } from "@/lib/format";
+import { formatDateIN, formatINR, formatINRCompact, getTodayIST } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export default function LoansPage() {
@@ -41,7 +41,7 @@ export default function LoansPage() {
     principal: "",
     interest_rate: "8.80",
     tenure_months: "36",
-    start_date: new Date().toISOString().slice(0, 10),
+    start_date: getTodayIST(),
     first_emi_date: "",
     emi_day: "28",
     emi_amount: "",
@@ -70,11 +70,11 @@ export default function LoansPage() {
   const [simResult, setSimResult] = React.useState<LoanSimulationResponse | null>(null);
 
   const [rateForm, setRateForm] = React.useState({
-    effective_date: new Date().toISOString().slice(0, 10),
+    effective_date: getTodayIST(),
     interest_rate: "8.25",
   });
   const [prepayForm, setPrepayForm] = React.useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: getTodayIST(),
     amount: "",
     mode: "REDUCE_TENURE",
   });
@@ -83,11 +83,13 @@ export default function LoansPage() {
     try {
       const l = await fetchLoans(selectedHolderId);
       setLoans(l);
-      if (l.loans.length > 0 && simLoanId === null) setSimLoanId(l.loans[0].id);
+      setSimLoanId((prev) =>
+        prev !== null && l.loans.some((ln) => ln.id === prev) ? prev : (l.loans[0]?.id ?? null),
+      );
     } catch {
       // ignore
     }
-  }, [selectedHolderId, simLoanId]);
+  }, [selectedHolderId]);
 
   React.useEffect(() => {
     load();
@@ -119,9 +121,15 @@ export default function LoansPage() {
     return { emi: Math.round(emi), firstInt: Math.round(firstInt), days };
   }, [newLoan]);
 
+  const selectedLoan = React.useMemo(
+    () => (loans?.loans ?? []).find((l) => l.id === simLoanId) ?? (loans?.loans ?? [])[0] ?? null,
+    [loans?.loans, simLoanId],
+  );
+
   const handleRunSim = async () => {
-    if (!simLoanId) return;
-    const res = await simulateLoanPrepayment(simLoanId, {
+    const targetId = selectedLoan?.id;
+    if (!targetId) return;
+    const res = await simulateLoanPrepayment(targetId, {
       extra_monthly_emi: extraEmi,
       annual_step_up_pct: stepUp,
       lump_sum_amount: lumpSum,
@@ -132,11 +140,6 @@ export default function LoansPage() {
 
   const blur = privacyMode ? "privacy-blur" : "";
   const totalMonthlyEmi = (loans?.loans ?? []).reduce((s, l) => s + l.emi, 0);
-
-  const selectedLoan = React.useMemo(
-    () => (loans?.loans ?? []).find((l) => l.id === simLoanId) ?? (loans?.loans ?? [])[0] ?? null,
-    [loans?.loans, simLoanId],
-  );
 
   const loanChartOption = React.useMemo(() => {
     const sched = selectedLoan?.schedule_preview ?? [];
@@ -504,7 +507,7 @@ export default function LoansPage() {
                       <div className="flex flex-wrap gap-1.5 pt-0.5">
                         {ln.prepayments?.map((pp, pIdx) => (
                           <span key={pp.id ?? pIdx} className="inline-flex items-center gap-1 rounded border border-emerald-500/30 px-2 py-0.5 text-[10px] font-mono-num text-emerald-500">
-                            Prepay {formatDateIN(pp.date)}: {formatINR(pp.amount)}
+                            Prepay {formatDateIN(pp.date)}: <span className={blur}>{formatINR(pp.amount)}</span>
                             {pp.id && (
                               <button
                                 type="button"

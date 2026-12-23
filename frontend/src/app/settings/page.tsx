@@ -146,7 +146,7 @@ export default function SettingsPage() {
           : "PAN added — CAS import will populate the investor name automatically.",
       );
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Failed to add holder");
+      setErrMsg(err instanceof Error ? err.message : "Failed to add holder");
     }
   };
 
@@ -164,7 +164,7 @@ export default function SettingsPage() {
       await refreshHolders();
       setMsg("Holder updated.");
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Failed to update holder");
+      setErrMsg(err instanceof Error ? err.message : "Failed to update holder");
     }
   };
 
@@ -174,7 +174,7 @@ export default function SettingsPage() {
       await updateTargetAllocation(alloc);
       setMsg("Target allocation saved.");
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Allocation must sum to 100%");
+      setErrMsg(err instanceof Error ? err.message : "Allocation must sum to 100%");
     }
   };
 

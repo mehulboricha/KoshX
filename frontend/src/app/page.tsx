@@ -63,12 +63,15 @@ export default function DashboardPage() {
   const [editingHolderId, setEditingHolderId] = React.useState<number | null>(null);
   const [editingHolderName, setEditingHolderName] = React.useState("");
 
+  const dashReqRef = React.useRef(0);
   const loadDashboard = React.useCallback(async () => {
+    const reqId = ++dashReqRef.current;
     try {
       const [sum, ac] = await Promise.all([
         fetchDashboardSummary({ holderId: selectedHolderId, liquidOnly, timeframe }),
         fetchActionCenter(selectedHolderId),
       ]);
+      if (reqId !== dashReqRef.current) return;
       setData(sum);
       setActionCenter(ac);
     } catch {
@@ -76,9 +79,13 @@ export default function DashboardPage() {
     }
   }, [selectedHolderId, liquidOnly, timeframe]);
 
+  const panReqRef = React.useRef(0);
   const loadPan = React.useCallback(async () => {
+    const reqId = ++panReqRef.current;
     try {
-      setPanTimeline(await fetchPanTimeline(panTimeframe));
+      const res = await fetchPanTimeline(panTimeframe);
+      if (reqId !== panReqRef.current) return;
+      setPanTimeline(res);
     } catch {
       // ignore if offline
     }
@@ -275,7 +282,14 @@ export default function DashboardPage() {
       Cash: "#64748b",
     };
     return {
-      tooltip: { trigger: "item" as const },
+      tooltip: {
+        trigger: "item" as const,
+        formatter: (params: unknown) => {
+          const p = (params ?? {}) as { name?: string; value?: number; percent?: number };
+          const valStr = privacyMode ? "•••••" : formatINR(Number(p.value ?? 0));
+          return `<b>${p.name ?? ""}</b><br/>${valStr} (${Number(p.percent ?? 0).toFixed(1)}%)`;
+        },
+      },
       series: [
         {
           name: "Current Allocation",
@@ -290,7 +304,7 @@ export default function DashboardPage() {
         },
       ],
     };
-  }, [data?.allocation]);
+  }, [data?.allocation, privacyMode]);
 
   const panOption = React.useMemo(() => {
     const pts = panTimeline?.series ?? [];

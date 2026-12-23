@@ -226,12 +226,25 @@ async def update_asset(
 async def upsert_asset_prices(
     asset_id: int,
     points: list[PricePointIn],
-    _current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     asset = await db.get(Asset, asset_id)
     if not asset:
         raise HTTPException(status_code=404, detail="Asset not found")
+    if current_user.role != "ADMIN":
+        if asset.asset_class == "BENCHMARK":
+            raise HTTPException(status_code=403, detail="Benchmark prices can only be edited by an admin")
+        owner_user_ids = (
+            await db.execute(
+                select(Holder.user_id)
+                .join(Transaction, Transaction.holder_id == Holder.id)
+                .where(Transaction.asset_id == asset.id)
+                .distinct()
+            )
+        ).scalars().all()
+        if owner_user_ids and any(uid != current_user.id for uid in owner_user_ids):
+            raise HTTPException(status_code=403, detail="Shared market asset prices can only be edited by an admin")
     count = 0
     for pt in points:
         existing = (

@@ -24,7 +24,7 @@ import {
   type TaxSummaryResponse,
 } from "@/lib/api";
 import { type ColumnDef } from "@tanstack/react-table";
-import { formatDateIN, formatINR, getIndianFY } from "@/lib/format";
+import { formatDateIN, formatINR, getIndianFY, getTodayIST } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
@@ -50,7 +50,7 @@ function defaultDateForFy(fyStr: string, todayIso: string): string {
 function TaxCenterInner() {
   const { holders, selectedHolderId } = useGlobalFilters();
   const { privacyMode } = useAppTheme();
-  const todayIso = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const todayIso = React.useMemo(() => getTodayIST(), []);
   const currentFy = React.useMemo(() => getIndianFY(), []);
   const [tab, setTab] = useUrlParam<"capital_gains" | "history" | "calculator">("tab", "capital_gains", [
     "capital_gains",
@@ -117,7 +117,7 @@ function TaxCenterInner() {
   });
 
   const [paidForm, setPaidForm] = React.useState({
-    date: new Date().toISOString().slice(0, 10),
+    date: getTodayIST(),
     tax_type: "ADVANCE_TAX",
     source_or_challan: "",
     amount: "",
@@ -125,12 +125,15 @@ function TaxCenterInner() {
 
   const activeHolderId = selectedHolderId ?? holderId ?? holders[0]?.id ?? null;
 
+  const loadReqRef = React.useRef(0);
   const load = React.useCallback(async () => {
+    const reqId = ++loadReqRef.current;
     try {
       const [histRes, cgRes] = await Promise.all([
         fetchTaxesPaidHistory(selectedHolderId),
         fetchCapitalGainsMatrix(selectedHolderId),
       ]);
+      if (reqId !== loadReqRef.current) return;
       setPaidHistory(histRes);
       setCgMatrix(cgRes);
     } catch {
@@ -139,6 +142,7 @@ function TaxCenterInner() {
     if (!activeHolderId) return;
     try {
       const res = await fetchTaxSummary(activeHolderId, fy);
+      if (reqId !== loadReqRef.current) return;
       setData(res);
       setManual({
         savings_interest: res.manual_income.savings_interest,
@@ -346,7 +350,7 @@ function TaxCenterInner() {
     a.href = url;
     a.download = "koshx-capital-gains-dividend.csv";
     a.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, [cgMatrix, cgVisibleFys]);
 
   return (
@@ -955,7 +959,7 @@ function TaxCenterInner() {
                   )}
                 </CardTitle>
               </CardHeader>
-              <CardContent className="text-xs text-[var(--muted-foreground)]">
+              <CardContent className={cn("text-xs text-[var(--muted-foreground)]", blur)}>
                 SGB {formatINR(data?.auto_income.sgb_interest ?? 0)} &bull; FD {formatINR(data?.auto_income.fd_interest ?? 0)}
               </CardContent>
             </Card>
@@ -1065,7 +1069,7 @@ function TaxCenterInner() {
                   <a href="/tax/recurring-incomes" className="text-emerald-500 underline underline-offset-2">
                     Recurring Incomes
                   </a>{" "}
-                  ({formatINR(data?.recurring_income?.total ?? 0)} in {fy}) are added automatically.
+                  (<span className={blur}>{formatINR(data?.recurring_income?.total ?? 0)}</span> in {fy}) are added automatically.
                 </CardDescription>
               </div>
               {(data?.recurring_income?.total ?? 0) > 0 && (

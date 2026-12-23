@@ -859,5 +859,45 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
             svc_csv = await client.get(f"/api/vehicles/{vid}/export-service-csv")
             assert svc_csv.status_code == 200
             assert "component_key" in svc_csv.text
+
+            # Verify URL sanitizer blocks javascript: / data: and allows https://
+            from app.services.mf_research_svc import _sanitize_http_url
+
+            assert _sanitize_http_url("https://example.com/sid.pdf") == "https://example.com/sid.pdf"
+            assert _sanitize_http_url("javascript:alert(1)") is None
+            assert _sanitize_http_url("data:text/html,<script>alert(1)</script>") is None
+
+            # Verify CAS import job status enforces user_id ownership
+            from app.services.jobs import create_job
+
+            other_job = create_job("CAS_IMPORT", message="other", user_id=99999)
+            job_resp = await client.get(f"/api/cas/import/status/{other_job.job_id}")
+            assert job_resp.status_code == 404
+
+            # Verify JSON restore preserves mf_catalog & sync_logs in cache_db
+            from app.models.research import MfCatalog
+
+            async with session_factory() as s:
+                s.add(MfCatalog(scheme_code="999999", scheme_name="Test Keep Fund"))
+                s.add(SyncLog(source="KEEP_LOG", status="SUCCESS"))
+                await s.commit()
+
+            full_json = await client.get("/api/system/backup/json")
+            assert full_json.status_code == 200
+            restore_json = await client.post(
+                "/api/system/restore/json",
+                files={"file": ("backup.json", full_json.content, "application/json")},
+            )
+            assert restore_json.status_code == 200
+
+            async with session_factory() as s:
+                kept_cat = (
+                    await s.execute(select(MfCatalog).where(MfCatalog.scheme_code == "999999"))
+                ).scalar_one_or_none()
+                kept_log = (
+                    await s.execute(select(SyncLog).where(SyncLog.source == "KEEP_LOG"))
+                ).scalar_one_or_none()
+                assert kept_cat is not None
+                assert kept_log is not None
     finally:
         await engine.dispose()

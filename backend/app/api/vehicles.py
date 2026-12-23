@@ -1029,10 +1029,11 @@ async def export_vehicle_service_csv(
                 li["days_since_prev"] if li["days_since_prev"] is not None else "",
             ])
     buf.seek(0)
+    safe_reg = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in str(v["registration_no"])).strip("-") or "vehicle"
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{v["registration_no"]}-service-history.csv"'},
+        headers={"Content-Disposition": f'attachment; filename="{safe_reg}-service-history.csv"'},
     )
 
 
