@@ -15,6 +15,7 @@ interface QuickTarget {
 
 const STATIC_PAGES: QuickTarget[] = [
   { id: "p-dash", label: "Dashboard", sublabel: "Net Worth & Action Center", href: "/", kind: "page" },
+  { id: "p-alerts", label: "Alerts Center", sublabel: "Insurance, Vehicle PUC/Service, Tax & SGB", href: "/alerts", kind: "page" },
   { id: "p-mf", label: "Mutual Funds", sublabel: "Holdings & XIRR", href: "/mutual-funds", kind: "page" },
   { id: "p-gold", label: "Gold", sublabel: "SGB, ETF & Physical Gold", href: "/gold", kind: "page" },
   { id: "p-nps", label: "NPS", sublabel: "National Pension System", href: "/nps", kind: "page" },
@@ -27,6 +28,7 @@ const STATIC_PAGES: QuickTarget[] = [
   { id: "p-nom", label: "Nominee Matrix", sublabel: "Coverage Audit", href: "/nominees", kind: "page" },
   { id: "p-cc", label: "Cards", sublabel: "Credit Cards & Reward Tracker", href: "/credit-cards", kind: "page" },
   { id: "p-veh", label: "Garage", sublabel: "Vehicles, Fuel & Maintenance", href: "/vehicles", kind: "page" },
+  { id: "p-ins", label: "Insurance", sublabel: "Health, Term Life & Motor Policies", href: "/insurance", kind: "page" },
   { id: "p-ltcg", label: "LTCG Harvesting", sublabel: "Tax-Loss / Gain Harvesting", href: "/mutual-funds/harvesting", kind: "page" },
   { id: "p-tax", label: "Tax Center", sublabel: "Old vs New Regime", href: "/tax", kind: "page" },
   { id: "p-rec", label: "Recurring Incomes", sublabel: "Rent, Pension & Salary", href: "/tax/recurring-incomes", kind: "page" },

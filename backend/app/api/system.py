@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.util import greenlet_spawn
@@ -52,6 +52,8 @@ from app.models import (
     Goal,
     GoalAllocation,
     Holder,
+    InsurancePolicy,
+    InsuranceRenewal,
     Loan,
     LoanPrepayment,
     LoanRateChange,
@@ -72,16 +74,19 @@ from app.models import (
     Vehicle,
     VehicleAccessory,
     VehicleNote,
+    VehicleServiceRule,
     VehicleSharedReimbursement,
 )
 from app.models.cache import CACHE_SCHEMA, AppSetting, ResponseCacheEntry
 from app.models.user import AuditLog
 from app.services.auth import (
+    cookie_secure_for_request,
     create_user_session_token,
     get_or_create_session_secret,
     invalidate_session_secret_cache,
     record_audit_log,
 )
+from app.services.connectivity import get_wan_status_snapshot, probe_wan_connectivity
 from app.services.response_cache import (
     EP_KEY_PREFIX,
     EPOCH_SETTING_KEY,
@@ -107,7 +112,13 @@ class DeleteMyDataRequest(BaseModel):
     confirm_text: str = Field(min_length=1, max_length=32)
 
 
-_USER_SETTINGS_KEYS = ("target_allocation", "india_cpi_by_fy", "action_center_read")
+_USER_SETTINGS_KEYS = (
+    "target_allocation",
+    "india_cpi_by_fy",
+    "action_center_read",
+    "action_center_snooze",
+    "action_center_prefs",
+)
 _REQUIRED_RESTORE_TABLES = frozenset({"users", "holders", "assets", "transactions", "app_settings"})
 
 DEFAULT_BACKUP_CONFIG: dict[str, Any] = {
@@ -472,6 +483,15 @@ async def export_my_user_data(
         await db.execute(select(VehicleSharedReimbursement).where(VehicleSharedReimbursement.vehicle_id.in_(v_ids)))
     ).scalars().all()
     v_notes = (await db.execute(select(VehicleNote).where(VehicleNote.vehicle_id.in_(v_ids)))).scalars().all()
+    v_rules = (await db.execute(select(VehicleServiceRule).where(VehicleServiceRule.vehicle_id.in_(v_ids)))).scalars().all()
+
+    ins_policies = (
+        await db.execute(select(InsurancePolicy).where(InsurancePolicy.user_id == current_user.id).order_by(InsurancePolicy.id))
+    ).scalars().all()
+    ins_ids = [p.id for p in ins_policies] or [-1]
+    ins_renewals = (
+        await db.execute(select(InsuranceRenewal).where(InsuranceRenewal.policy_id.in_(ins_ids)))
+    ).scalars().all()
 
     settings_out: dict[str, Any] = {}
     for base_key in _USER_SETTINGS_KEYS:
@@ -532,6 +552,9 @@ async def export_my_user_data(
             "vehicle_accessories": _dump_rows(v_accs, "vehicle_accessories"),
             "vehicle_shared_reimbursements": _dump_rows(v_reimbs, "vehicle_shared_reimbursements"),
             "vehicle_notes": _dump_rows(v_notes, "vehicle_notes"),
+            "vehicle_service_rules": _dump_rows(v_rules, "vehicle_service_rules"),
+            "insurance_policies": _dump_rows(ins_policies, "insurance_policies"),
+            "insurance_renewals": _dump_rows(ins_renewals, "insurance_renewals"),
             "settings": settings_out,
         },
     }
@@ -646,6 +669,9 @@ async def _wipe_user_finance_data(db: AsyncSession, user_id: int) -> dict[str, i
     )
     counts["credit_cards"] = int(
         (await db.execute(delete(CreditCard).where(CreditCard.user_id == user_id))).rowcount or 0
+    )
+    counts["insurance_policies"] = int(
+        (await db.execute(delete(InsurancePolicy).where(InsurancePolicy.user_id == user_id))).rowcount or 0
     )
     counts["vehicles"] = int(
         (await db.execute(delete(Vehicle).where(Vehicle.user_id == user_id))).rowcount or 0
@@ -976,6 +1002,7 @@ async def import_my_user_data(
         (VehicleAccessory.__table__, "vehicle_accessories"),
         (VehicleSharedReimbursement.__table__, "vehicle_shared_reimbursements"),
         (VehicleNote.__table__, "vehicle_notes"),
+        (VehicleServiceRule.__table__, "vehicle_service_rules"),
     ):
         rows_in = [
             _coerce_table_row(tbl, r, overrides={"vehicle_id": v_id_map[int(r["vehicle_id"])]}, exclude_cols={"id"})
@@ -1011,6 +1038,35 @@ async def import_my_user_data(
     ]
     if sli_rows:
         await db.execute(ServiceLineItem.__table__.insert(), sli_rows)
+
+    # 11c. Insurance Policies + Renewals
+    ins_id_map: dict[int, int] = {}
+    for r in data.get("insurance_policies") or []:
+        old_id = int(r["id"])
+        hid = holder_id_map.get(int(r["holder_id"])) if r.get("holder_id") is not None else None
+        vid = v_id_map.get(int(r["vehicle_id"])) if r.get("vehicle_id") is not None else None
+        row_d = _coerce_table_row(
+            InsurancePolicy.__table__,
+            r,
+            overrides={"user_id": uid, "holder_id": hid, "vehicle_id": vid},
+            exclude_cols={"id"},
+        )
+        res = await db.execute(InsurancePolicy.__table__.insert().values(**row_d))
+        ins_id_map[old_id] = int(res.inserted_primary_key[0])
+    counts["insurance_policies"] = len(ins_id_map)
+
+    ins_ren_rows = [
+        _coerce_table_row(
+            InsuranceRenewal.__table__,
+            r,
+            overrides={"policy_id": ins_id_map[int(r["policy_id"])]},
+            exclude_cols={"id"},
+        )
+        for r in (data.get("insurance_renewals") or [])
+        if r.get("policy_id") is not None and int(r["policy_id"]) in ins_id_map
+    ]
+    if ins_ren_rows:
+        await db.execute(InsuranceRenewal.__table__.insert(), ins_ren_rows)
 
     # 12. User-scoped settings
     raw_settings = data.get("settings")
@@ -1062,6 +1118,7 @@ async def _apply_restore_auth_cookie(
     db: AsyncSession,
     response: Response,
     restored_actor: User | None,
+    request: Request | None = None,
 ) -> bool:
     if restored_actor is not None and restored_actor.is_active:
         secret = await get_or_create_session_secret(db)
@@ -1071,6 +1128,7 @@ async def _apply_restore_auth_cookie(
             token,
             httponly=True,
             samesite="lax",
+            secure=cookie_secure_for_request(request),
             path="/",
             max_age=SESSION_TTL_SECONDS,
         )
@@ -1222,7 +1280,7 @@ async def restore_sqlite_backup(
                     details=f"Restored full SQLite .db snapshot ({len(raw_bytes):,} bytes)",
                 )
                 await invalidate_response_cache(fresh_db, global_scope=True)
-                reauth_required = await _apply_restore_auth_cookie(fresh_db, response, restored_actor)
+                reauth_required = await _apply_restore_auth_cookie(fresh_db, response, restored_actor, request)
         finally:
             await temp_engine.dispose()
 
@@ -1332,7 +1390,7 @@ async def restore_json_backup(
     )
     await invalidate_response_cache(db, global_scope=True)
 
-    reauth_required = await _apply_restore_auth_cookie(db, response, restored_actor)
+    reauth_required = await _apply_restore_auth_cookie(db, response, restored_actor, request)
     return {"restored": True, "counts": restored_counts, "reauth_required": reauth_required}
 
 
@@ -1615,6 +1673,42 @@ async def verify_latest_backup(
 
 class UserPreferencesUpdate(BaseModel):
     preferences: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/connectivity")
+async def get_connectivity_status(
+    _current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    snap = get_wan_status_snapshot()
+    if snap["checked_at"] is None:
+        snap = await probe_wan_connectivity(force=False)
+    last_sync = (
+        await db.execute(
+            select(func.max(SyncLog.finished_at)).where(SyncLog.status.in_(["SUCCESS", "PARTIAL"]))
+        )
+    ).scalar_one_or_none()
+    return {
+        **snap,
+        "last_successful_sync_at": last_sync.isoformat() if last_sync else None,
+    }
+
+
+@router.post("/connectivity/check")
+async def check_connectivity_now(
+    _current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    snap = await probe_wan_connectivity(force=True)
+    last_sync = (
+        await db.execute(
+            select(func.max(SyncLog.finished_at)).where(SyncLog.status.in_(["SUCCESS", "PARTIAL"]))
+        )
+    ).scalar_one_or_none()
+    return {
+        **snap,
+        "last_successful_sync_at": last_sync.isoformat() if last_sync else None,
+    }
 
 
 @router.get("/preferences")

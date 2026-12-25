@@ -31,6 +31,7 @@ from app.engine.mf_research import (
 from app.engine.pricing import PriceSeries
 from app.models import Asset, MfCatalog, MfWatchlist, PriceHistory, SyncLog, Transaction
 from app.services.asset_classification import sync_mf_asset_allocations
+from app.services.connectivity import is_network_error, is_wan_circuit_open, trip_wan_circuit
 from app.services.portfolio import _load_price_series_map, compute_mf_holdings
 from app.services.price_sync import (
     AMFI_NAV_URL,
@@ -382,6 +383,10 @@ async def sync_mf_research_catalog(
                 total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
                 return {"status": "SKIPPED_COOLDOWN", "catalog_count": total, "message": "Catalog recently synced"}
 
+    if is_wan_circuit_open():
+        total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
+        return {"status": "SKIPPED_OFFLINE", "catalog_count": total, "message": "WAN offline (using local catalog)"}
+
     own_client = http_client is None
     client = http_client or httpx.AsyncClient(headers=HEADERS, follow_redirects=True, timeout=30.0)
     try:
@@ -593,6 +598,10 @@ async def _ensure_mfapi_and_kuvera_meta(
     if nav_pts_raw and not need_nav:
         for d_str, px_val in nav_pts_raw:
             parsed_pts.append((date.fromisoformat(d_str), Decimal(str(px_val))))
+
+    if is_wan_circuit_open():
+        total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
+        return {"status": "SKIPPED_OFFLINE", "catalog_count": total, "message": "WAN offline (using local catalog)"}
 
     own_client = http_client is None
     client = http_client or httpx.AsyncClient(headers=HEADERS, follow_redirects=True, timeout=18.0)
@@ -1438,6 +1447,10 @@ async def _run_enrichment_worker() -> None:
                     if not ok:
                         _enrich_failed_until[code] = datetime.now(UTC) + timedelta(hours=ENRICH_RETRY_COOLDOWN_HOURS)
             except Exception as exc:
+                if is_network_error(exc):
+                    trip_wan_circuit(exc)
+                    logger.info("Background TER/Quant enrichment paused (WAN offline) for %s", code)
+                    break
                 logger.warning("Background TER/Quant enrichment failed for %s: %s", code, exc)
                 _enrich_failed_until[code] = datetime.now(UTC) + timedelta(hours=ENRICH_RETRY_COOLDOWN_HOURS)
             finally:
@@ -1566,6 +1579,10 @@ async def prewarm_mf_research_scores(
 
     enriched = 0
     failed = 0
+    if is_wan_circuit_open():
+        total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
+        return {"status": "SKIPPED_OFFLINE", "catalog_count": total, "message": "WAN offline (using local catalog)"}
+
     own_client = http_client is None
     client = http_client or httpx.AsyncClient(headers=HEADERS, follow_redirects=True, timeout=18.0)
     try:

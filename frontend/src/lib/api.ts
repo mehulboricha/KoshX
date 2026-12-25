@@ -1,3 +1,5 @@
+import { idbDeleteByPrefix, idbGet, idbSet } from "./idb-cache";
+
 export interface HealthResponse {
   status: string;
   app: string;
@@ -472,16 +474,26 @@ export interface SyncStatusResponse {
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 
-const _API_GET_CACHE = new Map<string, { data: unknown; expiresAt: number }>();
+const _API_GET_CACHE = new Map<string, { data: unknown; etag?: string; expiresAt: number }>();
 const _API_INFLIGHT_GETS = new Map<string, Promise<unknown>>();
 const _MAX_CLIENT_CACHE_ENTRIES = 120;
 let _API_CACHE_EPOCH = 0;
+let _ACTIVE_CACHE_USER_ID: number | null = null;
+
+export function setApiCacheUser(userId: number | null): void {
+  if (_ACTIVE_CACHE_USER_ID === userId) return;
+  _ACTIVE_CACHE_USER_ID = userId;
+  _API_CACHE_EPOCH += 1;
+  _API_GET_CACHE.clear();
+  _API_INFLIGHT_GETS.clear();
+}
 
 export function clearApiClientCache(prefix?: string): void {
   _API_CACHE_EPOCH += 1;
   if (!prefix) {
     _API_GET_CACHE.clear();
     _API_INFLIGHT_GETS.clear();
+    void idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID);
     return;
   }
   for (const key of _API_GET_CACHE.keys()) {
@@ -494,6 +506,7 @@ export function clearApiClientCache(prefix?: string): void {
       _API_INFLIGHT_GETS.delete(key);
     }
   }
+  void idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID, prefix);
 }
 
 function _clientCacheTtlMs(path: string): number {
@@ -505,6 +518,7 @@ function _clientCacheTtlMs(path: string): number {
     path.startsWith("/system/backup") ||
     path.startsWith("/system/storage") ||
     path.startsWith("/system/export") ||
+    path.startsWith("/system/connectivity") ||
     path.startsWith("/admin/audit-logs") ||
     path.startsWith("/mf-research/screener/enrich-status")
   ) {
@@ -520,11 +534,12 @@ function _clientCacheTtlMs(path: string): number {
   return 90_000;
 }
 
-function _invalidationPrefix(path: string, method: string): string | null | false {
+function _invalidationPrefixes(path: string, method: string): string[] | null | false {
   if (method === "GET" || method === "HEAD") return false;
   if (
     path.startsWith("/auth/pin/verify") ||
     path.startsWith("/system/preferences") ||
+    path.startsWith("/system/connectivity/check") ||
     path.startsWith("/mf-research/compare") ||
     path.startsWith("/mf-research/screener/enrich") ||
     (path.startsWith("/mf-research/schemes/") && path.endsWith("/backtest")) ||
@@ -532,23 +547,27 @@ function _invalidationPrefix(path: string, method: string): string | null | fals
   ) {
     return false;
   }
-  if (path.startsWith("/credit-cards")) return "/credit-cards";
-  if (path.startsWith("/vehicles")) return "/vehicles";
+  if (path.startsWith("/credit-cards")) return ["/credit-cards", "/action-center"];
+  if (path.startsWith("/vehicles")) return ["/vehicles", "/action-center"];
+  if (path.startsWith("/insurance")) return ["/insurance", "/action-center", "/nominees", "/vehicles"];
+  if (path.startsWith("/action-center")) return ["/action-center"];
   return null;
 }
 
-function _setClientCache(key: string, data: unknown, ttlMs: number): void {
+function _setClientCache(key: string, data: unknown, ttlMs: number, etag?: string): void {
   if (ttlMs <= 0) return;
   if (_API_GET_CACHE.size >= _MAX_CLIENT_CACHE_ENTRIES) {
     const oldestKey = _API_GET_CACHE.keys().next().value;
     if (oldestKey !== undefined) _API_GET_CACHE.delete(oldestKey);
   }
-  _API_GET_CACHE.set(key, { data, expiresAt: Date.now() + ttlMs });
+  _API_GET_CACHE.set(key, { data, etag, expiresAt: Date.now() + ttlMs });
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   const ttlMs = method === "GET" && !init?.signal ? _clientCacheTtlMs(path) : 0;
+
+  let staleIdbEntry: { data: unknown; etag?: string; savedAt: number } | null = null;
 
   if (ttlMs > 0) {
     const cached = _API_GET_CACHE.get(path);
@@ -556,26 +575,52 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       return cached.data as T;
     }
     if (cached) {
+      staleIdbEntry = { data: cached.data, etag: cached.etag, savedAt: 0 };
       _API_GET_CACHE.delete(path);
     }
     const inflight = _API_INFLIGHT_GETS.get(path);
     if (inflight) {
       return (await inflight) as T;
     }
+    if (!staleIdbEntry && _ACTIVE_CACHE_USER_ID !== null) {
+      const idbHit = await idbGet(_ACTIVE_CACHE_USER_ID, path);
+      if (idbHit) {
+        if (Date.now() - idbHit.savedAt < ttlMs) {
+          _setClientCache(path, idbHit.data, ttlMs - (Date.now() - idbHit.savedAt), idbHit.etag);
+          return idbHit.data as T;
+        }
+        staleIdbEntry = idbHit;
+      }
+    }
   }
 
   const reqEpoch = _API_CACHE_EPOCH;
   const run = (async (): Promise<T> => {
     const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
+    const extraHeaders: Record<string, string> = {};
+    if (ttlMs > 0 && staleIdbEntry?.etag) {
+      extraHeaders["If-None-Match"] = staleIdbEntry.etag;
+    }
     const res = await fetch(`${API_BASE}${path}`, {
       ...init,
       credentials: "same-origin",
       headers: {
         ...(isForm ? {} : { "Content-Type": "application/json" }),
+        ...extraHeaders,
         ...(init?.headers || {}),
       },
       cache: "no-store",
     });
+    if (res.status === 304 && staleIdbEntry) {
+      const etag = res.headers.get("etag") ?? staleIdbEntry.etag;
+      if (ttlMs > 0 && reqEpoch === _API_CACHE_EPOCH) {
+        _setClientCache(path, staleIdbEntry.data, ttlMs, etag);
+        if (_ACTIVE_CACHE_USER_ID !== null) {
+          void idbSet(_ACTIVE_CACHE_USER_ID, path, staleIdbEntry.data, etag);
+        }
+      }
+      return staleIdbEntry.data as T;
+    }
     if (!res.ok) {
       const text = await res.text();
       let msg = text;
@@ -588,11 +633,19 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       throw new Error(msg || `API error ${res.status}`);
     }
     const data = res.status === 204 ? (undefined as T) : ((await res.json()) as T);
-    const invPrefix = _invalidationPrefix(path, method);
-    if (invPrefix !== false) {
-      clearApiClientCache(invPrefix ?? undefined);
+    const etag = res.headers.get("etag") ?? undefined;
+    const invPrefixes = _invalidationPrefixes(path, method);
+    if (invPrefixes !== false) {
+      if (invPrefixes === null) {
+        clearApiClientCache();
+      } else {
+        for (const p of invPrefixes) clearApiClientCache(p);
+      }
     } else if (ttlMs > 0 && reqEpoch === _API_CACHE_EPOCH) {
-      _setClientCache(path, data, ttlMs);
+      _setClientCache(path, data, ttlMs, etag);
+      if (_ACTIVE_CACHE_USER_ID !== null) {
+        void idbSet(_ACTIVE_CACHE_USER_ID, path, data, etag);
+      }
     }
     return data;
   })();
@@ -1390,13 +1443,32 @@ export interface ActionCenterAlert {
   detail: string;
   href: string;
   read_at?: string;
+  due_date?: string | null;
+  days_left?: number | null;
+  snoozed_until?: string | null;
+  action_type?: string | null;
+  entity_id?: number | null;
+  metadata?: Record<string, unknown> | null;
+}
+
+export interface AlertPreferences {
+  puc_alert_days: number;
+  fastag_alert_days: number;
+  fd_alert_days: number;
+  ltcg_alert_days: number;
+  cc_alert_days: number;
+  include_credit_cards: boolean;
 }
 
 export interface ActionCenterResponse {
   count: number;
+  urgent_count?: number;
   alerts: ActionCenterAlert[];
+  snoozed_count?: number;
+  snoozed_alerts?: ActionCenterAlert[];
   read_count: number;
   read_alerts: ActionCenterAlert[];
+  preferences?: AlertPreferences;
 }
 
 export const fetchTaxRules = () => apiFetch<TaxRuleRecord[]>("/tax/rules");
@@ -1579,6 +1651,27 @@ export const markActionCenterUnread = (alertIds: string[]) =>
   apiFetch<{ ok: boolean; read_ids: string[] }>("/action-center/unread", {
     method: "POST",
     body: JSON.stringify({ alert_ids: alertIds }),
+  });
+
+export const snoozeAlerts = (body: { alert_ids: string[]; days?: number; until_date?: string }) =>
+  apiFetch<{ ok: boolean; snoozed: Record<string, string> }>("/action-center/snooze", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const unsnoozeAlerts = (alertIds: string[]) =>
+  apiFetch<{ ok: boolean; snoozed: Record<string, string> }>("/action-center/unsnooze", {
+    method: "POST",
+    body: JSON.stringify({ alert_ids: alertIds }),
+  });
+
+export const fetchAlertPreferences = () =>
+  apiFetch<AlertPreferences>("/action-center/preferences");
+
+export const updateAlertPreferences = (body: Partial<AlertPreferences>) =>
+  apiFetch<AlertPreferences>("/action-center/preferences", {
+    method: "PUT",
+    body: JSON.stringify(body),
   });
 
 export interface AuthUser {
@@ -2456,6 +2549,50 @@ export const deleteCreditCardMilestone = (cardId: number, milestoneId: number) =
   apiFetch(`/credit-cards/${cardId}/milestones/${milestoneId}`, { method: "DELETE" });
 
 // --- Vehicles ("Garage" — strictly isolated from Net Worth & Action Center) ---
+export interface VehicleLinkedInsurance {
+  id: number;
+  policy_name: string;
+  insurer: string;
+  policy_number: string;
+  sum_insured: number;
+  premium_amount: number;
+  expiry_date: string;
+  days_left: number;
+  ncb_pct: number | null;
+  tpa_or_helpline: string | null;
+  status: string;
+}
+
+export interface VehicleServiceRuleItem {
+  id: number;
+  vehicle_id: number;
+  component_key: string;
+  label: string;
+  interval_km: number | null;
+  interval_months: number | null;
+  alert_days_before: number;
+  alert_km_before: number;
+  is_active: boolean;
+}
+
+export interface VehicleServicePrediction {
+  rule_id: number;
+  component_key: string;
+  label: string;
+  last_service_date: string;
+  last_service_odo: number;
+  is_never_serviced: boolean;
+  due_date_by_time: string | null;
+  due_odo_by_km: number | null;
+  due_date_by_km: string | null;
+  effective_due_date: string | null;
+  days_until_due: number | null;
+  km_until_due: number | null;
+  trigger_reason: string;
+  severity: "OK" | "UPCOMING" | "DUE_SOON" | "OVERDUE";
+  explanation: string;
+}
+
 export interface VehicleSummaryItem {
   id: number;
   name: string;
@@ -2467,8 +2604,17 @@ export interface VehicleSummaryItem {
   tank_capacity: number | null;
   purchase_date: string | null;
   purchase_odometer: number;
+  current_odometer: number | null;
+  current_odometer_updated_at: string | null;
+  puc_expiry_date: string | null;
+  puc_number: string | null;
+  rc_expiry_date: string | null;
   is_archived: boolean;
   live_odometer: number;
+  effective_odometer_date: string | null;
+  is_odometer_stale: boolean;
+  km_per_day: number | null;
+  estimated_odometer_today: number | null;
   distance_driven: number;
   weighted_mileage_kmpl: number | null;
   gross_total: number;
@@ -2477,6 +2623,7 @@ export interface VehicleSummaryItem {
   net_ppkm: number | null;
   fuel_count: number;
   service_count: number;
+  linked_insurance: VehicleLinkedInsurance | null;
 }
 
 export interface FuelSummaryBucket {
@@ -2500,9 +2647,21 @@ export interface VehicleDetailResponse {
     tank_capacity: number | null;
     purchase_date: string | null;
     purchase_odometer: number;
+    current_odometer: number | null;
+    current_odometer_updated_at: string | null;
+    puc_expiry_date: string | null;
+    puc_number: string | null;
+    rc_expiry_date: string | null;
     is_archived: boolean;
   };
   live_odometer: number;
+  effective_odometer_date: string | null;
+  is_odometer_stale: boolean;
+  km_per_day: number | null;
+  estimated_odometer_today: number | null;
+  linked_insurance: VehicleLinkedInsurance | null;
+  service_rules: VehicleServiceRuleItem[];
+  service_predictions: VehicleServicePrediction[];
   distance_driven: number;
   totals: {
     fuel_total: number;
@@ -2748,3 +2907,191 @@ export const runBackupNow = () =>
 
 export const deleteVehicleNote = (vehicleId: number, noteId: number) =>
   apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "DELETE" });
+
+export const updateVehicleOdometer = (
+  vehicleId: number,
+  body: { odometer: number; updated_at?: string | null },
+) =>
+  apiFetch<{ ok: boolean; current_odometer: number; current_odometer_updated_at: string }>(
+    `/vehicles/${vehicleId}/odometer`,
+    { method: "PATCH", body: JSON.stringify(body) },
+  );
+
+export const updateVehiclePuc = (
+  vehicleId: number,
+  body: { puc_expiry_date: string; puc_number?: string | null },
+) =>
+  apiFetch<{ ok: boolean; puc_expiry_date: string; puc_number: string | null }>(
+    `/vehicles/${vehicleId}/puc`,
+    { method: "PATCH", body: JSON.stringify(body) },
+  );
+
+export const createVehicleServiceRule = (
+  vehicleId: number,
+  body: Omit<VehicleServiceRuleItem, "id" | "vehicle_id">,
+) =>
+  apiFetch<VehicleServiceRuleItem>(`/vehicles/${vehicleId}/service-rules`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+
+export const updateVehicleServiceRule = (
+  vehicleId: number,
+  ruleId: number,
+  body: Partial<Omit<VehicleServiceRuleItem, "id" | "vehicle_id">>,
+) =>
+  apiFetch<VehicleServiceRuleItem>(`/vehicles/${vehicleId}/service-rules/${ruleId}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+
+export const deleteVehicleServiceRule = (vehicleId: number, ruleId: number) =>
+  apiFetch(`/vehicles/${vehicleId}/service-rules/${ruleId}`, { method: "DELETE" });
+
+// --- Standalone Insurance ---
+export type InsurancePolicyType =
+  | "HEALTH"
+  | "TERM_LIFE"
+  | "LIFE_ENDOWMENT"
+  | "MOTOR"
+  | "HOME"
+  | "PERSONAL_ACCIDENT"
+  | "TRAVEL"
+  | "OTHER";
+
+export type InsuranceFrequency =
+  | "ANNUAL"
+  | "SEMI_ANNUAL"
+  | "QUARTERLY"
+  | "MONTHLY"
+  | "SINGLE"
+  | "MULTI_YEAR";
+
+export interface InsuranceRenewalItem {
+  id: number;
+  policy_id: number;
+  renewal_date: string;
+  new_expiry_date: string;
+  premium_paid: number;
+  sum_insured: number | null;
+  ncb_pct: number | null;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface InsurancePolicyItem {
+  id: number;
+  holder_id: number | null;
+  holder_name: string | null;
+  vehicle_id: number | null;
+  vehicle_name: string | null;
+  vehicle_registration_no: string | null;
+  policy_type: InsurancePolicyType;
+  policy_name: string;
+  insurer: string;
+  policy_number: string;
+  covered_members: string | null;
+  sum_insured: number;
+  premium_amount: number;
+  annualized_premium: number;
+  premium_frequency: InsuranceFrequency;
+  start_date: string;
+  expiry_date: string;
+  grace_period_days: number;
+  alert_days_before: number;
+  nominee_name: string | null;
+  ncb_pct: number | null;
+  tpa_or_helpline: string | null;
+  status: "ACTIVE" | "EXPIRED" | "ARCHIVED";
+  computed_state: "ACTIVE" | "EXPIRING_SOON" | "GRACE_PERIOD" | "EXPIRED" | "ARCHIVED";
+  days_left: number;
+  notes: string | null;
+  renewals: InsuranceRenewalItem[];
+}
+
+export interface InsuranceListResponse {
+  kpis: {
+    active_count: number;
+    archived_count: number;
+    annualized_premium: number;
+    expiring_90d_count: number;
+    health_cover_total: number;
+    term_cover_total: number;
+  };
+  policies: InsurancePolicyItem[];
+  holders: Array<{ id: number; name: string; pan: string }>;
+  vehicles: Array<{ id: number; name: string; registration_no: string }>;
+}
+
+export const fetchInsurancePolicies = (params?: {
+  status?: string;
+  policy_type?: string;
+  holder_id?: number | null;
+  vehicle_id?: number | null;
+  q?: string;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.status) q.set("status", params.status);
+  if (params?.policy_type) q.set("policy_type", params.policy_type);
+  if (params?.holder_id) q.set("holder_id", String(params.holder_id));
+  if (params?.vehicle_id) q.set("vehicle_id", String(params.vehicle_id));
+  if (params?.q) q.set("q", params.q);
+  const qs = q.toString();
+  return apiFetch<InsuranceListResponse>(`/insurance${qs ? `?${qs}` : ""}`);
+};
+
+export const createInsurancePolicy = (body: Record<string, unknown>) =>
+  apiFetch<{ id: number }>("/insurance", { method: "POST", body: JSON.stringify(body) });
+
+export const updateInsurancePolicy = (id: number, body: Record<string, unknown>) =>
+  apiFetch<{ ok: boolean }>(`/insurance/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+
+export const deleteInsurancePolicy = (id: number) =>
+  apiFetch<{ ok: boolean }>(`/insurance/${id}`, { method: "DELETE" });
+
+export const renewInsurancePolicy = (
+  id: number,
+  body: {
+    renewal_date: string;
+    new_expiry_date: string;
+    premium_paid: number;
+    sum_insured?: number | null;
+    ncb_pct?: number | null;
+    notes?: string | null;
+  },
+) => apiFetch<{ ok: boolean }>(`/insurance/${id}/renew`, { method: "POST", body: JSON.stringify(body) });
+
+export const exportInsuranceCsvUrl = () => `${API_BASE}/insurance/export-csv`;
+
+// --- WAN / LAN Connectivity ---
+export interface ConnectivityStatus {
+  wan_online: boolean;
+  circuit_open: boolean;
+  checked_at: string | null;
+  last_error: string | null;
+  last_successful_sync_at: string | null;
+}
+
+export const fetchConnectivityStatus = () =>
+  apiFetch<ConnectivityStatus>("/system/connectivity");
+
+export const checkConnectivityNow = () =>
+  apiFetch<ConnectivityStatus>("/system/connectivity/check", { method: "POST" });
+
+export function prefetchCommonRoutes(): void {
+  if (typeof window === "undefined" || _ACTIVE_CACHE_USER_ID === null) return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  const run = () => {
+    void fetchActionCenter().catch(() => {});
+    void fetchInsurancePolicies({ status: "ACTIVE" }).catch(() => {});
+    void fetchMfHoldings(null, false, false, "ALL").catch(() => {});
+  };
+  const w = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof w.requestIdleCallback === "function") {
+    w.requestIdleCallback(run, { timeout: 2500 });
+  } else {
+    setTimeout(run, 1200);
+  }
+}

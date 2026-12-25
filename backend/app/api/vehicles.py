@@ -15,23 +15,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
 from app.database import get_db
+from app.engine.tax_rules import today_ist
 from app.engine.vehicles import (
     FuelLogInput,
     ServiceItemInput,
+    ServiceRuleInput,
     ServiceVisitInput,
+    compute_effective_odometer,
+    compute_rolling_km_per_day,
     evaluate_fuel_logs,
     evaluate_service_intervals,
+    evaluate_vehicle_service_rules,
     resolve_fuel_math,
 )
 from app.models import (
     FastagLog,
     FuelLog,
+    InsurancePolicy,
     ServiceLineItem,
     ServiceVisit,
     User,
     Vehicle,
     VehicleAccessory,
     VehicleNote,
+    VehicleServiceRule,
     VehicleSharedReimbursement,
 )
 
@@ -48,6 +55,11 @@ class VehicleCreate(BaseModel):
     tank_capacity: Decimal | None = Field(default=None, gt=0)
     purchase_date: dt.date | None = None
     purchase_odometer: Decimal = Field(default=Decimal("0"), ge=0)
+    current_odometer: Decimal | None = Field(default=None, ge=0)
+    current_odometer_updated_at: dt.date | None = None
+    puc_expiry_date: dt.date | None = None
+    puc_number: str | None = Field(default=None, max_length=60)
+    rc_expiry_date: dt.date | None = None
 
 
 class VehicleUpdate(BaseModel):
@@ -60,7 +72,42 @@ class VehicleUpdate(BaseModel):
     tank_capacity: Decimal | None = Field(default=None, gt=0)
     purchase_date: dt.date | None = None
     purchase_odometer: Decimal | None = Field(default=None, ge=0)
+    current_odometer: Decimal | None = Field(default=None, ge=0)
+    current_odometer_updated_at: dt.date | None = None
+    puc_expiry_date: dt.date | None = None
+    puc_number: str | None = Field(default=None, max_length=60)
+    rc_expiry_date: dt.date | None = None
     is_archived: bool | None = None
+
+
+class OdometerUpdate(BaseModel):
+    odometer: Decimal = Field(..., ge=0)
+    updated_at: dt.date | None = None
+
+
+class PucUpdate(BaseModel):
+    puc_expiry_date: dt.date
+    puc_number: str | None = Field(default=None, max_length=60)
+
+
+class ServiceRuleCreate(BaseModel):
+    component_key: str = Field(..., min_length=1, max_length=60)
+    label: str = Field(..., min_length=1, max_length=120)
+    interval_km: int | None = Field(default=None, ge=100, le=500000)
+    interval_months: int | None = Field(default=None, ge=1, le=240)
+    alert_days_before: int = Field(default=90, ge=1, le=365)
+    alert_km_before: int = Field(default=1000, ge=50, le=50000)
+    is_active: bool = True
+
+
+class ServiceRuleUpdate(BaseModel):
+    component_key: str | None = Field(default=None, min_length=1, max_length=60)
+    label: str | None = Field(default=None, min_length=1, max_length=120)
+    interval_km: int | None = Field(default=None, ge=100, le=500000)
+    interval_months: int | None = Field(default=None, ge=1, le=240)
+    alert_days_before: int | None = Field(default=None, ge=1, le=365)
+    alert_km_before: int | None = Field(default=None, ge=50, le=50000)
+    is_active: bool | None = None
 
 
 class FuelLogCreate(BaseModel):
@@ -196,7 +243,37 @@ def _serialize_vehicle(v: Vehicle) -> dict[str, Any]:
         "tank_capacity": float(v.tank_capacity) if v.tank_capacity is not None else None,
         "purchase_date": v.purchase_date.isoformat() if v.purchase_date else None,
         "purchase_odometer": float(v.purchase_odometer),
+        "current_odometer": float(v.current_odometer) if v.current_odometer is not None else None,
+        "current_odometer_updated_at": (
+            v.current_odometer_updated_at.isoformat() if v.current_odometer_updated_at else None
+        ),
+        "puc_expiry_date": v.puc_expiry_date.isoformat() if v.puc_expiry_date else None,
+        "puc_number": v.puc_number,
+        "rc_expiry_date": v.rc_expiry_date.isoformat() if v.rc_expiry_date else None,
         "is_archived": v.is_archived,
+    }
+
+
+def _serialize_rule_prediction(p: Any) -> dict[str, Any]:
+    return {
+        "rule_id": p.rule_id,
+        "component_key": p.component_key,
+        "label": p.label,
+        "last_service_date": p.last_service_date.isoformat() if p.last_service_date else None,
+        "last_service_odo": float(p.last_service_odo) if p.last_service_odo is not None else None,
+        "recorded_odo": float(p.recorded_odo),
+        "last_odo_date": p.last_odo_date.isoformat() if p.last_odo_date else None,
+        "estimated_odo_today": float(p.estimated_odo_today),
+        "is_odo_stale": p.is_odo_stale,
+        "km_per_day": p.km_per_day,
+        "due_date_by_time": p.due_date_by_time.isoformat() if p.due_date_by_time else None,
+        "due_date_by_km": p.due_date_by_km.isoformat() if p.due_date_by_km else None,
+        "predicted_due_date": p.predicted_due_date.isoformat() if p.predicted_due_date else None,
+        "days_until_due": p.days_until_due,
+        "remaining_km": float(p.remaining_km) if p.remaining_km is not None else None,
+        "trigger_reason": p.trigger_reason,
+        "severity": p.severity,
+        "explanation": p.explanation,
     }
 
 
@@ -267,11 +344,24 @@ async def list_vehicles(
         _, f_sums = evaluate_fuel_logs(f_inputs)
         all_t = f_sums["all_time"][0] if f_sums["all_time"] else None
 
-        odos = [Decimal(str(v.purchase_odometer))]
-        odos.extend(Decimal(str(f.odometer)) for f in v_fuels)
-        odos.extend(Decimal(str(sv.odometer)) for sv in v_visits)
-        live_odo = max(odos)
+        eff_odo, last_odo_date, _ = compute_effective_odometer(
+            purchase_odo=Decimal(str(v.purchase_odometer)),
+            purchase_date=v.purchase_date,
+            current_odo=Decimal(str(v.current_odometer)) if v.current_odometer is not None else None,
+            current_odo_date=v.current_odometer_updated_at,
+            fuel_logs=[(f.date, Decimal(str(f.odometer))) for f in v_fuels],
+            service_visits=[(sv.date, Decimal(str(sv.odometer))) for sv in v_visits],
+        )
+        live_odo = eff_odo
         dist = max(Decimal("0"), live_odo - Decimal(str(v.purchase_odometer)))
+        as_of = today_ist()
+        readings = [(f.date, Decimal(str(f.odometer))) for f in v_fuels] + [
+            (sv.date, Decimal(str(sv.odometer))) for sv in v_visits
+        ]
+        if v.current_odometer is not None and v.current_odometer_updated_at is not None:
+            readings.append((v.current_odometer_updated_at, Decimal(str(v.current_odometer))))
+        km_per_day = compute_rolling_km_per_day(readings, as_of)
+        is_odo_stale = bool(last_odo_date is None or (as_of - last_odo_date).days > 14)
 
         fuel_tot = sum((Decimal(str(f.total_cost)) for f in v_fuels), Decimal("0"))
         gross = fuel_tot + ft_by_v[v.id] + maint_by_v[v.id] + acc_by_v[v.id]
@@ -280,6 +370,9 @@ async def list_vehicles(
         out.append({
             **_serialize_vehicle(v),
             "live_odometer": float(round(live_odo, 1)),
+            "last_odo_date": last_odo_date.isoformat() if last_odo_date else None,
+            "km_per_day": km_per_day,
+            "is_odo_stale": is_odo_stale,
             "distance_driven": float(round(dist, 1)),
             "weighted_mileage_kmpl": all_t.weighted_mileage_kmpl if all_t else None,
             "gross_total": float(round(gross, 2)),
@@ -407,11 +500,71 @@ async def get_vehicle_detail(
             "days_since_prev": occ.days_since_prev if occ else None,
         })
 
-    odos = [Decimal(str(v.purchase_odometer))]
-    odos.extend(Decimal(str(f.odometer)) for f in fuels)
-    odos.extend(Decimal(str(sv.odometer)) for sv in visits)
-    live_odo = max(odos)
+    as_of = today_ist()
+    eff_odo, last_odo_date, odo_source = compute_effective_odometer(
+        purchase_odo=Decimal(str(v.purchase_odometer)),
+        purchase_date=v.purchase_date,
+        current_odo=Decimal(str(v.current_odometer)) if v.current_odometer is not None else None,
+        current_odo_date=v.current_odometer_updated_at,
+        fuel_logs=[(f.date, Decimal(str(f.odometer))) for f in fuels],
+        service_visits=[(sv.date, Decimal(str(sv.odometer))) for sv in visits],
+    )
+    live_odo = eff_odo
     dist_driven = max(Decimal("0"), live_odo - Decimal(str(v.purchase_odometer)))
+    readings = [(f.date, Decimal(str(f.odometer))) for f in fuels] + [
+        (sv.date, Decimal(str(sv.odometer))) for sv in visits
+    ]
+    if v.current_odometer is not None and v.current_odometer_updated_at is not None:
+        readings.append((v.current_odometer_updated_at, Decimal(str(v.current_odometer))))
+    km_per_day = compute_rolling_km_per_day(readings, as_of)
+    is_odo_stale = bool(last_odo_date is None or (as_of - last_odo_date).days > 14)
+    days_since_odo = max(0, (as_of - last_odo_date).days) if last_odo_date else 0
+    est_odo = live_odo
+    if km_per_day is not None and km_per_day > 0 and days_since_odo > 0:
+        est_odo = live_odo + Decimal(str(round(km_per_day * days_since_odo, 1)))
+
+    rule_rows = (
+        await db.execute(
+            select(VehicleServiceRule)
+            .where(VehicleServiceRule.vehicle_id == v.id)
+            .order_by(VehicleServiceRule.id.asc())
+        )
+    ).scalars().all()
+    rule_inputs = [
+        ServiceRuleInput(
+            id=r.id,
+            component_key=r.component_key,
+            label=r.label,
+            interval_km=r.interval_km,
+            interval_months=r.interval_months,
+            alert_days_before=r.alert_days_before,
+            alert_km_before=r.alert_km_before,
+            is_active=r.is_active,
+        )
+        for r in rule_rows
+    ]
+    rule_preds = evaluate_vehicle_service_rules(
+        rules=rule_inputs,
+        visits=sv_inputs,
+        items=si_inputs,
+        purchase_date=v.purchase_date,
+        purchase_odo=Decimal(str(v.purchase_odometer)),
+        effective_odo=live_odo,
+        last_odo_date=last_odo_date,
+        km_per_day=km_per_day,
+        as_of=as_of,
+    )
+    linked_policies = (
+        await db.execute(
+            select(InsurancePolicy)
+            .where(
+                InsurancePolicy.user_id == current_user.id,
+                InsurancePolicy.vehicle_id == v.id,
+            )
+            .order_by(InsurancePolicy.status.asc(), InsurancePolicy.expiry_date.desc())
+        )
+    ).scalars().all()
+    linked_pol = linked_policies[0] if linked_policies else None
 
     visit_map = {sv.id: sv for sv in visits}
     comp_latest: dict[str, dict[str, Any]] = {}
@@ -443,7 +596,43 @@ async def get_vehicle_detail(
     return {
         "vehicle": _serialize_vehicle(v),
         "live_odometer": float(round(live_odo, 1)),
+        "last_odo_date": last_odo_date.isoformat() if last_odo_date else None,
+        "odo_source": odo_source,
+        "estimated_odometer": float(round(est_odo, 1)),
+        "km_per_day": km_per_day,
+        "is_odo_stale": is_odo_stale,
         "distance_driven": float(round(dist_driven, 1)),
+        "linked_insurance": (
+            {
+                "id": linked_pol.id,
+                "policy_name": linked_pol.policy_name,
+                "insurer": linked_pol.insurer,
+                "policy_number": linked_pol.policy_number,
+                "sum_insured": float(round(linked_pol.sum_insured, 2)),
+                "premium_amount": float(round(linked_pol.premium_amount, 2)),
+                "expiry_date": linked_pol.expiry_date.isoformat(),
+                "days_to_expiry": (linked_pol.expiry_date - as_of).days,
+                "ncb_pct": float(linked_pol.ncb_pct) if linked_pol.ncb_pct is not None else None,
+                "tpa_or_helpline": linked_pol.tpa_or_helpline,
+                "status": linked_pol.status,
+            }
+            if linked_pol
+            else None
+        ),
+        "service_rules": [
+            {
+                "id": r.id,
+                "component_key": r.component_key,
+                "label": r.label,
+                "interval_km": r.interval_km,
+                "interval_months": r.interval_months,
+                "alert_days_before": r.alert_days_before,
+                "alert_km_before": r.alert_km_before,
+                "is_active": r.is_active,
+            }
+            for r in rule_rows
+        ],
+        "service_predictions": [_serialize_rule_prediction(p) for p in rule_preds],
         "totals": {
             "fuel_total": float(round(fuel_total, 2)),
             "fastag_total": float(round(fastag_total, 2)),
@@ -574,6 +763,130 @@ async def delete_vehicle(
 ) -> None:
     v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
     await db.delete(v)
+    await db.commit()
+
+
+@router.patch("/{vehicle_id}/odometer")
+async def update_vehicle_odometer(
+    vehicle_id: int,
+    payload: OdometerUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    v.current_odometer = payload.odometer
+    v.current_odometer_updated_at = payload.updated_at or today_ist()
+    await db.commit()
+    await db.refresh(v)
+    return _serialize_vehicle(v)
+
+
+@router.patch("/{vehicle_id}/puc")
+async def update_vehicle_puc(
+    vehicle_id: int,
+    payload: PucUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    v.puc_expiry_date = payload.puc_expiry_date
+    if payload.puc_number is not None:
+        v.puc_number = payload.puc_number.strip() or None
+    await db.commit()
+    await db.refresh(v)
+    return _serialize_vehicle(v)
+
+
+@router.get("/{vehicle_id}/service-rules")
+async def list_vehicle_service_rules(
+    vehicle_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    rows = (
+        await db.execute(
+            select(VehicleServiceRule)
+            .where(VehicleServiceRule.vehicle_id == v.id)
+            .order_by(VehicleServiceRule.id.asc())
+        )
+    ).scalars().all()
+    return [
+        {
+            "id": r.id,
+            "component_key": r.component_key,
+            "label": r.label,
+            "interval_km": r.interval_km,
+            "interval_months": r.interval_months,
+            "alert_days_before": r.alert_days_before,
+            "alert_km_before": r.alert_km_before,
+            "is_active": r.is_active,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/{vehicle_id}/service-rules", status_code=201)
+async def create_vehicle_service_rule(
+    vehicle_id: int,
+    payload: ServiceRuleCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    if payload.interval_km is None and payload.interval_months is None:
+        raise HTTPException(status_code=422, detail="Provide interval_km, interval_months, or both")
+    row = VehicleServiceRule(
+        vehicle_id=v.id,
+        component_key=payload.component_key.strip().lower(),
+        label=payload.label.strip(),
+        interval_km=payload.interval_km,
+        interval_months=payload.interval_months,
+        alert_days_before=payload.alert_days_before,
+        alert_km_before=payload.alert_km_before,
+        is_active=payload.is_active,
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {"id": row.id, "component_key": row.component_key, "label": row.label}
+
+
+@router.patch("/{vehicle_id}/service-rules/{rule_id}")
+async def update_vehicle_service_rule(
+    vehicle_id: int,
+    rule_id: int,
+    payload: ServiceRuleUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleServiceRule, rule_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Service rule not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "component_key" in updates and updates["component_key"]:
+        updates["component_key"] = updates["component_key"].strip().lower()
+    if "label" in updates and updates["label"]:
+        updates["label"] = updates["label"].strip()
+    for k, val in updates.items():
+        setattr(row, k, val)
+    await db.commit()
+    return {"id": row.id, "updated": True}
+
+
+@router.delete("/{vehicle_id}/service-rules/{rule_id}", status_code=204)
+async def delete_vehicle_service_rule(
+    vehicle_id: int,
+    rule_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
+    row = await db.get(VehicleServiceRule, rule_id)
+    if not row or row.vehicle_id != v.id:
+        raise HTTPException(status_code=404, detail="Service rule not found")
+    await db.delete(row)
     await db.commit()
 
 

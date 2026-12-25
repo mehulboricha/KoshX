@@ -238,6 +238,15 @@ class AuthRateLimiter:
 auth_rate_limiter = AuthRateLimiter()
 
 
+def cookie_secure_for_request(request: Request | None) -> bool:
+    if request is None:
+        return False
+    xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if xf_proto == "https":
+        return True
+    return str(getattr(request.url, "scheme", "")).lower() == "https"
+
+
 def extract_client_ip(request: Request) -> str:
     xff = (request.headers.get("x-forwarded-for") or "").strip()
     if xff:

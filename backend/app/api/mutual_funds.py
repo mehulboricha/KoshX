@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_holder_owned, get_current_user
@@ -11,23 +11,25 @@ from app.services.portfolio import (
     compute_mf_deep_dive,
     compute_mf_holdings_with_groups,
 )
-from app.services.response_cache import get_or_compute_cached
+from app.services.response_cache import get_or_compute_cached, serve_cached_json
 
 router = APIRouter(prefix="/mutual-funds", tags=["mutual-funds"])
 
 
 @router.get("/holdings")
 async def get_mf_holdings(
+    request: Request,
     holder_id: int | None = Query(default=None),
     include_exited: bool = Query(default=True),
     include_equity: bool = Query(default=False),
     timeframe: str = Query(default="ALL", pattern="^(1M|3M|6M|1Y|3Y|5Y|ALL)$"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="mf_holdings",
         user_id=current_user.id,
@@ -50,14 +52,16 @@ async def get_mf_holdings(
 
 @router.get("/ltcg-harvesting")
 async def get_ltcg_harvesting(
+    request: Request,
     holder_id: int | None = Query(default=None),
     upcoming_days: int = Query(default=60, ge=1, le=365),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="ltcg_harvesting",
         user_id=current_user.id,

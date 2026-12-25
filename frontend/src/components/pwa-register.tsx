@@ -3,13 +3,39 @@
 import * as React from "react";
 
 export function PwaRegister() {
+  const [waitingWorker, setWaitingWorker] = React.useState<ServiceWorker | null>(null);
+
   React.useEffect(() => {
     if (typeof window === "undefined") return;
 
+    let refreshing = false;
+    const onControllerChange = () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    };
+
     if ("serviceWorker" in navigator && process.env.NODE_ENV === "production") {
-      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
-        // Ignore SW registration failures on non-HTTPS local IP origins
-      });
+      navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/" })
+        .then((reg) => {
+          if (reg.waiting) {
+            setWaitingWorker(reg.waiting);
+          }
+          reg.addEventListener("updatefound", () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener("statechange", () => {
+              if (installing.state === "installed" && navigator.serviceWorker.controller) {
+                setWaitingWorker(installing);
+              }
+            });
+          });
+        })
+        .catch(() => {
+          // Ignore SW registration failures on non-HTTPS local IP origins
+        });
     }
 
     // Prevent accidental pinch-zoom on iOS Safari PWA and trackpad pinch in standalone PWA
@@ -45,5 +71,24 @@ export function PwaRegister() {
     };
   }, []);
 
-  return null;
+  if (!waitingWorker) return null;
+
+  return (
+    <div
+      className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 md:bottom-5"
+      role="status"
+      aria-live="polite"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          waitingWorker.postMessage({ type: "SKIP_WAITING" });
+        }}
+        className="flex items-center gap-2 rounded-full border border-emerald-500/40 bg-slate-900/95 px-4 py-2 text-xs font-medium text-emerald-300 shadow-lg transition hover:border-emerald-400 hover:bg-slate-800"
+      >
+        <span className="h-2 w-2 rounded-full bg-emerald-400" />
+        New version ready — Tap to update
+      </button>
+    </div>
+  );
 }

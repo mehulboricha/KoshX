@@ -4,13 +4,13 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, select
+from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import _set_session_cookie, _user_out
 from app.api.deps import require_admin, resolve_session_users
 from app.database import get_db
-from app.models import AuditLog, Holder, User
+from app.models import AuditLog, DailyValuationCache, Holder, User
 from app.services.auth import (
     create_user_session_token,
     get_or_create_session_secret,
@@ -197,6 +197,9 @@ async def delete_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     target_email = user.email
+    holder_ids = list(
+        (await db.execute(select(Holder.id).where(Holder.user_id == user_id))).scalars().all()
+    )
     await record_audit_log(
         db,
         "USER_DELETED",
@@ -205,6 +208,8 @@ async def delete_user(
         request=request,
         details=f"Deleted user {target_email} (id={user_id}) and owned portfolio records",
     )
+    if holder_ids:
+        await db.execute(delete(DailyValuationCache).where(DailyValuationCache.holder_id.in_(holder_ids)))
     await db.delete(user)
     await db.commit()
 
@@ -236,7 +241,7 @@ async def impersonate_user(
     await db.commit()
     secret = await get_or_create_session_secret(db)
     token = create_user_session_token(target, secret, impersonator_id=admin.id)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return {
         "impersonating": True,
         "user": _user_out(target),
@@ -265,7 +270,7 @@ async def stop_impersonation(
     await db.commit()
     secret = await get_or_create_session_secret(db)
     token = create_user_session_token(impersonator, secret, impersonator_id=None)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return {"impersonating": False, "user": _user_out(impersonator)}
 
 

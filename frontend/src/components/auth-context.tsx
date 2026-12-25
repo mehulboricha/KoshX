@@ -6,6 +6,7 @@ import {
   clearApiClientCache,
   fetchAuthMe,
   logoutUser,
+  setApiCacheUser,
   stopImpersonation as apiStopImpersonation,
   verifyUserPin,
   type AuthUser,
@@ -103,6 +104,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshAuth = React.useCallback(async () => {
     try {
       const res = await fetchAuthMe();
+      setApiCacheUser(res.user?.id ?? null);
       setAuthenticated(res.authenticated);
       setSetupRequired(res.setup_required);
       setUser(res.user);
@@ -110,6 +112,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setImpersonator(res.impersonator);
       syncPinLockState(res.user, res.impersonating);
     } catch {
+      setApiCacheUser(null);
       setAuthenticated(false);
       setUser(null);
       setImpersonating(false);
@@ -189,10 +192,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // clear client session state even if network/server fails
     } finally {
+      setApiCacheUser(null);
       clearApiClientCache();
       resetUserPrefsMemory();
       if (user?.id) {
         writePinUnlockedAt(user.id, null);
+      }
+      if (typeof navigator !== "undefined" && "clearAppBadge" in navigator) {
+        void (navigator as Navigator & { clearAppBadge?: () => Promise<void> })
+          .clearAppBadge?.()
+          .catch(() => {});
       }
       setAuthenticated(false);
       setUser(null);
@@ -207,8 +216,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await apiStopImpersonation();
     } finally {
+      setApiCacheUser(null);
       clearApiClientCache();
       resetUserPrefsMemory();
+      if (typeof navigator !== "undefined" && "clearAppBadge" in navigator) {
+        void (navigator as Navigator & { clearAppBadge?: () => Promise<void> })
+          .clearAppBadge?.()
+          .catch(() => {});
+      }
       await refreshAuth();
       window.location.href = "/users";
     }

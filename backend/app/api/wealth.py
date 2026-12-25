@@ -24,6 +24,7 @@ from app.models import (
     Goal,
     GoalAllocation,
     Holder,
+    InsurancePolicy,
     Loan,
     LoanPrepayment,
     LoanRateChange,
@@ -1820,6 +1821,32 @@ async def _get_nominee_matrix_uncached(
             "account_or_folio": f"{asset.name} [{folio_ref or 'Primary'}]",
             "nominee_name": nom,
             "is_missing": not bool((nom or "").strip()),
+        })
+
+    # Optional read-only Insurance policy nominees (only when nominee_name is recorded)
+    ins_stmt = (
+        select(InsurancePolicy)
+        .where(
+            InsurancePolicy.user_id == current_user.id,
+            InsurancePolicy.status == "ACTIVE",
+            InsurancePolicy.nominee_name.is_not(None),
+        )
+    )
+    if holder_id:
+        ins_stmt = ins_stmt.where(InsurancePolicy.holder_id == holder_id)
+    for pol in (await db.execute(ins_stmt)).scalars().all():
+        nom_clean = (pol.nominee_name or "").strip()
+        if not nom_clean:
+            continue
+        rows.append({
+            "entity_type": "INSURANCE",
+            "entity_id": pol.id,
+            "holder_name": holders.get(pol.holder_id).name if pol.holder_id in holders else "Family / Policyholder",
+            "category": f"INSURANCE ({pol.policy_type})",
+            "account_or_folio": f"{pol.policy_name} ({pol.policy_number})",
+            "nominee_name": nom_clean,
+            "is_missing": False,
+            "read_only": True,
         })
 
     rows.sort(key=lambda r: (not r["is_missing"], r["holder_name"], r["category"], r["account_or_folio"]))

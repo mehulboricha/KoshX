@@ -4,7 +4,7 @@ import datetime as dt
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,7 +13,7 @@ from app.api.deps import assert_holder_owned, get_current_user, require_admin
 from app.database import get_db
 from app.engine.tax_rules import fy_bounds, get_fy, today_ist
 from app.models import FyTaxRule, Holder, RecurringIncome, TaxManualIncome, TaxPaid, User
-from app.services.response_cache import get_or_compute_cached
+from app.services.response_cache import serve_cached_json
 from app.services.tax_center import (
     compute_capital_gains_matrix,
     compute_holder_tax_summary,
@@ -102,13 +102,15 @@ async def update_fy_tax_rule(
 
 @router.get("/capital-gains-matrix")
 async def get_capital_gains_matrix(
+    request: Request,
     holder_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="capital_gains_matrix",
         user_id=current_user.id,
@@ -119,22 +121,21 @@ async def get_capital_gains_matrix(
 
 @router.get("/summary")
 async def get_tax_summary(
+    request: Request,
     holder_id: int = Query(...),
     fy: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     await assert_holder_owned(db, holder_id, current_user.id)
-    res = await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="tax_summary",
         user_id=current_user.id,
         params={"holder_id": holder_id, "fy": fy},
         compute_fn=lambda: compute_holder_tax_summary(db, holder_id=holder_id, fy=fy),
     )
-    if not res:
-        raise HTTPException(status_code=404, detail="Holder not found")
-    return res
 
 
 @router.put("/manual-income")

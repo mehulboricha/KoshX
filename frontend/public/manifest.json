@@ -3,12 +3,45 @@
   "name": "KoshX — Indian Family Wealth & Tax OS",
   "short_name": "KoshX",
   "description": "Self-hosted, privacy-first Indian family wealth, investment & tax planning platform",
-  "start_url": "/",
+  "start_url": "/?source=pwa",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
   "orientation": "any",
   "background_color": "#090b10",
   "theme_color": "#090b10",
+  "shortcuts": [
+    {
+      "name": "Dashboard",
+      "short_name": "Dashboard",
+      "url": "/",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Alerts Center",
+      "short_name": "Alerts",
+      "url": "/alerts",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Garage & Quick Refuel",
+      "short_name": "Garage",
+      "url": "/vehicles",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Credit Cards",
+      "short_name": "Cards",
+      "url": "/credit-cards",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Insurance",
+      "short_name": "Insurance",
+      "url": "/insurance",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
   "icons": [
     {
       "src": "/icon-192.png",

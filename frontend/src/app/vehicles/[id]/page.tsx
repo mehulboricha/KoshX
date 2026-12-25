@@ -6,10 +6,12 @@ import { useParams, usePathname, useRouter, useSearchParams } from "next/navigat
 import {
   ArrowLeft,
   Download,
+  Gauge,
   Pencil,
   Pin,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
   Upload,
   Wrench,
@@ -28,6 +30,7 @@ import {
   addVehicleAccessory,
   addVehicleNote,
   addVehicleReimbursement,
+  createVehicleServiceRule,
   deleteFastagLog,
   deleteFuelLog,
   deleteServiceVisit,
@@ -35,6 +38,7 @@ import {
   deleteVehicleAccessory,
   deleteVehicleNote,
   deleteVehicleReimbursement,
+  deleteVehicleServiceRule,
   fetchVehicleDetail,
   updateFastagLog,
   updateFuelLog,
@@ -42,6 +46,8 @@ import {
   updateVehicle,
   updateVehicleAccessory,
   updateVehicleNote,
+  updateVehicleOdometer,
+  updateVehiclePuc,
   updateVehicleReimbursement,
   uploadVehicleFuelCsv,
   type VehicleDetailResponse,
@@ -87,6 +93,21 @@ export default function VehicleDetailPage() {
 
   // Edit Vehicle Modal
   const [editVehicleOpen, setEditVehicleOpen] = React.useState(false);
+  const [odoModalOpen, setOdoModalOpen] = React.useState(false);
+  const [odoInput, setOdoInput] = React.useState("");
+  const [odoDateInput, setOdoDateInput] = React.useState(getTodayIST());
+  const [pucModalOpen, setPucModalOpen] = React.useState(false);
+  const [pucDateInput, setPucDateInput] = React.useState(getTodayIST());
+  const [pucNumInput, setPucNumInput] = React.useState("");
+  const [ruleModalOpen, setRuleModalOpen] = React.useState(false);
+  const [ruleForm, setRuleForm] = React.useState({
+    component_key: "engine_oil",
+    label: "Engine Oil",
+    interval_km: "10000",
+    interval_months: "12",
+    alert_days_before: "90",
+    alert_km_before: "1000",
+  });
   const [vForm, setVForm] = React.useState({
     name: "",
     registration_no: "",
@@ -381,6 +402,29 @@ export default function VehicleDetailPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setOdoInput(String(detail?.live_odometer ?? 0));
+              setOdoDateInput(getTodayIST());
+              setOdoModalOpen(true);
+            }}
+          >
+            <Gauge className="h-3.5 w-3.5" />
+            Update Odo
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setPucDateInput(v?.puc_expiry_date ?? getTodayIST());
+              setPucNumInput(v?.puc_number ?? "");
+              setPucModalOpen(true);
+            }}
+          >
+            Update PUC
+          </Button>
           <Button size="sm" variant="outline" onClick={openEditVehicle}>
             <Pencil className="h-3.5 w-3.5" />
             Edit Vehicle
@@ -496,6 +540,109 @@ export default function VehicleDetailPage() {
             </CardHeader>
             <CardContent className="text-xs text-[var(--muted-foreground)]">
               Total KMs &divide; Total Litres (tank-to-tank)
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {detail && (
+        <div className="grid gap-3 md:grid-cols-2">
+          <Card>
+            <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="space-y-0.5">
+                <p className="text-[11px] font-medium text-[var(--muted-foreground)]">Odometer &amp; PUC Status</p>
+                <p>
+                  Recorded:{" "}
+                  <strong className="font-mono-num">{detail.live_odometer.toLocaleString("en-IN")} km</strong>
+                  {detail.effective_odometer_date ? ` (${formatDateIN(detail.effective_odometer_date)})` : ""}
+                  {detail.km_per_day ? ` • ~${detail.km_per_day} km/day` : ""}
+                </p>
+                {detail.is_odometer_stale && detail.estimated_odometer_today && (
+                  <p className="text-amber-400">
+                    Est. today: ~{Math.round(detail.estimated_odometer_today).toLocaleString("en-IN")} km (reading is &gt;14d old)
+                  </p>
+                )}
+                <p className="text-[var(--muted-foreground)]">
+                  PUC Expiry:{" "}
+                  {v?.puc_expiry_date ? (
+                    <span className="font-mono-num text-[var(--foreground)]">
+                      {formatDateIN(v.puc_expiry_date)}
+                      {v.puc_number ? ` (#${v.puc_number})` : ""}
+                    </span>
+                  ) : (
+                    "Not set"
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setOdoInput(String(detail.live_odometer));
+                    setOdoDateInput(getTodayIST());
+                    setOdoModalOpen(true);
+                  }}
+                >
+                  + Odo
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setPucDateInput(v?.puc_expiry_date ?? getTodayIST());
+                    setPucNumInput(v?.puc_number ?? "");
+                    setPucModalOpen(true);
+                  }}
+                >
+                  PUC
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              {detail.linked_insurance ? (
+                <>
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                      <span className="font-semibold">{detail.linked_insurance.policy_name}</span>
+                      <Badge variant={detail.linked_insurance.days_left <= 30 ? "rose" : detail.linked_insurance.days_left <= 90 ? "amber" : "emerald"}>
+                        {detail.linked_insurance.days_left < 0
+                          ? `Expired ${Math.abs(detail.linked_insurance.days_left)}d ago`
+                          : `${detail.linked_insurance.days_left}d left`}
+                      </Badge>
+                    </div>
+                    <p className="text-[var(--muted-foreground)]">
+                      {detail.linked_insurance.insurer}
+                      {detail.linked_insurance.policy_number ? ` • #${detail.linked_insurance.policy_number}` : ""}
+                      {" • "}Expires {formatDateIN(detail.linked_insurance.expiry_date)}
+                    </p>
+                    <p className={cn("text-[var(--muted-foreground)]", blur)}>
+                      IDV: {formatINR(detail.linked_insurance.sum_insured)} • Premium: {formatINR(detail.linked_insurance.premium_amount)}
+                      {detail.linked_insurance.ncb_pct !== null ? ` • NCB ${detail.linked_insurance.ncb_pct}%` : ""}
+                    </p>
+                  </div>
+                  <Link href="/insurance">
+                    <Button size="sm" variant="outline">Manage</Button>
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <div className="space-y-0.5">
+                    <p className="font-medium flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+                      Motor Insurance
+                    </p>
+                    <p className="text-[var(--muted-foreground)]">No motor policy linked to this vehicle yet.</p>
+                  </div>
+                  <Link href="/insurance">
+                    <Button size="sm" variant="outline">Link Policy</Button>
+                  </Link>
+                </>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -883,6 +1030,69 @@ export default function VehicleDetailPage() {
 
       {tab === "maintenance" && (
         <div className="space-y-4">
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-2">
+              <div>
+                <CardTitle className="text-sm">Predictive Service Interval Rules</CardTitle>
+                <CardDescription>
+                  Tracks time OR estimated km (~{detail?.km_per_day ?? "—"} km/day) — whichever triggers first
+                </CardDescription>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => setRuleModalOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                Add Rule
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              {(detail?.service_predictions ?? []).length === 0 ? (
+                <p className="text-[var(--muted-foreground)]">
+                  No service interval rules configured yet. Add rules (e.g. Engine Oil every 10,000 km or 12 months) to get predictive alerts.
+                </p>
+              ) : (
+                <div className="grid gap-2 md:grid-cols-2">
+                  {(detail?.service_predictions ?? []).map((p) => (
+                    <div
+                      key={p.rule_id}
+                      className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 p-2.5"
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold">{p.label}</span>
+                          <Badge
+                            variant={
+                              p.severity === "OVERDUE"
+                                ? "rose"
+                                : p.severity === "DUE_SOON"
+                                  ? "amber"
+                                  : p.severity === "UPCOMING"
+                                    ? "emerald"
+                                    : "outline"
+                            }
+                          >
+                            {p.severity.replace(/_/g, " ")}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] text-[var(--muted-foreground)]">{p.explanation}</p>
+                      </div>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-6 w-6 shrink-0 text-rose-400"
+                        onClick={async () => {
+                          await deleteVehicleServiceRule(vehicleId, p.rule_id);
+                          await load();
+                        }}
+                        aria-label="Delete service rule"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
           <Card className={editingSvcId !== null ? "border-emerald-500/50 bg-emerald-500/5" : undefined}>
             <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
               <div>
@@ -1549,6 +1759,206 @@ export default function VehicleDetailPage() {
                 Delete
               </Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {odoModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-semibold">Update Current Odometer</h2>
+              <button type="button" onClick={() => setOdoModalOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await updateVehicleOdometer(vehicleId, {
+                  odometer: Number(odoInput),
+                  updated_at: odoDateInput,
+                });
+                setOdoModalOpen(false);
+                await load();
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">Odometer Reading (km)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  inputMode="decimal"
+                  required
+                  value={odoInput}
+                  onChange={(e) => setOdoInput(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">Reading Date</label>
+                <input
+                  type="date"
+                  required
+                  value={odoDateInput}
+                  onChange={(e) => setOdoDateInput(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setOdoModalOpen(false)}>Cancel</Button>
+                <Button type="submit">Save Odometer</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {pucModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-semibold">Update PUC Details</h2>
+              <button type="button" onClick={() => setPucModalOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await updateVehiclePuc(vehicleId, {
+                  puc_expiry_date: pucDateInput,
+                  puc_number: pucNumInput.trim() || null,
+                });
+                setPucModalOpen(false);
+                await load();
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">PUC Expiry Date</label>
+                <input
+                  type="date"
+                  required
+                  value={pucDateInput}
+                  onChange={(e) => setPucDateInput(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">PUC Certificate # (Optional)</label>
+                <input
+                  value={pucNumInput}
+                  onChange={(e) => setPucNumInput(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setPucModalOpen(false)}>Cancel</Button>
+                <Button type="submit">Save PUC</Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {ruleModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-semibold">Add Service Interval Rule</h2>
+              <button type="button" onClick={() => setRuleModalOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await createVehicleServiceRule(vehicleId, {
+                  component_key: ruleForm.component_key,
+                  label: ruleForm.label.trim() || ruleForm.component_key,
+                  interval_km: ruleForm.interval_km ? Number(ruleForm.interval_km) : null,
+                  interval_months: ruleForm.interval_months ? Number(ruleForm.interval_months) : null,
+                  alert_days_before: Number(ruleForm.alert_days_before || 90),
+                  alert_km_before: Number(ruleForm.alert_km_before || 1000),
+                  is_active: true,
+                });
+                setRuleModalOpen(false);
+                await load();
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">Component</label>
+                <select
+                  value={ruleForm.component_key}
+                  onChange={(e) => {
+                    const opt = componentOptions.find((o) => o.key === e.target.value);
+                    setRuleForm({
+                      ...ruleForm,
+                      component_key: e.target.value,
+                      label: opt?.label ?? e.target.value,
+                    });
+                  }}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5"
+                >
+                  {componentOptions
+                    .filter((o) => o.key !== "")
+                    .map((o) => (
+                      <option key={o.key} value={o.key}>
+                        {o.label}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block mb-1 text-[var(--muted-foreground)]">Interval (km)</label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={ruleForm.interval_km}
+                    onChange={(e) => setRuleForm({ ...ruleForm, interval_km: e.target.value })}
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block mb-1 text-[var(--muted-foreground)]">Interval (months)</label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={ruleForm.interval_months}
+                    onChange={(e) => setRuleForm({ ...ruleForm, interval_months: e.target.value })}
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block mb-1 text-[var(--muted-foreground)]">Alert Lead (days)</label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={ruleForm.alert_days_before}
+                    onChange={(e) => setRuleForm({ ...ruleForm, alert_days_before: e.target.value })}
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block mb-1 text-[var(--muted-foreground)]">Alert Lead (km)</label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={ruleForm.alert_km_before}
+                    onChange={(e) => setRuleForm({ ...ruleForm, alert_km_before: e.target.value })}
+                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setRuleModalOpen(false)}>Cancel</Button>
+                <Button type="submit">Add Rule</Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

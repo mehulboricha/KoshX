@@ -85,6 +85,11 @@
   user-select: none;
 }
 
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

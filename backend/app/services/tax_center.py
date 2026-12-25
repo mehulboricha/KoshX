@@ -148,7 +148,12 @@ def _extract_idcw_gross_amounts(ltx: list[LedgerTx]) -> dict[int, float]:
             gross_by_tx[t.tx_id] = round(chosen, 2)
         elif tp == "REVERSAL":
             units_held += t.units
-        elif tp in INFLOW_TYPES or tp == "SPLIT":
+        elif tp == "SPLIT":
+            if abs(t.units) > 0:
+                units_held += abs(t.units)
+            elif t.nav_or_price > 0:
+                units_held *= t.nav_or_price
+        elif tp in INFLOW_TYPES:
             units_held += abs(t.units)
         elif tp in OUTFLOW_TYPES:
             units_held -= abs(t.units)
@@ -178,6 +183,7 @@ DEFAULT_FY_TAX_RULES: dict[str, dict[str, Any]] = {
         "ltcg_exemption_limit": 100000,
         "stcg_equity_rate": 0.15,
         "ltcg_equity_rate": 0.10,
+        "pre_jul23_non_eq_ltcg_rate": 0.20,
         "cess_rate": 0.04,
         "new_regime": {
             "standard_deduction": 50000,
@@ -212,6 +218,7 @@ DEFAULT_FY_TAX_RULES: dict[str, dict[str, Any]] = {
         "pre_jul23_stcg_equity_rate": 0.15,
         "ltcg_equity_rate": 0.125,
         "pre_jul23_ltcg_equity_rate": 0.10,
+        "pre_jul23_non_eq_ltcg_rate": 0.20,
         "cess_rate": 0.04,
         "new_regime": {
             "standard_deduction": 75000,
@@ -392,7 +399,8 @@ def _calculate_regime_liability(
     other_income: float,
     non_eq_stcg: float,
     non_eq_ltcg: float,
-    eq_stcg_net: float,
+    non_eq_ltcg_pre_jul23: float = 0.0,
+    eq_stcg_net: float = 0.0,
     eq_stcg_pre_jul23_net: float,
     eq_ltcg_net: float,
     eq_ltcg_pre_jul23_net: float,
@@ -437,16 +445,20 @@ def _calculate_regime_liability(
     rem_eq_ltcg = max(0.0, eq_ltcg_net)
     rem_eq_ltcg_pre = max(0.0, eq_ltcg_pre_jul23_net)
     rem_non_eq_ltcg = max(0.0, non_eq_ltcg)
+    rem_non_eq_ltcg_pre = max(0.0, non_eq_ltcg_pre_jul23)
 
     # Shift unused basic exemption to highest-rate special CG first
     shift_used_total = 0.0
     if unused_exemption > 0:
-        for amt_attr in ("stcg", "stcg_pre", "ltcg", "ltcg_pre", "non_eq_ltcg"):
+        for amt_attr in ("stcg", "non_eq_ltcg_pre", "stcg_pre", "ltcg", "non_eq_ltcg", "ltcg_pre"):
             if unused_exemption <= 0:
                 break
             if amt_attr == "stcg":
                 u = min(rem_eq_stcg, unused_exemption)
                 rem_eq_stcg -= u
+            elif amt_attr == "non_eq_ltcg_pre":
+                u = min(rem_non_eq_ltcg_pre, unused_exemption)
+                rem_non_eq_ltcg_pre -= u
             elif amt_attr == "stcg_pre":
                 u = min(rem_eq_stcg_pre, unused_exemption)
                 rem_eq_stcg_pre -= u
@@ -467,6 +479,7 @@ def _calculate_regime_liability(
     stcg_pre_rate = float(rules.get("pre_jul23_stcg_equity_rate", stcg_rate))
     ltcg_rate = float(rules.get("ltcg_equity_rate", 0.125))
     ltcg_pre_rate = float(rules.get("pre_jul23_ltcg_equity_rate", ltcg_rate))
+    non_eq_ltcg_pre_rate = float(rules.get("pre_jul23_non_eq_ltcg_rate", 0.20))
     ltcg_exemption = float(rules.get("ltcg_exemption_limit", 125000))
 
     stcg_tax = (rem_eq_stcg * stcg_rate) + (rem_eq_stcg_pre * stcg_pre_rate)
@@ -480,7 +493,7 @@ def _calculate_regime_liability(
     else:
         ltcg_tax = 0.0
 
-    non_eq_ltcg_tax = rem_non_eq_ltcg * ltcg_rate
+    non_eq_ltcg_tax = (rem_non_eq_ltcg * ltcg_rate) + (rem_non_eq_ltcg_pre * non_eq_ltcg_pre_rate)
     cg_tax = stcg_tax + ltcg_tax + non_eq_ltcg_tax
 
     # Sec 87A Rebate (not available to HUF)
@@ -492,7 +505,7 @@ def _calculate_regime_liability(
         normal_taxable
         + max(0.0, eq_stcg_net + eq_stcg_pre_jul23_net)
         + max(0.0, eq_ltcg_net + eq_ltcg_pre_jul23_net)
-        + max(0.0, non_eq_ltcg)
+        + max(0.0, non_eq_ltcg + non_eq_ltcg_pre_jul23)
     )
     rebate = 0.0
     if holder_type.upper() != "HUF":
@@ -585,6 +598,7 @@ async def compute_holder_tax_summary(
     eq_ltcg_pre_jul23 = 0.0
     non_eq_stcg = 0.0
     non_eq_ltcg = 0.0
+    non_eq_ltcg_pre_jul23 = 0.0
     idcw_income = 0.0
     sgb_interest = 0.0
     sgb_exempt_gain = 0.0
@@ -592,9 +606,15 @@ async def compute_holder_tax_summary(
     for (_aid, _folio), (asset, ltx) in buckets.items():
         if asset.asset_class == "SGB":
             meta = asset.metadata_json or {}
-            # Coupon interest on SGB tranches held during FY
+            # Run FIFO first so sold/redeemed tranches stop accruing taxable coupon interest on exit
+            fifo_sgb = run_fifo(ltx, as_of_date=fy_end, ltcg_months=12)
+            sold_by_buy_tx: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+            for r in fifo_sgb.realized_lots:
+                sold_by_buy_tx[r.buy_tx_id].append((r.sell_date, r.units))
+
+            # Coupon interest on SGB tranches actually held on each payout date
             for t in ltx:
-                if t.tx_type.upper() in {"BUY", "PURCHASE", "OPENING_BALANCE"}:
+                if t.tx_type.upper() in {"BUY", "PURCHASE", "OPENING_BALANCE"} and t.units > 0:
                     issue_dt = date.fromisoformat(meta["issue_date"]) if meta.get("issue_date") else t.date
                     issue_px = Decimal(str(meta.get("issue_price", t.nav_or_price)))
                     tranche = SgbTranche(
@@ -607,12 +627,15 @@ async def compute_holder_tax_summary(
                         interest_freq=str(meta.get("interest_freq", "SEMI_ANNUAL")),
                         first_interest=Decimal(str(meta.get("first_interest", "0"))),
                     )
+                    exits = sold_by_buy_tx.get(t.tx_id, [])
                     for ev in generate_sgb_interest_events(tranche, min(fy_end, as_of)):
                         if fy_start <= ev.date <= fy_end:
-                            sgb_interest += float(ev.amount)
+                            sold_units = sum((u for s_dt, u in exits if s_dt <= ev.date), Decimal("0"))
+                            held_units = max(Decimal("0"), t.units - sold_units)
+                            if held_units > Decimal("0"):
+                                sgb_interest += float(ev.amount * (held_units / t.units))
 
             # Sec 47(viic): SGB maturity / RBI premature redemption is 100% exempt; secondary SELL is taxable
-            fifo_sgb = run_fifo(ltx, as_of_date=fy_end, ltcg_months=12)
             for r in fifo_sgb.realized_lots:
                 if not (fy_start <= r.sell_date <= fy_end):
                     continue
@@ -621,7 +644,10 @@ async def compute_holder_tax_summary(
                 else:
                     ltcg_flag = is_ltcg_eligible(r.buy_date, r.sell_date, 36 if r.sell_date < JUL23_2024 else 24)
                     if ltcg_flag:
-                        non_eq_ltcg += float(r.gain)
+                        if r.sell_date < JUL23_2024:
+                            non_eq_ltcg_pre_jul23 += float(r.gain)
+                        else:
+                            non_eq_ltcg += float(r.gain)
                     else:
                         non_eq_stcg += float(r.gain)
             continue
@@ -658,16 +684,22 @@ async def compute_holder_tax_summary(
                         eq_stcg += gain
             elif is_listed_gold_etf:
                 if r.is_ltcg:
-                    non_eq_ltcg += gain
+                    if r.sell_date < JUL23_2024:
+                        non_eq_ltcg_pre_jul23 += gain
+                    else:
+                        non_eq_ltcg += gain
                 else:
                     non_eq_stcg += gain
             else:
                 if _is_non_equity_mf_ltcg(asset, r.buy_date, r.sell_date):
-                    non_eq_ltcg += gain
+                    if r.sell_date < JUL23_2024:
+                        non_eq_ltcg_pre_jul23 += gain
+                    else:
+                        non_eq_ltcg += gain
                 else:
                     non_eq_stcg += gain
 
-    # 2. FD interest accrued during [fy_start, min(fy_end, today)]
+    # 2. FD interest accrued during [fy_start, min(fy_end, today, closed_date)]
     fd_interest = 0.0
     fds = (await db.execute(select(FixedDeposit).where(FixedDeposit.holder_id == holder_id))).scalars().all()
     prev_day = date.fromordinal(fy_start.toordinal() - 1)
@@ -675,15 +707,20 @@ async def compute_holder_tax_summary(
     for fd in fds:
         if fd.start_date > cap_end:
             continue
+        if fd.is_closed and fd.closed_date is not None and fd.closed_date < fy_start:
+            continue
+        fd_cap_end = min(cap_end, fd.closed_date) if (fd.is_closed and fd.closed_date is not None) else cap_end
+        if fd_cap_end < fy_start:
+            continue
         v_end = evaluate_fd(
-            fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, cap_end,
+            fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, fd_cap_end,
             fd.compounding_freq, fd.payout_type, fd.fd_type, fd.monthly_installment,
-            is_closed=fd.is_closed, closed_date=fd.closed_date, periodic_payout=fd.periodic_payout,
+            is_closed=False, closed_date=None, periodic_payout=fd.periodic_payout,
         )
         v_start = evaluate_fd(
             fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, prev_day,
             fd.compounding_freq, fd.payout_type, fd.fd_type, fd.monthly_installment,
-            is_closed=fd.is_closed, closed_date=fd.closed_date, periodic_payout=fd.periodic_payout,
+            is_closed=False, closed_date=None, periodic_payout=fd.periodic_payout,
         )
         fd_interest += max(0.0, float(v_end.accrued_interest - v_start.accrued_interest))
 
@@ -773,9 +810,15 @@ async def compute_holder_tax_summary(
         net_rental_new = max(0.0, raw_hp)
         net_rental_old = max(-200000.0, raw_hp)
 
-    # Capital loss set-off
+    # Capital loss set-off (beneficial order: slab-rate STCG first, then 20%/15% STCG)
     stcl_pool = m_vals["bf_stcl"] + max(0.0, -eq_stcg) + max(0.0, -eq_stcg_pre_jul23) + max(0.0, -non_eq_stcg)
-    ltcl_pool = m_vals["bf_ltcl"] + max(0.0, -eq_ltcg) + max(0.0, -eq_ltcg_pre_jul23) + max(0.0, -non_eq_ltcg)
+    ltcl_pool = (
+        m_vals["bf_ltcl"]
+        + max(0.0, -eq_ltcg)
+        + max(0.0, -eq_ltcg_pre_jul23)
+        + max(0.0, -non_eq_ltcg)
+        + max(0.0, -non_eq_ltcg_pre_jul23)
+    )
 
     def _absorb(gain: float, pool: float) -> tuple[float, float]:
         if gain <= 0 or pool <= 0:
@@ -783,12 +826,13 @@ async def compute_holder_tax_summary(
         used = min(gain, pool)
         return gain - used, pool - used
 
+    net_non_eq_stcg, stcl_pool = _absorb(non_eq_stcg, stcl_pool)
     net_eq_stcg, stcl_pool = _absorb(eq_stcg, stcl_pool)
     net_eq_stcg_pre, stcl_pool = _absorb(eq_stcg_pre_jul23, stcl_pool)
-    net_non_eq_stcg, stcl_pool = _absorb(non_eq_stcg, stcl_pool)
-    net_eq_ltcg, ltcg_rem = _absorb(eq_ltcg, ltcl_pool + stcl_pool)
-    net_eq_ltcg_pre, ltcg_rem = _absorb(eq_ltcg_pre_jul23, ltcg_rem)
-    net_non_eq_ltcg, _ = _absorb(non_eq_ltcg, ltcg_rem)
+    net_non_eq_ltcg_pre, ltcg_rem = _absorb(non_eq_ltcg_pre_jul23, ltcl_pool + stcl_pool)
+    net_eq_ltcg, ltcg_rem = _absorb(eq_ltcg, ltcg_rem)
+    net_non_eq_ltcg, ltcg_rem = _absorb(non_eq_ltcg, ltcg_rem)
+    net_eq_ltcg_pre, _ = _absorb(eq_ltcg_pre_jul23, ltcg_rem)
 
     deductions_old = (
         min(150000.0, m_vals["deduction_80c"])
@@ -813,6 +857,7 @@ async def compute_holder_tax_summary(
         other_income=eff_other,
         non_eq_stcg=net_non_eq_stcg,
         non_eq_ltcg=net_non_eq_ltcg,
+        non_eq_ltcg_pre_jul23=net_non_eq_ltcg_pre,
         eq_stcg_net=net_eq_stcg,
         eq_stcg_pre_jul23_net=net_eq_stcg_pre,
         eq_ltcg_net=net_eq_ltcg,
@@ -835,6 +880,7 @@ async def compute_holder_tax_summary(
         other_income=eff_other,
         non_eq_stcg=net_non_eq_stcg,
         non_eq_ltcg=net_non_eq_ltcg,
+        non_eq_ltcg_pre_jul23=net_non_eq_ltcg_pre,
         eq_stcg_net=net_eq_stcg,
         eq_stcg_pre_jul23_net=net_eq_stcg_pre,
         eq_ltcg_net=net_eq_ltcg,
@@ -908,7 +954,7 @@ async def compute_holder_tax_summary(
             "equity_stcg": round(eq_stcg + eq_stcg_pre_jul23, 2),
             "equity_ltcg": round(eq_ltcg + eq_ltcg_pre_jul23, 2),
             "non_equity_stcg": round(non_eq_stcg, 2),
-            "non_equity_ltcg": round(non_eq_ltcg, 2),
+            "non_equity_ltcg": round(non_eq_ltcg + non_eq_ltcg_pre_jul23, 2),
             "idcw_income": round(idcw_income, 2),
             "sgb_interest": round(sgb_interest, 2),
             "sgb_exempt_gain": round(sgb_exempt_gain, 2),

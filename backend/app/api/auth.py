@@ -17,6 +17,7 @@ from app.services.auth import (
     SESSION_TTL_SECONDS,
     auth_rate_limiter,
     build_otpauth_uri,
+    cookie_secure_for_request,
     create_2fa_challenge_token,
     create_user_session_token,
     extract_client_ip,
@@ -107,12 +108,13 @@ def _user_out(user: User, *, pin_enabled: bool = False) -> dict[str, Any]:
     }
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
+def _set_session_cookie(response: Response, token: str, request: Request | None = None) -> None:
     response.set_cookie(
         SESSION_COOKIE_NAME,
         token,
         httponly=True,
         samesite="lax",
+        secure=cookie_secure_for_request(request),
         path="/",
         max_age=SESSION_TTL_SECONDS,
     )
@@ -169,7 +171,7 @@ async def initial_admin_setup(
 
     secret = await get_or_create_session_secret(db)
     token = create_user_session_token(user, secret)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return {"authenticated": True, "user": _user_out(user)}
 
 
@@ -247,7 +249,7 @@ async def login(
     )
     await db.commit()
     token = create_user_session_token(user, secret)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     pin_enabled = await _is_user_pin_enabled(db, user.id)
     return {"authenticated": True, "requires_2fa": False, "user": _user_out(user, pin_enabled=pin_enabled)}
 
@@ -313,7 +315,7 @@ async def verify_login_2fa(
     )
     await db.commit()
     token = create_user_session_token(user, secret)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     pin_enabled = await _is_user_pin_enabled(db, user.id)
     return {"authenticated": True, "user": _user_out(user, pin_enabled=pin_enabled)}
 
@@ -366,7 +368,7 @@ async def change_password(
     secret = await get_or_create_session_secret(db)
     imp_id = getattr(request.state, "impersonator_id", None)
     token = create_user_session_token(current_user, secret, impersonator_id=imp_id)
-    _set_session_cookie(response, token)
+    _set_session_cookie(response, token, request)
     return {"updated": True, "message": "Password changed cleanly."}
 
 

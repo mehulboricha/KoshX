@@ -8,6 +8,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from fastapi import Request, Response
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,24 +19,67 @@ from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
-_MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any]]] = OrderedDict()
+# (bind_id, namespace, user_id, param_hash) -> (epoch_token, data_dict, json_bytes, etag)
+_MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any], bytes, str]] = OrderedDict()
 _MEM_EPOCHS: dict[tuple[int, str], int] = {}
+_INFLIGHT_LOCKS: dict[tuple[int, str, int | None, str], asyncio.Lock] = {}
 _MAX_MEM_ENTRIES = 512
+
+EP_KEY_PREFIX = "rcache:"
+EPOCH_SETTING_KEY = "perf_cache_epochs"
+RESPONSE_CACHE_SCHEMA_VERSION = "v3"
+
+_NAMESPACE_DOMAIN: dict[str, str] = {
+    "dashboard_summary": "portfolio",
+    "pan_timeline": "portfolio",
+    "fy_snapshots": "portfolio",
+    "mf_holdings": "portfolio",
+    "mf_deep_dive": "portfolio",
+    "ltcg_harvesting": "portfolio",
+    "gold_summary": "portfolio",
+    "bank_accounts": "portfolio",
+    "fixed_deposits": "portfolio",
+    "ppf_epf": "portfolio",
+    "nps_summary": "portfolio",
+    "loans": "portfolio",
+    "goals": "portfolio",
+    "nominees": "portfolio",
+    "tax_summary": "tax",
+    "capital_gains_matrix": "tax",
+    "action_center": "alerts",
+    "mf_research_filters": "research",
+}
+
+
+def domain_for_namespace(namespace: str) -> str:
+    return _NAMESPACE_DOMAIN.get(namespace, "portfolio")
+
+
+def domains_for_mutation_path(path: str) -> tuple[str, ...]:
+    if path.startswith("/api/action-center"):
+        return ("alerts",)
+    if path.startswith("/api/tax"):
+        return ("tax", "alerts")
+    if path.startswith("/api/credit-cards"):
+        return ("credit_cards", "alerts")
+    if path.startswith("/api/vehicles"):
+        return ("vehicles", "alerts")
+    if path.startswith("/api/insurance"):
+        return ("insurance", "vehicles", "alerts")
+    if path.startswith("/api/mf-research"):
+        return ("research",)
+    return ("portfolio", "tax", "alerts")
 
 
 def _mem_cache_set(
     key: tuple[int, str, int | None, str],
-    value: tuple[str, dict[str, Any]],
+    value: tuple[str, dict[str, Any], bytes, str],
 ) -> None:
     if key in _MEM_CACHE:
         _MEM_CACHE.move_to_end(key)
     _MEM_CACHE[key] = value
     while len(_MEM_CACHE) > _MAX_MEM_ENTRIES:
         _MEM_CACHE.popitem(last=False)
-
-EP_KEY_PREFIX = "rcache:"
-EPOCH_SETTING_KEY = "perf_cache_epochs"
-RESPONSE_CACHE_SCHEMA_VERSION = "v2"
 
 
 def _bind_id(db: AsyncSession) -> int:
@@ -53,6 +97,10 @@ def _param_hash(params: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _serialize_payload(data: dict[str, Any]) -> bytes:
+    return json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
+
+
 async def _load_epochs_from_db(db: AsyncSession) -> dict[str, int]:
     row = await db.get(ResponseCacheEntry, EPOCH_SETTING_KEY)
     if not row or not isinstance(row.value_json, dict):
@@ -60,21 +108,28 @@ async def _load_epochs_from_db(db: AsyncSession) -> dict[str, int]:
     return {str(k): int(v) for k, v in row.value_json.items() if isinstance(v, (int, float))}
 
 
-async def get_effective_epoch(db: AsyncSession, user_id: int | None) -> str:
+async def get_effective_epoch(
+    db: AsyncSession,
+    user_id: int | None,
+    domain: str = "portfolio",
+) -> str:
     bid = _bind_id(db)
     ukey = f"u{user_id}" if user_id is not None else "anon"
-    # Fast path from in-memory map if seeded for this DB bind
+    dkey = f"u{user_id}:{domain}" if user_id is not None else f"anon:{domain}"
     g_cached = _MEM_EPOCHS.get((bid, "global"))
     u_cached = _MEM_EPOCHS.get((bid, ukey))
-    if g_cached is not None and u_cached is not None:
-        return f"{RESPONSE_CACHE_SCHEMA_VERSION}:{today_ist().isoformat()}:g{g_cached}:{ukey}={u_cached}"
+    d_cached = _MEM_EPOCHS.get((bid, dkey))
+    if g_cached is not None and u_cached is not None and d_cached is not None:
+        return f"{RESPONSE_CACHE_SCHEMA_VERSION}:{today_ist().isoformat()}:g{g_cached}:{ukey}={u_cached}:{domain}={d_cached}"
 
     epochs = await _load_epochs_from_db(db)
     g_val = int(epochs.get("global", 0))
     u_val = int(epochs.get(ukey, 0))
+    d_val = int(epochs.get(dkey, 0))
     _MEM_EPOCHS[(bid, "global")] = g_val
     _MEM_EPOCHS[(bid, ukey)] = u_val
-    return f"{RESPONSE_CACHE_SCHEMA_VERSION}:{today_ist().isoformat()}:g{g_val}:{ukey}={u_val}"
+    _MEM_EPOCHS[(bid, dkey)] = d_val
+    return f"{RESPONSE_CACHE_SCHEMA_VERSION}:{today_ist().isoformat()}:g{g_val}:{ukey}={u_val}:{domain}={d_val}"
 
 
 async def invalidate_response_cache(
@@ -82,11 +137,14 @@ async def invalidate_response_cache(
     *,
     user_id: int | None = None,
     global_scope: bool = False,
+    domains: tuple[str, ...] | list[str] | None = None,
     commit: bool = True,
 ) -> None:
     """
-    Bump in-memory (and optional DB-backed) cache epochs so any subsequent read recomputes cleanly.
+    Bump in-memory and DB-backed cache epochs so subsequent reads recompute cleanly.
+    When `domains` is specified for a user-scoped mutation, only those domain namespaces are bumped.
     """
+    target_domains = tuple(domains) if domains else None
     if db is not None:
         bid = _bind_id(db)
         epochs = await _load_epochs_from_db(db)
@@ -99,12 +157,23 @@ async def invalidate_response_cache(
                     _MEM_CACHE.pop(k, None)
         else:
             ukey = f"u{user_id}"
-            new_u = int(epochs.get(ukey, 0)) + 1
-            epochs[ukey] = new_u
-            _MEM_EPOCHS[(bid, ukey)] = new_u
-            for k in list(_MEM_CACHE.keys()):
-                if k[0] == bid and k[2] in (user_id, None):
-                    _MEM_CACHE.pop(k, None)
+            if target_domains is None:
+                new_u = int(epochs.get(ukey, 0)) + 1
+                epochs[ukey] = new_u
+                _MEM_EPOCHS[(bid, ukey)] = new_u
+                for k in list(_MEM_CACHE.keys()):
+                    if k[0] == bid and k[2] in (user_id, None):
+                        _MEM_CACHE.pop(k, None)
+            else:
+                dom_set = set(target_domains)
+                for dom in dom_set:
+                    dkey = f"u{user_id}:{dom}"
+                    new_d = int(epochs.get(dkey, 0)) + 1
+                    epochs[dkey] = new_d
+                    _MEM_EPOCHS[(bid, dkey)] = new_d
+                for k in list(_MEM_CACHE.keys()):
+                    if k[0] == bid and k[2] in (user_id, None) and domain_for_namespace(k[1]) in dom_set:
+                        _MEM_CACHE.pop(k, None)
 
         row = await db.get(ResponseCacheEntry, EPOCH_SETTING_KEY)
         if row:
@@ -117,7 +186,7 @@ async def invalidate_response_cache(
             await db.flush()
     else:
         for (bid, scope_key), val in list(_MEM_EPOCHS.items()):
-            if global_scope or user_id is None or scope_key == f"u{user_id}":
+            if global_scope or user_id is None or scope_key == f"u{user_id}" or scope_key.startswith(f"u{user_id}:"):
                 _MEM_EPOCHS[(bid, scope_key)] = val + 1
         _MEM_CACHE.clear()
 
@@ -137,6 +206,76 @@ async def clear_persisted_response_cache(db: AsyncSession, user_id: int | None =
                 _MEM_CACHE.pop(k, None)
 
 
+def _get_singleflight_lock(mem_key: tuple[int, str, int | None, str]) -> asyncio.Lock:
+    lock = _INFLIGHT_LOCKS.get(mem_key)
+    if lock is None:
+        if len(_INFLIGHT_LOCKS) > 512:
+            _INFLIGHT_LOCKS.clear()
+        lock = asyncio.Lock()
+        _INFLIGHT_LOCKS[mem_key] = lock
+    return lock
+
+
+async def _get_or_compute_entry(
+    db: AsyncSession,
+    *,
+    namespace: str,
+    user_id: int | None,
+    params: dict[str, Any],
+    compute_fn: Callable[[], Awaitable[dict[str, Any]]],
+    persist: bool = True,
+) -> tuple[dict[str, Any], bytes, str]:
+    bid = _bind_id(db)
+    p_hash = _param_hash(params)
+    dom = domain_for_namespace(namespace)
+    epoch_token = await get_effective_epoch(db, user_id, domain=dom)
+    mem_key = (bid, namespace, user_id, p_hash)
+
+    cached = _MEM_CACHE.get(mem_key)
+    if cached is not None and cached[0] == epoch_token:
+        _MEM_CACHE.move_to_end(mem_key)
+        return cached[1], cached[2], cached[3]
+
+    # Singleflight: coalesce concurrent cache-miss recomputations for the same key
+    lock = _get_singleflight_lock(mem_key)
+    async with lock:
+        epoch_token = await get_effective_epoch(db, user_id, domain=dom)
+        cached = _MEM_CACHE.get(mem_key)
+        if cached is not None and cached[0] == epoch_token:
+            _MEM_CACHE.move_to_end(mem_key)
+            return cached[1], cached[2], cached[3]
+
+        etag = f'W/"{epoch_token}:{p_hash}"'
+        db_key = f"{EP_KEY_PREFIX}u{user_id if user_id is not None else 'all'}:{namespace}:{p_hash}"
+        if persist:
+            row = await db.get(ResponseCacheEntry, db_key)
+            if row and isinstance(row.value_json, dict) and row.value_json.get("epoch") == epoch_token:
+                data = row.value_json.get("data")
+                if isinstance(data, dict):
+                    raw_bytes = _serialize_payload(data)
+                    _mem_cache_set(mem_key, (epoch_token, data, raw_bytes, etag))
+                    return data, raw_bytes, etag
+
+        result = await compute_fn()
+        raw_bytes = _serialize_payload(result)
+        _mem_cache_set(mem_key, (epoch_token, result, raw_bytes, etag))
+
+        if persist:
+            try:
+                payload = {"epoch": epoch_token, "data": result}
+                existing = await db.get(ResponseCacheEntry, db_key)
+                if existing:
+                    existing.value_json = payload
+                else:
+                    db.add(ResponseCacheEntry(key=db_key, value_json=payload))
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                logger.debug("Response cache persist skipped for %s:%s", CACHE_SCHEMA, db_key, exc_info=True)
+
+        return result, raw_bytes, etag
+
+
 async def get_or_compute_cached(
     db: AsyncSession,
     *,
@@ -147,47 +286,61 @@ async def get_or_compute_cached(
     persist: bool = True,
 ) -> dict[str, Any]:
     """Return cached response if epoch + IST date match; otherwise compute, cache, and return."""
-    bid = _bind_id(db)
+    data, _raw_bytes, _etag = await _get_or_compute_entry(
+        db,
+        namespace=namespace,
+        user_id=user_id,
+        params=params,
+        compute_fn=compute_fn,
+        persist=persist,
+    )
+    return data
+
+
+async def serve_cached_json(
+    request: Request | None,
+    db: AsyncSession,
+    *,
+    namespace: str,
+    user_id: int | None,
+    params: dict[str, Any],
+    compute_fn: Callable[[], Awaitable[dict[str, Any]]],
+    persist: bool = True,
+) -> Response:
+    """
+    Fast HTTP responder with weak ETag / 304 Not Modified short-circuit and
+    pre-serialized JSON bytes streamed directly without FastAPI re-encoding.
+    """
     p_hash = _param_hash(params)
-    epoch_token = await get_effective_epoch(db, user_id)
-    mem_key = (bid, namespace, user_id, p_hash)
+    dom = domain_for_namespace(namespace)
+    epoch_token = await get_effective_epoch(db, user_id, domain=dom)
+    expected_etag = f'W/"{epoch_token}:{p_hash}"'
+    if request is not None:
+        inm = request.headers.get("if-none-match")
+        if inm and inm.strip() == expected_etag:
+            return Response(
+                status_code=304,
+                headers={"ETag": expected_etag, "Cache-Control": "private, no-cache"},
+            )
 
-    cached = _MEM_CACHE.get(mem_key)
-    if cached is not None and cached[0] == epoch_token:
-        _MEM_CACHE.move_to_end(mem_key)
-        return cached[1]
-
-    db_key = f"{EP_KEY_PREFIX}u{user_id if user_id is not None else 'all'}:{namespace}:{p_hash}"
-    if persist:
-        row = await db.get(ResponseCacheEntry, db_key)
-        if row and isinstance(row.value_json, dict) and row.value_json.get("epoch") == epoch_token:
-            data = row.value_json.get("data")
-            if isinstance(data, dict):
-                _mem_cache_set(mem_key, (epoch_token, data))
-                return data
-
-    result = await compute_fn()
-    _mem_cache_set(mem_key, (epoch_token, result))
-
-    if persist:
-        try:
-            payload = {"epoch": epoch_token, "data": result}
-            existing = await db.get(ResponseCacheEntry, db_key)
-            if existing:
-                existing.value_json = payload
-            else:
-                db.add(ResponseCacheEntry(key=db_key, value_json=payload))
-            await db.commit()
-        except Exception:
-            await db.rollback()
-            logger.debug("Response cache persist skipped for %s:%s", CACHE_SCHEMA, db_key, exc_info=True)
-
-    return result
+    _data, raw_bytes, etag = await _get_or_compute_entry(
+        db,
+        namespace=namespace,
+        user_id=user_id,
+        params=params,
+        compute_fn=compute_fn,
+        persist=persist,
+    )
+    return Response(
+        content=raw_bytes,
+        media_type="application/json",
+        headers={"ETag": etag, "Cache-Control": "private, no-cache"},
+    )
 
 
 async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None) -> int:
     """Pre-compute heavy dashboard/holdings/gold/tax/wealth/action-center payloads so UI loads instantly."""
-    from app.api.action_center import get_action_center
+    from app.api.action_center import _compute_action_center_uncached
     from app.api.mf_research import get_research_filters
     from app.api.wealth import get_nominee_matrix, list_loans
     from app.services.portfolio import (
@@ -277,7 +430,13 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
             await asyncio.sleep(0)
             await get_nominee_matrix(holder_id=None, current_user=u, db=db)
             await asyncio.sleep(0)
-            await get_action_center(holder_id=None, current_user=u, db=db)
+            await get_or_compute_cached(
+                db,
+                namespace="action_center",
+                user_id=uid,
+                params={"holder_id": None},
+                compute_fn=lambda u=u: _compute_action_center_uncached(None, u, db),
+            )
             await asyncio.sleep(0)
             warmed += 1
         except Exception:

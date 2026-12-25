@@ -6,6 +6,7 @@ from app.api.core import router as core_router
 from app.api.credit_cards import router as credit_cards_router
 from app.api.gold import router as gold_router
 from app.api.health import router as health_router
+from app.api.insurance import router as insurance_router
 from app.api.mf_research import router as mf_research_router
 from app.api.mutual_funds import router as mutual_funds_router
 from app.api.portfolio import router as portfolio_router
@@ -24,6 +25,7 @@ __all__ = [
     "credit_cards_router",
     "gold_router",
     "health_router",
+    "insurance_router",
     "mf_research_router",
     "mutual_funds_router",
     "portfolio_router",

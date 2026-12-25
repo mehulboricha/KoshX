@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Bell,
   Briefcase,
   Calculator,
   CalendarClock,
@@ -32,6 +33,7 @@ import {
   UserCheck,
   Users,
   Wallet,
+  WifiOff,
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/auth-context";
@@ -40,7 +42,16 @@ import { useAppTheme } from "@/components/theme-provider";
 import { CommandPalette } from "@/components/layout/command-palette";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { seedDemoData, triggerSyncAll, type JobStatusResponse } from "@/lib/api";
+import {
+  checkConnectivityNow,
+  fetchActionCenter,
+  fetchConnectivityStatus,
+  prefetchCommonRoutes,
+  seedDemoData,
+  triggerSyncAll,
+  type ConnectivityStatus,
+  type JobStatusResponse,
+} from "@/lib/api";
 import { getIndianFY } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -58,7 +69,10 @@ interface NavGroup {
 
 const NAV_GROUPS: NavGroup[] = [
   {
-    items: [{ href: "/", label: "Dashboard", icon: LayoutDashboard }],
+    items: [
+      { href: "/", label: "Dashboard", icon: LayoutDashboard },
+      { href: "/alerts", label: "Alerts", icon: Bell },
+    ],
   },
   {
     section: "Holdings",
@@ -83,6 +97,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/nominees", label: "Nominee Matrix", icon: UserCheck },
       { href: "/credit-cards", label: "Cards", icon: CreditCard },
       { href: "/vehicles", label: "Garage", icon: Car },
+      { href: "/insurance", label: "Insurance", icon: ShieldCheck },
     ],
   },
   {
@@ -141,6 +156,11 @@ export function AppShell({
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [isOffline, setIsOffline] = React.useState(false);
+  const [connectivity, setConnectivity] = React.useState<ConnectivityStatus | null>(null);
+  const [checkingWan, setCheckingWan] = React.useState(false);
+  const [lanBannerDismissed, setLanBannerDismissed] = React.useState(false);
+  const [urgentAlertCount, setUrgentAlertCount] = React.useState(0);
+  const [totalAlertCount, setTotalAlertCount] = React.useState(0);
   const [pinInput, setPinInput] = React.useState("");
   const [pinErr, setPinErr] = React.useState<string | null>(null);
   const [pinUnlocking, setPinUnlocking] = React.useState(false);
@@ -161,6 +181,55 @@ export function AppShell({
       window.removeEventListener("online", onOnline);
     };
   }, []);
+
+  React.useEffect(() => {
+    if (!authenticated || pinLocked) return;
+    prefetchCommonRoutes();
+    let cancelled = false;
+    const poll = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      try {
+        const [conn, ac] = await Promise.all([
+          fetchConnectivityStatus().catch(() => null),
+          fetchActionCenter().catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (conn) {
+          setConnectivity(conn);
+          if (conn.wan_online) setLanBannerDismissed(false);
+        }
+        if (ac) {
+          const urgent = ac.urgent_count ?? ac.count ?? 0;
+          setUrgentAlertCount(urgent);
+          setTotalAlertCount(ac.count ?? 0);
+          if (typeof navigator !== "undefined" && "setAppBadge" in navigator) {
+            const nav = navigator as Navigator & {
+              setAppBadge?: (n: number) => Promise<void>;
+              clearAppBadge?: () => Promise<void>;
+            };
+            if (urgent > 0) {
+              void nav.setAppBadge?.(urgent).catch(() => {});
+            } else {
+              void nav.clearAppBadge?.().catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // ignore polling errors
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 60_000);
+    const onVis = () => {
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [authenticated, pinLocked, pathname]);
 
   React.useEffect(() => {
     if (!authenticated || pinLocked) return;
@@ -339,7 +408,7 @@ export function AppShell({
                     key={item.href}
                     href={item.href}
                     className={cn(
-                      "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors",
+                      "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors select-none",
                       active
                         ? "bg-emerald-500/15 text-emerald-500"
                         : "text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]",
@@ -349,6 +418,18 @@ export function AppShell({
                       <Icon className="h-4 w-4 shrink-0" />
                       {item.label}
                     </span>
+                    {item.href === "/alerts" && totalAlertCount > 0 && (
+                      <span
+                        className={cn(
+                          "rounded-full px-1.5 py-0.5 text-[10px] font-mono-num font-semibold",
+                          urgentAlertCount > 0
+                            ? "bg-rose-500/20 text-rose-400"
+                            : "bg-amber-500/20 text-amber-400",
+                        )}
+                      >
+                        {totalAlertCount}
+                      </span>
+                    )}
                   </Link>
                 );
               })}
@@ -424,6 +505,24 @@ export function AppShell({
             </div>
 
             <div className="flex items-center gap-2">
+              <Link
+                href="/alerts"
+                className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors select-none"
+                title="Alerts Center"
+                aria-label="Alerts Center"
+              >
+                <Bell className="h-3.5 w-3.5" />
+                {totalAlertCount > 0 && (
+                  <span
+                    className={cn(
+                      "absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-mono-num font-bold text-white",
+                      urgentAlertCount > 0 ? "bg-rose-500" : "bg-amber-500",
+                    )}
+                  >
+                    {totalAlertCount > 99 ? "99+" : totalAlertCount}
+                  </span>
+                )}
+              </Link>
               <Button variant="outline" size="sm" onClick={() => setCmdOpen(true)} title="Quick Jump (⌘K)">
                 <Search className="h-3.5 w-3.5" />
                 <span className="hidden lg:inline text-[var(--muted-foreground)]">Quick Jump</span>
@@ -459,8 +558,46 @@ export function AppShell({
             </div>
           </div>
           {isOffline && (
-            <div className="border-t border-amber-500/40 bg-amber-500/10 px-4 py-1.5 text-center text-[11px] font-medium text-amber-400">
-              You are offline — cached pages remain viewable, but live sync and edits require a connection.
+            <div className="border-t border-rose-500/40 bg-rose-500/10 px-4 py-1.5 text-center text-[11px] font-medium text-rose-400">
+              Offline · Server Unreachable — cached pages remain viewable, but live sync and edits require a connection.
+            </div>
+          )}
+          {!isOffline && connectivity && !connectivity.wan_online && !lanBannerDismissed && (
+            <div className="border-t border-amber-500/40 bg-amber-500/10 px-4 py-1.5 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-300">
+              <span className="flex items-center gap-2">
+                <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  <strong>LAN Only · Internet Offline</strong> — local portfolio, cards, garage, insurance &amp; backups work normally
+                  {connectivity.last_successful_sync_at ? ` · Last price sync: ${connectivity.last_successful_sync_at.slice(0, 10)}` : ""}
+                </span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={checkingWan}
+                  onClick={async () => {
+                    setCheckingWan(true);
+                    try {
+                      const next = await checkConnectivityNow();
+                      setConnectivity(next);
+                      if (next.wan_online) setLanBannerDismissed(false);
+                    } finally {
+                      setCheckingWan(false);
+                    }
+                  }}
+                  className="rounded border border-amber-400/40 px-2 py-0.5 text-[10px] font-semibold hover:bg-amber-500/20"
+                >
+                  {checkingWan ? "Checking..." : "Check Internet"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLanBannerDismissed(true)}
+                  className="rounded p-0.5 hover:bg-amber-500/20"
+                  aria-label="Dismiss"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           )}
           {syncing && syncProgress && (

@@ -21,6 +21,12 @@ from app.engine.pricing import PriceSeries
 from app.engine.tax_rules import IST
 from app.models import Asset, DailyValuationCache, PriceHistory, SyncLog, Transaction
 from app.services.asset_classification import sync_mf_asset_allocations
+from app.services.connectivity import (
+    is_network_error,
+    is_wan_circuit_open,
+    mark_wan_online,
+    trip_wan_circuit,
+)
 from app.services.defaults import ensure_default_benchmarks
 
 logger = logging.getLogger(__name__)
@@ -1034,6 +1040,25 @@ async def sync_all_sources(
     now_utc = datetime.now(UTC)
 
     results: list[dict[str, Any]] = []
+    if is_wan_circuit_open() and not force:
+        for ls in [ls for ls, k, _fn in [
+            ("AMFI_MF", "MF", sync_mf_assets),
+            ("YAHOO", "YAHOO", sync_yahoo_assets),
+            ("IBJA", "IBJA", sync_ibja_gold),
+            ("NPS", "NPS", sync_nps_assets),
+        ] if k in selected]:
+            results.append({
+                "source": ls,
+                "status": "SKIPPED_OFFLINE",
+                "assets_updated": 0,
+                "prices_inserted": 0,
+                "error_message": "WAN offline (using cached local prices)",
+                "finished_at": now_utc.isoformat(),
+            })
+        if own_client:
+            await client.aclose()
+        return results
+
     try:
         runners = [
             ("AMFI_MF", "MF", sync_mf_assets),
@@ -1078,9 +1103,21 @@ async def sync_all_sources(
                 f"Syncing {log_source}...",
             )
             started = datetime.now(UTC)
-            updated, inserted, errs = await fn(db, client, progress_cb=progress_cb)
+            try:
+                updated, inserted, errs = await fn(db, client, progress_cb=progress_cb)
+                if not errs or inserted > 0:
+                    mark_wan_online()
+            except Exception as exc:
+                if is_network_error(exc):
+                    trip_wan_circuit(exc)
+                    updated, inserted, errs = 0, 0, ["WAN offline"]
+                else:
+                    raise
             finished = datetime.now(UTC)
-            status = "SUCCESS" if not errs else ("PARTIAL" if inserted > 0 else "FAILED")
+            if errs and errs == ["WAN offline"]:
+                status = "SKIPPED_OFFLINE"
+            else:
+                status = "SUCCESS" if not errs else ("PARTIAL" if inserted > 0 else "FAILED")
             err_msg = "; ".join(errs) if errs else None
             log = SyncLog(
                 source=log_source,

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -21,6 +22,7 @@ from app.api import (
     credit_cards_router,
     gold_router,
     health_router,
+    insurance_router,
     mf_research_router,
     mutual_funds_router,
     portfolio_router,
@@ -50,12 +52,17 @@ from app.database import (
     run_sqlite_optimize_sync,
 )
 from app.engine.tax_rules import IST
-from app.models.cache import AppSetting
+from app.models.cache import AppSetting, SyncLog
 from app.services.auth import ensure_default_admin_user
 from app.services.cas_importer import reconcile_misclassified_mf_assets
+from app.services.connectivity import probe_wan_connectivity
 from app.services.mf_research_svc import prewarm_mf_research_scores, sync_mf_research_catalog
 from app.services.price_sync import sync_all_sources
-from app.services.response_cache import invalidate_response_cache, prewarm_portfolio_caches
+from app.services.response_cache import (
+    domains_for_mutation_path,
+    invalidate_response_cache,
+    prewarm_portfolio_caches,
+)
 from app.services.valuation_cache import ensure_valuation_cache
 
 logger = logging.getLogger(__name__)
@@ -76,10 +83,9 @@ _CACHE_EXEMPT_MUTATION_PREFIXES = (
     "/api/auth/",
     "/api/system/auth/",
     "/api/system/preferences",
+    "/api/system/connectivity",
     "/api/mf-research/",
     "/api/sync/",
-    "/api/credit-cards",
-    "/api/vehicles",
 )
 
 _GLOBAL_INVALIDATION_PREFIXES = (
@@ -101,6 +107,22 @@ def invalidate_pin_config_cache() -> None:
 async def _nightly_price_sync_job() -> None:
     async with AsyncSessionLocal() as db:
         try:
+            conn = await probe_wan_connectivity(force=True)
+            if not conn["wan_online"]:
+                now_utc = datetime.now(UTC)
+                db.add(
+                    SyncLog(
+                        source="SCHEDULER",
+                        status="SKIPPED_OFFLINE",
+                        assets_updated=0,
+                        prices_inserted=0,
+                        error_message="WAN offline — skipped scheduled price sync",
+                        started_at=now_utc,
+                        finished_at=now_utc,
+                    )
+                )
+                await db.commit()
+                return
             await sync_all_sources(db, force=True)
             await ensure_valuation_cache(db)
             await invalidate_response_cache(db, global_scope=True)
@@ -182,6 +204,9 @@ def apply_backup_schedule(scheduler: AsyncIOScheduler | None, raw_cfg: dict | No
 async def _nightly_mf_research_prewarm_job() -> None:
     async with AsyncSessionLocal() as db:
         try:
+            conn = await probe_wan_connectivity(force=False)
+            if not conn["wan_online"]:
+                return
             await sync_mf_research_catalog(db, force=False, cooldown_hours=20)
             await prewarm_mf_research_scores(db, batch_limit=300)
         except Exception:
@@ -235,6 +260,12 @@ async def lifespan(app_instance: FastAPI):
     finally:
         if scheduler is not None:
             scheduler.shutdown(wait=False)
+        try:
+            async with engine.begin() as conn:
+                await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE);")
+                await conn.exec_driver_sql("PRAGMA cache_db.wal_checkpoint(TRUNCATE);")
+        except Exception:
+            pass
         await engine.dispose()
 
 
@@ -290,6 +321,7 @@ def create_app() -> FastAPI:
             try:
                 is_global = path.startswith(_GLOBAL_INVALIDATION_PREFIXES)
                 uid = getattr(request.state, "current_user_id", None)
+                mutated_domains = None if is_global else domains_for_mutation_path(path)
                 override = app.dependency_overrides.get(get_db)
                 if override is not None:
                     gen = override()
@@ -299,6 +331,7 @@ def create_app() -> FastAPI:
                             db_session,
                             user_id=None if is_global else uid,
                             global_scope=is_global or uid is None,
+                            domains=mutated_domains,
                         )
                     finally:
                         try:
@@ -311,6 +344,7 @@ def create_app() -> FastAPI:
                             db_session,
                             user_id=None if is_global else uid,
                             global_scope=is_global or uid is None,
+                            domains=mutated_domains,
                         )
             except Exception:
                 logger.debug("Response cache invalidation middleware skipped for %s", path, exc_info=True)
@@ -344,6 +378,7 @@ def create_app() -> FastAPI:
         tax_router,
         credit_cards_router,
         vehicles_router,
+        insurance_router,
         action_center_router,
         system_router,
     ):

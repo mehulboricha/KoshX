@@ -9,7 +9,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_holder_owned, get_current_user, require_admin
 from app.database import get_db
-from app.models import AppSetting, Asset, CasTypeRule, DailyValuationCache, Holder, PriceHistory, Transaction, User
+from app.models import (
+    AppSetting,
+    Asset,
+    CasTypeRule,
+    DailyValuationCache,
+    Holder,
+    MfCatalog,
+    PriceHistory,
+    Transaction,
+    User,
+)
 from app.schemas.core import (
     AssetCreate,
     AssetOut,
@@ -26,6 +36,7 @@ from app.schemas.core import (
     TransactionUpdate,
 )
 from app.services.asset_classification import resolve_asset_tax_bucket, sync_mf_asset_allocations
+from app.services.connectivity import is_network_error, is_wan_circuit_open, trip_wan_circuit
 from app.services.defaults import DEFAULT_TARGET_ALLOCATION, ensure_default_cas_rules
 
 router = APIRouter(tags=["core"])
@@ -277,19 +288,32 @@ async def upsert_asset_prices(
 async def search_mf_schemes(
     q: str = Query(min_length=2, max_length=80),
     _current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
-    """Search AMFI mutual fund schemes via mfapi.in."""
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get("https://api.mfapi.in/mf/search", params={"q": q})
-            resp.raise_for_status()
-            rows = resp.json()
-            return [
-                {"schemeCode": str(r.get("schemeCode")), "schemeName": str(r.get("schemeName"))}
-                for r in rows[:25]
-            ]
-    except Exception:
-        return []
+    """Search AMFI mutual fund schemes via mfapi.in, falling back to local MfCatalog when WAN is offline."""
+    if not is_wan_circuit_open():
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get("https://api.mfapi.in/mf/search", params={"q": q})
+                resp.raise_for_status()
+                rows = resp.json()
+                return [
+                    {"schemeCode": str(r.get("schemeCode")), "schemeName": str(r.get("schemeName"))}
+                    for r in rows[:25]
+                ]
+        except Exception as exc:
+            if is_network_error(exc):
+                trip_wan_circuit(exc)
+
+    like = f"%{q.strip()}%"
+    local_rows = (
+        await db.execute(
+            select(MfCatalog.scheme_code, MfCatalog.scheme_name)
+            .where(MfCatalog.scheme_name.ilike(like))
+            .limit(25)
+        )
+    ).all()
+    return [{"schemeCode": str(code), "schemeName": str(name)} for code, name in local_rows]
 
 
 @router.get("/transactions")

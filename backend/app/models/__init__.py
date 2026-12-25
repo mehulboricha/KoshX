@@ -22,6 +22,7 @@ from app.models.fixed_income import (
     PpfEpfLedger,
 )
 from app.models.holder import Holder
+from app.models.insurance import InsurancePolicy, InsuranceRenewal
 from app.models.ledger import CasTypeRule, Transaction
 from app.models.research import MfCatalog, MfWatchlist
 from app.models.tax import FyTaxRule, RecurringIncome, TaxManualIncome, TaxPaid
@@ -34,6 +35,7 @@ from app.models.vehicle import (
     Vehicle,
     VehicleAccessory,
     VehicleNote,
+    VehicleServiceRule,
     VehicleSharedReimbursement,
 )
 
@@ -56,6 +58,8 @@ __all__ = [
     "Goal",
     "GoalAllocation",
     "Holder",
+    "InsurancePolicy",
+    "InsuranceRenewal",
     "Loan",
     "LoanPrepayment",
     "LoanRateChange",
@@ -79,5 +83,6 @@ __all__ = [
     "Vehicle",
     "VehicleAccessory",
     "VehicleNote",
+    "VehicleServiceRule",
     "VehicleSharedReimbursement",
 ]

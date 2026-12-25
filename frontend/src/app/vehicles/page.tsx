@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Car, Fuel, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { Car, Fuel, Gauge, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { AppShell } from "@/components/layout/app-shell";
 import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
@@ -14,9 +14,10 @@ import {
   deleteVehicle,
   fetchVehicles,
   updateVehicle,
+  updateVehicleOdometer,
   type VehicleSummaryItem,
 } from "@/lib/api";
-import { formatINR, getTodayIST } from "@/lib/format";
+import { formatDateIN, formatINR, getTodayIST } from "@/lib/format";
 import { useUserPreferences } from "@/lib/user-prefs";
 import {
   DEFAULT_VEHICLE_COMPONENTS,
@@ -60,6 +61,9 @@ export default function VehiclesPage() {
   const [editingVehicleId, setEditingVehicleId] = React.useState<number | null>(null);
   const [vForm, setVForm] = React.useState({ ...EMPTY_VEHICLE_FORM });
   const [deleteTarget, setDeleteTarget] = React.useState<VehicleSummaryItem | null>(null);
+  const [odoTarget, setOdoTarget] = React.useState<VehicleSummaryItem | null>(null);
+  const [odoVal, setOdoVal] = React.useState("");
+  const [odoDate, setOdoDate] = React.useState(getTodayIST());
 
   const [quickOpen, setQuickOpen] = React.useState(false);
 
@@ -303,6 +307,21 @@ export default function VehiclesPage() {
                         size="icon"
                         variant="ghost"
                         className="h-6 w-6 opacity-70 hover:opacity-100"
+                        title="Update Odometer"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setOdoTarget(v);
+                          setOdoVal(String(v.live_odometer));
+                          setOdoDate(getTodayIST());
+                        }}
+                      >
+                        <Gauge className="h-3 w-3 text-sky-400" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-6 w-6 opacity-70 hover:opacity-100"
                         title="Quick Refuel"
                         onClick={(e) => openQuickRefuelFor(v.id, e)}
                       >
@@ -327,7 +346,13 @@ export default function VehiclesPage() {
                       <div className="font-mono-num font-semibold">{v.live_odometer.toLocaleString("en-IN")} km</div>
                       <div className="text-[10px] text-[var(--muted-foreground)]">
                         +{v.distance_driven.toLocaleString("en-IN")} km driven
+                        {v.km_per_day ? ` • ~${v.km_per_day} km/d` : ""}
                       </div>
+                      {v.is_odometer_stale && v.estimated_odometer_today && (
+                        <div className="text-[10px] text-amber-400">
+                          Est. today: ~{Math.round(v.estimated_odometer_today).toLocaleString("en-IN")} km
+                        </div>
+                      )}
                     </div>
                     <div className="text-right">
                       <div className="text-[10px] text-[var(--muted-foreground)]">Weighted Mileage</div>
@@ -337,6 +362,11 @@ export default function VehiclesPage() {
                       <div className="text-[10px] text-[var(--muted-foreground)]">
                         {v.fuel_count} fills &bull; {v.service_count} services
                       </div>
+                      {v.puc_expiry_date && (
+                        <div className="text-[10px] text-[var(--muted-foreground)]">
+                          PUC: {formatDateIN(v.puc_expiry_date)}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center justify-between text-[11px]">
@@ -826,6 +856,63 @@ export default function VehiclesPage() {
               </Button>
               <Button type="button" size="sm" onClick={() => setCompModalOpen(false)}>Done</Button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {odoTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-base font-semibold">Update Odometer</h2>
+              <button type="button" onClick={() => setOdoTarget(null)} className="rounded p-1 hover:bg-[var(--muted)]">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--muted-foreground)] mb-3">
+              {odoTarget.name} ({odoTarget.registration_no})
+            </p>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                await updateVehicleOdometer(odoTarget.id, {
+                  odometer: Number(odoVal),
+                  updated_at: odoDate,
+                });
+                setOdoTarget(null);
+                await load();
+              }}
+              className="space-y-3 text-xs"
+            >
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">Current Odometer (km)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  inputMode="decimal"
+                  required
+                  value={odoVal}
+                  onChange={(e) => setOdoVal(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">Reading Date</label>
+                <input
+                  type="date"
+                  required
+                  value={odoDate}
+                  onChange={(e) => setOdoDate(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <Button type="button" variant="outline" onClick={() => setOdoTarget(null)}>
+                  Cancel
+                </Button>
+                <Button type="submit">Save Odometer</Button>
+              </div>
+            </form>
           </div>
         </div>
       )}

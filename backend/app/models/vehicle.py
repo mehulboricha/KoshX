@@ -38,12 +38,21 @@ class Vehicle(TimestampMixin, Base):
     tank_capacity: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
     purchase_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     purchase_odometer: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=Decimal("0"), nullable=False)
+    current_odometer: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    current_odometer_updated_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    puc_expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    puc_number: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    rc_expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     fuel_logs: Mapped[list[FuelLog]] = relationship(back_populates="vehicle", cascade="all, delete-orphan")
     fastag_logs: Mapped[list[FastagLog]] = relationship(back_populates="vehicle", cascade="all, delete-orphan")
     service_visits: Mapped[list[ServiceVisit]] = relationship(back_populates="vehicle", cascade="all, delete-orphan")
+    service_rules: Mapped[list[VehicleServiceRule]] = relationship(
+        back_populates="vehicle",
+        cascade="all, delete-orphan",
+    )
     accessories: Mapped[list[VehicleAccessory]] = relationship(back_populates="vehicle", cascade="all, delete-orphan")
     reimbursements: Mapped[list[VehicleSharedReimbursement]] = relationship(
         back_populates="vehicle",
@@ -129,6 +138,27 @@ class ServiceLineItem(Base):
     amount: Mapped[Decimal] = mapped_column(Numeric(20, 6), nullable=False)
 
     visit: Mapped[ServiceVisit] = relationship(back_populates="line_items")
+
+
+class VehicleServiceRule(Base):
+    __tablename__ = "vehicle_service_rules"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    vehicle_id: Mapped[int] = mapped_column(
+        ForeignKey("vehicles.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    component_key: Mapped[str] = mapped_column(String(60), index=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    interval_km: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    interval_months: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    alert_days_before: Mapped[int] = mapped_column(Integer, default=90, nullable=False)
+    alert_km_before: Mapped[int] = mapped_column(Integer, default=1000, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    vehicle: Mapped[Vehicle] = relationship(back_populates="service_rules")
 
 
 class VehicleAccessory(Base):

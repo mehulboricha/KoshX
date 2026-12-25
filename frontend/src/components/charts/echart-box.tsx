@@ -41,10 +41,68 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
   const chartRef = React.useRef<echarts.ECharts | null>(null);
   const onLegendSelectChangedRef = React.useRef(onLegendSelectChanged);
   onLegendSelectChangedRef.current = onLegendSelectChanged;
+  const optionRef = React.useRef(option);
+  optionRef.current = option;
+  const pendingOptionRef = React.useRef(false);
+  const [isVisible, setIsVisible] = React.useState(false);
   const { theme } = useAppTheme();
 
   React.useEffect(() => {
-    if (!ref.current) return;
+    const el = ref.current;
+    if (!el || isVisible) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setIsVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setIsVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [isVisible]);
+
+  const applyOption = React.useCallback((instance: echarts.ECharts, opt: EChartsCoreOption) => {
+    const rawSeries = Array.isArray(opt.series)
+      ? opt.series
+      : opt.series
+        ? [opt.series]
+        : null;
+    const optimizedSeries = rawSeries
+      ? rawSeries.map((s) => {
+          if (
+            s &&
+            typeof s === "object" &&
+            (s as { type?: string }).type === "line" &&
+            !(s as { stack?: string }).stack &&
+            Array.isArray((s as { data?: unknown[] }).data) &&
+            (s as { data: unknown[] }).data.length > 250 &&
+            !(s as { sampling?: string }).sampling
+          ) {
+            return { ...s, sampling: "lttb" as const };
+          }
+          return s;
+        })
+      : undefined;
+
+    instance.setOption(
+      {
+        backgroundColor: "transparent",
+        animation: false,
+        ...opt,
+        ...(optimizedSeries ? { series: optimizedSeries } : {}),
+      },
+      { notMerge: true, lazyUpdate: true },
+    );
+  }, []);
+
+  React.useEffect(() => {
+    if (!ref.current || !isVisible) return;
     const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
     const instance = echarts.init(ref.current, theme === "dark" ? "dark" : undefined, {
       renderer: "canvas",
@@ -75,49 +133,39 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
       });
     });
     ro.observe(ref.current);
+    if (typeof document === "undefined" || !document.hidden) {
+      applyOption(instance, optionRef.current);
+      pendingOptionRef.current = false;
+    } else {
+      pendingOptionRef.current = true;
+    }
+
+    const onVisibility = () => {
+      if (!document.hidden && pendingOptionRef.current && chartRef.current) {
+        applyOption(chartRef.current, optionRef.current);
+        pendingOptionRef.current = false;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
       instance.dispose();
       chartRef.current = null;
     };
-  }, [theme]);
+  }, [theme, isVisible, applyOption]);
 
   React.useEffect(() => {
     if (!chartRef.current) return;
-    const rawSeries = Array.isArray(option.series)
-      ? option.series
-      : option.series
-        ? [option.series]
-        : null;
-    const optimizedSeries = rawSeries
-      ? rawSeries.map((s) => {
-          if (
-            s &&
-            typeof s === "object" &&
-            (s as { type?: string }).type === "line" &&
-            !(s as { stack?: string }).stack &&
-            Array.isArray((s as { data?: unknown[] }).data) &&
-            (s as { data: unknown[] }).data.length > 250 &&
-            !(s as { sampling?: string }).sampling
-          ) {
-            return { ...s, sampling: "lttb" as const };
-          }
-          return s;
-        })
-      : undefined;
-
-    chartRef.current.setOption(
-      {
-        backgroundColor: "transparent",
-        animation: false,
-        ...(option as EChartsCoreOption),
-        ...(optimizedSeries ? { series: optimizedSeries } : {}),
-      },
-      { notMerge: true, lazyUpdate: true },
-    );
-  }, [option, theme]);
+    if (typeof document !== "undefined" && document.hidden) {
+      pendingOptionRef.current = true;
+      return;
+    }
+    applyOption(chartRef.current, option);
+    pendingOptionRef.current = false;
+  }, [option, theme, applyOption]);
 
   return <div ref={ref} style={{ height }} className={className ?? "w-full"} />;
 }
