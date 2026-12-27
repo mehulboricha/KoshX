@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new Indian wealth, tax, calculator, or PWA improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the workflow gap or Indian financial/tax rule you'd like supported.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work in the UI/API? (Remember Privacy Blur, dark/light theme, and en-IN conventions!)
+    validations:
+      required: true
+  - type: checkboxes
+    id: isolation
+    attributes:
+      label: Scope check
+      options:
+        - label: If this is a non-portfolio tracker, it should stay isolated from Net Worth & Tax
+        - label: I'm willing to open a Pull Request for this

@@ -31,11 +31,19 @@ Implement the entire stack strictly matching all schemas, quantitative algorithm
 koshx/
 ├── AGENTS.md                       # Maintenance rules + full system specification & rebuild blueprint
 ├── README.md
+├── LICENSE                         # MIT License
+├── CONTRIBUTING.md                 # Contributor setup, Indian fiscal rules & PR checklist
+├── CODE_OF_CONDUCT.md              # Contributor Covenant v2.1
+├── SECURITY.md                     # Responsible disclosure & self-hosting hardening guide
 ├── .env.example
 ├── docker-compose.yml
 ├── docker-compose.ghcr.yml         # Pre-built multi-arch GHCR deployment (linux/amd64, linux/arm64)
-├── .github/workflows/
-│   └── docker-ghcr.yml             # Automated CI tests + multi-arch GHCR image build/push on main & v* tags
+├── .github/
+│   ├── dependabot.yml              # Automated pip, npm & github-actions dependency PRs
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   ├── ISSUE_TEMPLATE/             # bug_report.yml, feature_request.yml, config.yml
+│   └── workflows/
+│       └── docker-ghcr.yml         # Automated CI tests + multi-arch GHCR image build/push on main & v* tags
 ├── backend/
 │   ├── Dockerfile                  # Multi-stage: base -> test (dev/pytest/ruff) & runtime
 │   ├── pyproject.toml

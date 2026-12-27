@@ -1,5 +1,12 @@
 # KoshX — Self-Hosted Indian Family Wealth, Investment & Tax OS
 
+[![CI & GHCR](https://github.com/mehulboricha/KoshX/actions/workflows/docker-ghcr.yml/badge.svg)](https://github.com/mehulboricha/KoshX/actions/workflows/docker-ghcr.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
+[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED.svg?logo=docker&logoColor=white)](docker-compose.ghcr.yml)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg?logo=python&logoColor=white)](backend/pyproject.toml)
+[![Next.js 15](https://img.shields.io/badge/Next.js-15-000000.svg?logo=nextdotjs&logoColor=white)](frontend/package.json)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+
 KoshX is a **self-hosted, privacy-first, multi-user Progressive Web App (PWA)** designed specifically for Indian family wealth tracking, exact FIFO portfolio analytics, March 31 financial-year net worth snapshots, and Indian income tax planning.
 
 Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backend and **Next.js (App Router, TypeScript) + Tailwind CSS + Apache ECharts + TanStack Table** on the frontend, KoshX combines consumer-grade UI polish with spreadsheet-grade financial and tax accuracy.
@@ -230,3 +237,12 @@ koshx/
 ├── docker-compose.yml        # Local source-build Backend + Frontend services
 └── docker-compose.ghcr.yml   # Pre-built multi-arch GHCR Backend + Frontend deployment
 ```
+
+---
+
+## Contributing, Security & License
+
+- **Contributions & PRs:** Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before opening a Pull Request, and check open [Issues](https://github.com/mehulboricha/KoshX/issues).
+- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **Security Reporting:** Report vulnerabilities privately via [SECURITY.md](SECURITY.md) / GitHub Security Advisories.
+- **License:** Released under the [MIT License](LICENSE).
