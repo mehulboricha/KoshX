@@ -102,10 +102,8 @@ jobs:
         with:
           images: ${{ steps.meta_prep.outputs.image }}
           tags: |
-            type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push multi-arch image
@@ -118,4 +116,27 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.service }}
+
+  cleanup-ghcr:
+    name: Prune Old GHCR Image Versions
+    needs: publish-ghcr
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - koshx-backend
+          - koshx-frontend
+    steps:
+      - name: Delete old untagged and superseded GHCR versions
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: ${{ matrix.package }}
+          package-type: container
+          delete-untagged-versions: true
+          min-versions-to-keep: 1
+          ignore-versions: "^v[0-9]+"
