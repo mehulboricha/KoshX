@@ -44,6 +44,11 @@ _NAMESPACE_DOMAIN: dict[str, str] = {
     "loans": "portfolio",
     "goals": "portfolio",
     "nominees": "portfolio",
+    "insurance_list": "insurance",
+    "credit_cards_summary": "credit_cards",
+    "credit_card_detail": "credit_cards",
+    "vehicles_list": "vehicles",
+    "vehicle_detail": "vehicles",
     "tax_summary": "tax",
     "capital_gains_matrix": "tax",
     "action_center": "alerts",
@@ -320,7 +325,7 @@ async def serve_cached_json(
         if inm and inm.strip() == expected_etag:
             return Response(
                 status_code=304,
-                headers={"ETag": expected_etag, "Cache-Control": "private, no-cache"},
+                headers={"ETag": expected_etag, "Cache-Control": "private, max-age=0, must-revalidate"},
             )
 
     _data, raw_bytes, etag = await _get_or_compute_entry(
@@ -334,7 +339,7 @@ async def serve_cached_json(
     return Response(
         content=raw_bytes,
         media_type="application/json",
-        headers={"ETag": etag, "Cache-Control": "private, no-cache"},
+        headers={"ETag": etag, "Cache-Control": "private, max-age=0, must-revalidate"},
     )
 
 
@@ -342,7 +347,7 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
     """Pre-compute heavy dashboard/holdings/gold/tax/wealth/action-center payloads so UI loads instantly."""
     from app.api.action_center import _compute_action_center_uncached
     from app.api.mf_research import get_research_filters
-    from app.api.wealth import get_nominee_matrix, list_loans
+    from app.api.wealth import _get_nominee_matrix_uncached, _list_loans_uncached
     from app.services.portfolio import (
         compute_dashboard_summary,
         compute_gold_summary,
@@ -426,9 +431,21 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
                 compute_fn=lambda uid=uid: compute_ltcg_harvesting(db, holder_id=None, user_id=uid),
             )
             await asyncio.sleep(0)
-            await list_loans(holder_id=None, current_user=u, db=db)
+            await get_or_compute_cached(
+                db,
+                namespace="wealth_loans",
+                user_id=uid,
+                params={"holder_id": None},
+                compute_fn=lambda u=u: _list_loans_uncached(None, u, db),
+            )
             await asyncio.sleep(0)
-            await get_nominee_matrix(holder_id=None, current_user=u, db=db)
+            await get_or_compute_cached(
+                db,
+                namespace="wealth_nominees",
+                user_id=uid,
+                params={"holder_id": None},
+                compute_fn=lambda u=u: _get_nominee_matrix_uncached(None, u, db),
+            )
             await asyncio.sleep(0)
             await get_or_compute_cached(
                 db,

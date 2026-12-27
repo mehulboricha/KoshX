@@ -89,6 +89,20 @@ export default function AlertsPage() {
     void load();
   }, [load]);
 
+  React.useEffect(() => {
+    if (!prefsOpen && !odoAlert && !pucAlert && !renewAlert) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPrefsOpen(false);
+        setOdoAlert(null);
+        setPucAlert(null);
+        setRenewAlert(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [prefsOpen, odoAlert, pucAlert, renewAlert]);
+
   const activeAlerts = data?.alerts ?? [];
   const snoozedAlerts = data?.snoozed_alerts ?? [];
   const readAlerts = data?.read_alerts ?? [];

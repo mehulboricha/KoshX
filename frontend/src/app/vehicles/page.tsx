@@ -111,6 +111,21 @@ export default function VehiclesPage() {
     load();
   }, [load]);
 
+  React.useEffect(() => {
+    if (!vehicleModalOpen && !quickOpen && !compModalOpen && !odoTarget && !deleteTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setVehicleModalOpen(false);
+        setQuickOpen(false);
+        setCompModalOpen(false);
+        setOdoTarget(null);
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [vehicleModalOpen, quickOpen, compModalOpen, odoTarget, deleteTarget]);
+
   const openAddVehicle = () => {
     setEditingVehicleId(null);
     setVForm({ ...EMPTY_VEHICLE_FORM, purchase_date: getTodayIST() });

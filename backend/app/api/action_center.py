@@ -10,7 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_holder_owned, get_current_user
-from app.api.wealth import get_nominee_matrix, list_bank_accounts, list_fixed_deposits
+from app.api.wealth import (
+    _get_nominee_matrix_uncached,
+    _list_bank_accounts_uncached,
+    _list_fixed_deposits_uncached,
+)
 from app.database import get_db
 from app.engine.credit_cards import MonthlyLogInput, evaluate_renewal_pacing
 from app.engine.insurance import evaluate_policy_status
@@ -158,7 +162,7 @@ async def _compute_action_center_uncached(
     alerts: list[dict[str, Any]] = []
 
     # 1. FD Maturities & DICGC ₹5L Bank Concentration Warnings
-    fds_data = await list_fixed_deposits(
+    fds_data = await _list_fixed_deposits_uncached(
         holder_id=holder_id,
         marginal_tax_rate=0.30,
         current_user=current_user,
@@ -242,7 +246,7 @@ async def _compute_action_center_uncached(
     # 4. March 31 Balance Entry Reminder
     mar31 = date(as_of.year if as_of.month <= 4 else as_of.year + 1, 3, 31)
     if abs((as_of - mar31).days) <= 21:
-        banks = await list_bank_accounts(holder_id=holder_id, current_user=current_user, db=db)
+        banks = await _list_bank_accounts_uncached(holder_id=holder_id, current_user=current_user, db=db)
         missing_mar31 = [
             a
             for a in banks["accounts"]
@@ -285,7 +289,7 @@ async def _compute_action_center_uncached(
                 })
                 break
 
-    nom = await get_nominee_matrix(holder_id=holder_id, current_user=current_user, db=db)
+    nom = await _get_nominee_matrix_uncached(holder_id=holder_id, current_user=current_user, db=db)
     if nom["missing_count"] > 0:
         alerts.append({
             "id": f"nominee_missing:{scope}",

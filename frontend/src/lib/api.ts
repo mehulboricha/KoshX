@@ -488,12 +488,12 @@ export function setApiCacheUser(userId: number | null): void {
   _API_INFLIGHT_GETS.clear();
 }
 
-export function clearApiClientCache(prefix?: string): void {
+export async function clearApiClientCacheAsync(prefix?: string): Promise<void> {
   _API_CACHE_EPOCH += 1;
   if (!prefix) {
     _API_GET_CACHE.clear();
     _API_INFLIGHT_GETS.clear();
-    void idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID);
+    await idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID);
     return;
   }
   for (const key of _API_GET_CACHE.keys()) {
@@ -506,7 +506,11 @@ export function clearApiClientCache(prefix?: string): void {
       _API_INFLIGHT_GETS.delete(key);
     }
   }
-  void idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID, prefix);
+  await idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID, prefix);
+}
+
+export function clearApiClientCache(prefix?: string): void {
+  void clearApiClientCacheAsync(prefix);
 }
 
 function _clientCacheTtlMs(path: string): number {
@@ -527,7 +531,11 @@ function _clientCacheTtlMs(path: string): number {
   if (
     path.startsWith("/mf-research/filters") ||
     path.startsWith("/assets") ||
-    path.startsWith("/tax/rules")
+    path.startsWith("/tax/rules") ||
+    path.startsWith("/holders") ||
+    path.startsWith("/credit-cards/summary") ||
+    path.startsWith("/vehicles") ||
+    path.startsWith("/insurance")
   ) {
     return 300_000;
   }
@@ -601,16 +609,24 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     if (ttlMs > 0 && staleIdbEntry?.etag) {
       extraHeaders["If-None-Match"] = staleIdbEntry.etag;
     }
-    const res = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      credentials: "same-origin",
-      headers: {
-        ...(isForm ? {} : { "Content-Type": "application/json" }),
-        ...extraHeaders,
-        ...(init?.headers || {}),
-      },
-      cache: "no-store",
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${API_BASE}${path}`, {
+        ...init,
+        credentials: "same-origin",
+        headers: {
+          ...(isForm ? {} : { "Content-Type": "application/json" }),
+          ...extraHeaders,
+          ...(init?.headers || {}),
+        },
+        cache: "no-store",
+      });
+    } catch (networkErr) {
+      if (ttlMs > 0 && staleIdbEntry && reqEpoch === _API_CACHE_EPOCH) {
+        return staleIdbEntry.data as T;
+      }
+      throw networkErr;
+    }
     if (res.status === 304 && staleIdbEntry) {
       const etag = res.headers.get("etag") ?? staleIdbEntry.etag;
       if (ttlMs > 0 && reqEpoch === _API_CACHE_EPOCH) {
@@ -637,9 +653,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     const invPrefixes = _invalidationPrefixes(path, method);
     if (invPrefixes !== false) {
       if (invPrefixes === null) {
-        clearApiClientCache();
+        await clearApiClientCacheAsync();
       } else {
-        for (const p of invPrefixes) clearApiClientCache(p);
+        await Promise.all(invPrefixes.map((p) => clearApiClientCacheAsync(p)));
       }
     } else if (ttlMs > 0 && reqEpoch === _API_CACHE_EPOCH) {
       _setClientCache(path, data, ttlMs, etag);

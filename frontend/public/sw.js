@@ -1,6 +1,7 @@
-const CACHE_NAME = "koshx-static-v4";
+const CACHE_NAME = "koshx-static-v5";
 const MAX_IMMUTABLE_ENTRIES = 160;
 const STATIC_ASSETS = new Set([
+  "/offline.html",
   "/manifest.json",
   "/logo.png",
   "/icon-64.png",
@@ -51,6 +52,17 @@ self.addEventListener("fetch", (event) => {
 
   // Never cache financial/auth API responses or the Service Worker script itself
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
+
+  // Navigation requests: network-first, falling back to precached offline shell when server is unreachable
+  if (request.mode === "navigate") {
+    event.respondWith(
+      fetch(request).catch(async () => {
+        const cache = await caches.open(CACHE_NAME);
+        return (await cache.match("/offline.html")) || Response.error();
+      }),
+    );
+    return;
+  }
 
   // Stale-while-revalidate for unhashed PWA icons & manifest so updates propagate
   if (STATIC_ASSETS.has(url.pathname)) {

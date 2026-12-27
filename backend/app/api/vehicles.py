@@ -7,7 +7,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
@@ -41,6 +41,7 @@ from app.models import (
     VehicleServiceRule,
     VehicleSharedReimbursement,
 )
+from app.services.response_cache import serve_cached_json
 
 router = APIRouter(prefix="/vehicles", tags=["vehicles"])
 
@@ -277,12 +278,12 @@ def _serialize_rule_prediction(p: Any) -> dict[str, Any]:
     }
 
 
-@router.get("")
-async def list_vehicles(
-    include_archived: bool = Query(default=False),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+async def _compute_vehicles_list(
+    *,
+    include_archived: bool,
+    current_user: User,
+    db: AsyncSession,
+) -> dict[str, Any]:
     stmt = select(Vehicle).where(Vehicle.user_id == current_user.id).order_by(Vehicle.id.asc())
     if not include_archived:
         stmt = stmt.where(Vehicle.is_archived.is_(False))
@@ -386,6 +387,28 @@ async def list_vehicles(
     return {"vehicles": out}
 
 
+@router.get("")
+async def list_vehicles(
+    request: Request,
+    include_archived: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="vehicles_list",
+        user_id=current_user.id,
+        params={"include_archived": include_archived},
+        compute_fn=lambda: _compute_vehicles_list(
+            include_archived=include_archived,
+            current_user=current_user,
+            db=db,
+        ),
+        persist=False,
+    )
+
+
 @router.post("", status_code=201)
 async def create_vehicle(
     payload: VehicleCreate,
@@ -399,12 +422,11 @@ async def create_vehicle(
     return _serialize_vehicle(v)
 
 
-@router.get("/{vehicle_id}")
-async def get_vehicle_detail(
+async def _compute_vehicle_detail(
     vehicle_id: int,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+    current_user: User,
+    db: AsyncSession,
+) -> dict[str, Any]:
     v = await _get_owned_vehicle(db, vehicle_id, current_user.id)
 
     fuels = (await db.execute(select(FuelLog).where(FuelLog.vehicle_id == v.id))).scalars().all()
@@ -738,6 +760,24 @@ async def get_vehicle_detail(
             for n in notes
         ],
     }
+
+
+@router.get("/{vehicle_id}")
+async def get_vehicle_detail(
+    request: Request,
+    vehicle_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="vehicle_detail",
+        user_id=current_user.id,
+        params={"vehicle_id": vehicle_id},
+        compute_fn=lambda: _compute_vehicle_detail(vehicle_id, current_user, db),
+        persist=False,
+    )
 
 
 @router.patch("/{vehicle_id}")
@@ -1306,7 +1346,7 @@ async def export_vehicle_service_csv(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    detail = await get_vehicle_detail(vehicle_id=vehicle_id, current_user=current_user, db=db)
+    detail = await _compute_vehicle_detail(vehicle_id=vehicle_id, current_user=current_user, db=db)
     v = detail["vehicle"]
     buf = io.StringIO()
     writer = csv.writer(buf)

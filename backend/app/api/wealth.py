@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -64,7 +64,7 @@ from app.schemas.wealth import (
     QuickBalanceBatch,
 )
 from app.services.portfolio import _get_asset_price_locf, _get_ibja_999_series, _load_price_series_map
-from app.services.response_cache import get_or_compute_cached
+from app.services.response_cache import serve_cached_json
 
 router = APIRouter(tags=["wealth"])
 
@@ -79,14 +79,16 @@ def _latest_completed_mar31(ref_date: date) -> date:
 # --- Bank Accounts & Preceding FY Balances ---
 @router.get("/bank-accounts")
 async def list_bank_accounts(
+    request: Request,
     holder_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     hid = holder_id if isinstance(holder_id, int) else None
     if hid is not None:
         await assert_holder_owned(db, hid, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="wealth_bank_accounts",
         user_id=current_user.id,
@@ -408,16 +410,18 @@ async def log_quick_balances(
 # --- Fixed Deposits & DICGC Concentration ---
 @router.get("/fixed-deposits")
 async def list_fixed_deposits(
+    request: Request,
     holder_id: int | None = Query(default=None),
     marginal_tax_rate: float = Query(default=0.30, ge=0, le=0.45),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     hid = holder_id if isinstance(holder_id, int) else None
     mtr = float(marginal_tax_rate) if isinstance(marginal_tax_rate, (int, float)) else 0.30
     if hid is not None:
         await assert_holder_owned(db, hid, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="wealth_fixed_deposits",
         user_id=current_user.id,
@@ -605,14 +609,16 @@ async def delete_fixed_deposit(
 # --- PPF / EPF ---
 @router.get("/ppf-epf")
 async def list_ppf_epf(
+    request: Request,
     holder_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     hid = holder_id if isinstance(holder_id, int) else None
     if hid is not None:
         await assert_holder_owned(db, hid, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="wealth_ppf_epf",
         user_id=current_user.id,
@@ -796,14 +802,16 @@ async def add_ppf_ledger_entry(
 # --- NPS Summary ---
 @router.get("/nps/summary")
 async def get_nps_summary(
+    request: Request,
     holder_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     hid = holder_id if isinstance(holder_id, int) else None
     if hid is not None:
         await assert_holder_owned(db, hid, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="wealth_nps",
         user_id=current_user.id,
@@ -1216,14 +1224,16 @@ async def update_fy_inflation(
 # --- Loans & Prepayment Simulator ---
 @router.get("/loans")
 async def list_loans(
+    request: Request,
     holder_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     hid = holder_id if isinstance(holder_id, int) else None
     if hid is not None:
         await assert_holder_owned(db, hid, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="wealth_loans",
         user_id=current_user.id,
@@ -1532,10 +1542,12 @@ async def run_loan_simulation(
 # --- Goals ---
 @router.get("/goals")
 async def list_goals(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
-    return await get_or_compute_cached(
+) -> Response:
+    return await serve_cached_json(
+        request,
         db,
         namespace="wealth_goals",
         user_id=current_user.id,
@@ -1702,14 +1714,16 @@ async def add_goal_allocation(
 # --- Nominee Registry ---
 @router.get("/nominees")
 async def get_nominee_matrix(
+    request: Request,
     holder_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     hid = holder_id if isinstance(holder_id, int) else None
     if hid is not None:
         await assert_holder_owned(db, hid, current_user.id)
-    return await get_or_compute_cached(
+    return await serve_cached_json(
+        request,
         db,
         namespace="wealth_nominees",
         user_id=current_user.id,

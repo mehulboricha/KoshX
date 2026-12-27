@@ -2,7 +2,8 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { Car, Compass, CreditCard, Search, X } from "lucide-react";
+import { Car, Compass, CreditCard, EyeOff, Search, Sun, X } from "lucide-react";
+import { useAppTheme } from "@/components/theme-provider";
 import { fetchCreditCardsSummary, fetchVehicles } from "@/lib/api";
 
 interface QuickTarget {
@@ -10,7 +11,8 @@ interface QuickTarget {
   label: string;
   sublabel?: string;
   href: string;
-  kind: "page" | "card" | "vehicle";
+  kind: "page" | "card" | "vehicle" | "action";
+  action?: () => void;
 }
 
 const STATIC_PAGES: QuickTarget[] = [
@@ -38,6 +40,7 @@ const STATIC_PAGES: QuickTarget[] = [
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
+  const { togglePrivacyMode, toggleTheme } = useAppTheme();
   const [query, setQuery] = React.useState("");
   const [selectedIdx, setSelectedIdx] = React.useState(0);
   const [dynamicTargets, setDynamicTargets] = React.useState<QuickTarget[]>([]);
@@ -92,8 +95,26 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }, [open]);
 
   const results = React.useMemo(() => {
+    const quickActions: QuickTarget[] = [
+      {
+        id: "act-privacy",
+        label: "Toggle Privacy Blur",
+        sublabel: "Blur or reveal ₹ amounts, weights & units",
+        href: "#",
+        kind: "action",
+        action: togglePrivacyMode,
+      },
+      {
+        id: "act-theme",
+        label: "Toggle Dark / Light Theme",
+        sublabel: "Switch appearance mode",
+        href: "#",
+        kind: "action",
+        action: toggleTheme,
+      },
+    ];
     const q = query.trim().toLowerCase();
-    const all = [...STATIC_PAGES, ...dynamicTargets];
+    const all = [...STATIC_PAGES, ...quickActions, ...dynamicTargets];
     if (!q) return all.slice(0, 12);
     return all
       .filter(
@@ -102,13 +123,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           (t.sublabel ?? "").toLowerCase().includes(q),
       )
       .slice(0, 14);
-  }, [query, dynamicTargets]);
+  }, [query, dynamicTargets, togglePrivacyMode, toggleTheme]);
 
   if (!open) return null;
 
-  const navigate = (href: string) => {
+  const activateTarget = (target: QuickTarget) => {
     onClose();
-    router.push(href);
+    if (target.action) {
+      target.action();
+    } else {
+      router.push(target.href);
+    }
   };
 
   return (
@@ -142,7 +167,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                 setSelectedIdx((i) => (i - 1 + results.length) % results.length);
               } else if (e.key === "Enter" && results.length > 0) {
                 const target = results[selectedIdx] ?? results[0];
-                if (target) navigate(target.href);
+                if (target) activateTarget(target);
               }
             }}
             placeholder="Jump to page, Credit Card, or Vehicle..."
@@ -163,7 +188,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
               key={item.id}
               type="button"
               onMouseEnter={() => setSelectedIdx(idx)}
-              onClick={() => navigate(item.href)}
+              onClick={() => activateTarget(item)}
               className={`w-full flex items-center justify-between gap-2 px-3.5 py-2 text-left text-xs transition-colors ${
                 idx === selectedIdx ? "bg-[var(--muted)]/80" : "hover:bg-[var(--muted)]/50"
               }`}
@@ -173,6 +198,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
                   <CreditCard className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                 ) : item.kind === "vehicle" ? (
                   <Car className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                ) : item.id === "act-privacy" ? (
+                  <EyeOff className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                ) : item.id === "act-theme" ? (
+                  <Sun className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                 ) : (
                   <Compass className="h-3.5 w-3.5 text-[var(--muted-foreground)] shrink-0" />
                 )}
@@ -191,7 +220,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           {query.trim().length > 1 && (
             <button
               type="button"
-              onClick={() => navigate(`/mutual-funds/explore?q=${encodeURIComponent(query.trim())}`)}
+              onClick={() => {
+                onClose();
+                router.push(`/mutual-funds/explore?q=${encodeURIComponent(query.trim())}`);
+              }}
               className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs text-emerald-500 hover:bg-emerald-500/10"
             >
               <span>Search &ldquo;{query.trim()}&rdquo; in MF Research Screener &rarr;</span>

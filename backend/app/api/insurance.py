@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 
 from dateutil.relativedelta import relativedelta
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -18,6 +18,7 @@ from app.database import get_db
 from app.engine.insurance import annualize_premium, evaluate_policy_status
 from app.engine.tax_rules import today_ist
 from app.models import Holder, InsurancePolicy, InsuranceRenewal, User, Vehicle
+from app.services.response_cache import serve_cached_json
 
 router = APIRouter(prefix="/insurance", tags=["insurance"])
 
@@ -165,15 +166,15 @@ def _serialize_policy(
     }
 
 
-@router.get("")
-async def list_insurance_policies(
-    status: str = Query(default="ACTIVE", pattern="^(ACTIVE|ARCHIVED|ALL)$"),
-    policy_type: str | None = Query(default=None),
-    holder_id: int | None = Query(default=None),
-    vehicle_id: int | None = Query(default=None),
-    q: str = Query(default=""),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+async def _compute_insurance_list(
+    *,
+    status: str,
+    policy_type: str | None,
+    holder_id: int | None,
+    vehicle_id: int | None,
+    q: str,
+    current_user: User,
+    db: AsyncSession,
 ) -> dict[str, Any]:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
@@ -271,6 +272,44 @@ async def list_insurance_policies(
         "holders": [{"id": h.id, "name": h.name, "pan": h.pan} for h in holders],
         "vehicles": [{"id": v.id, "name": v.name, "registration_no": v.registration_no} for v in vehicles],
     }
+
+
+@router.get("")
+async def list_insurance_policies(
+    request: Request,
+    status: str = Query(default="ACTIVE", pattern="^(ACTIVE|ARCHIVED|ALL)$"),
+    policy_type: str | None = Query(default=None),
+    holder_id: int | None = Query(default=None),
+    vehicle_id: int | None = Query(default=None),
+    q: str = Query(default=""),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    if holder_id is not None:
+        await assert_holder_owned(db, holder_id, current_user.id)
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="insurance_list",
+        user_id=current_user.id,
+        params={
+            "status": status,
+            "policy_type": policy_type,
+            "holder_id": holder_id,
+            "vehicle_id": vehicle_id,
+            "q": q.strip().lower(),
+        },
+        compute_fn=lambda: _compute_insurance_list(
+            status=status,
+            policy_type=policy_type,
+            holder_id=holder_id,
+            vehicle_id=vehicle_id,
+            q=q,
+            current_user=current_user,
+            db=db,
+        ),
+        persist=False,
+    )
 
 
 @router.post("", status_code=201)

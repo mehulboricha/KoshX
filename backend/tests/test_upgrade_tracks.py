@@ -236,8 +236,9 @@ async def test_insurance_vehicle_alerts_and_isolation(db_session) -> None:
     )
     pid = created["id"]
 
-    # Isolation: user 2 sees 0 policies
-    other_list = await list_insurance_policies(
+    # Isolation: user 2 sees 0 policies (and returns ETag + 304)
+    other_resp = await list_insurance_policies(
+        request=_make_request(),
         status="ACTIVE",
         policy_type=None,
         holder_id=None,
@@ -246,10 +247,24 @@ async def test_insurance_vehicle_alerts_and_isolation(db_session) -> None:
         current_user=other,
         db=db_session,
     )
+    assert other_resp.status_code == 200
+    other_list = json.loads(other_resp.body)
     assert other_list["kpis"]["active_count"] == 0
+    other_304 = await list_insurance_policies(
+        request=_make_request(other_resp.headers["etag"]),
+        status="ACTIVE",
+        policy_type=None,
+        holder_id=None,
+        vehicle_id=None,
+        q="",
+        current_user=other,
+        db=db_session,
+    )
+    assert other_304.status_code == 304
 
     # Nominee Matrix includes read-only insurance policy
-    nom = await get_nominee_matrix(holder_id=None, current_user=user, db=db_session)
+    nom_resp = await get_nominee_matrix(request=_make_request(), holder_id=None, current_user=user, db=db_session)
+    nom = json.loads(nom_resp.body)
     assert any(r["entity_type"] == "INSURANCE" and r["nominee_name"] == "Bob" for r in nom["entries"])
 
     # Vehicle odometer, PUC, and service rule
@@ -272,7 +287,8 @@ async def test_insurance_vehicle_alerts_and_isolation(db_session) -> None:
         db=db_session,
     )
 
-    v_detail = await get_vehicle_detail(vehicle.id, current_user=user, db=db_session)
+    v_resp = await get_vehicle_detail(_make_request(), vehicle.id, current_user=user, db=db_session)
+    v_detail = json.loads(v_resp.body)
     assert v_detail["linked_insurance"]["policy_name"] == "Zero Dep Motor"
     assert len(v_detail["service_predictions"]) == 1
 

@@ -121,7 +121,7 @@ const NAV_GROUPS: NavGroup[] = [
 const MOBILE_PRIMARY_TABS: NavItem[] = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
   { href: "/mutual-funds", label: "MF", icon: TrendingUp },
-  { href: "/gold", label: "Gold", icon: Coins },
+  { href: "/alerts", label: "Alerts", icon: Bell },
   { href: "/tax", label: "Tax", icon: ReceiptIndianRupee },
 ];
 
@@ -637,11 +637,23 @@ export function AppShell({
                 href={tab.href}
                 onClick={() => setMoreOpen(false)}
                 className={cn(
-                  "flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors",
+                  "relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors select-none active:scale-[0.97]",
                   active ? "text-emerald-500" : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
                 )}
               >
-                <Icon className="h-5 w-5" />
+                <span className="relative">
+                  <Icon className="h-5 w-5" />
+                  {tab.href === "/alerts" && totalAlertCount > 0 && (
+                    <span
+                      className={cn(
+                        "absolute -top-1 -right-2 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[8px] font-mono-num font-bold text-white",
+                        urgentAlertCount > 0 ? "bg-rose-500" : "bg-amber-500",
+                      )}
+                    >
+                      {totalAlertCount > 99 ? "99+" : totalAlertCount}
+                    </span>
+                  )}
+                </span>
                 <span>{tab.label}</span>
               </Link>
             );
@@ -652,7 +664,7 @@ export function AppShell({
             aria-expanded={moreOpen}
             aria-label="More navigation options"
             className={cn(
-              "flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer",
+              "flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer select-none active:scale-[0.97]",
               moreOpen || !isPrimaryTabActive
                 ? "text-emerald-500"
                 : "text-[var(--muted-foreground)] hover:text-[var(--foreground)]",

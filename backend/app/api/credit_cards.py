@@ -7,7 +7,7 @@ from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, select
@@ -32,6 +32,7 @@ from app.models import (
     Holder,
     User,
 )
+from app.services.response_cache import serve_cached_json
 
 router = APIRouter(prefix="/credit-cards", tags=["credit-cards"])
 
@@ -200,14 +201,14 @@ def _serialize_card(card: CreditCard, holder_name: str | None = None) -> dict[st
     }
 
 
-@router.get("/summary")
-async def get_credit_cards_summary(
-    status: str = Query(default="ACTIVE", pattern="^(ACTIVE|CLOSED|ALL)$"),
-    holder_id: int | None = Query(default=None),
-    include_closed_in_totals: bool = Query(default=False),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+async def _compute_credit_cards_summary(
+    *,
+    status: str,
+    holder_id: int | None,
+    include_closed_in_totals: bool,
+    current_user: User,
+    db: AsyncSession,
+) -> dict[str, Any]:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
 
@@ -399,6 +400,38 @@ async def get_credit_cards_summary(
     }
 
 
+@router.get("/summary")
+async def get_credit_cards_summary(
+    request: Request,
+    status: str = Query(default="ACTIVE", pattern="^(ACTIVE|CLOSED|ALL)$"),
+    holder_id: int | None = Query(default=None),
+    include_closed_in_totals: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    if holder_id is not None:
+        await assert_holder_owned(db, holder_id, current_user.id)
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="credit_cards_summary",
+        user_id=current_user.id,
+        params={
+            "status": status,
+            "holder_id": holder_id,
+            "include_closed_in_totals": include_closed_in_totals,
+        },
+        compute_fn=lambda: _compute_credit_cards_summary(
+            status=status,
+            holder_id=holder_id,
+            include_closed_in_totals=include_closed_in_totals,
+            current_user=current_user,
+            db=db,
+        ),
+        persist=False,
+    )
+
+
 @router.post("", status_code=201)
 async def create_credit_card(
     payload: CreditCardCreate,
@@ -421,7 +454,7 @@ async def export_all_cards_summary_csv(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    summary = await get_credit_cards_summary(
+    summary = await _compute_credit_cards_summary(
         status=status,
         holder_id=holder_id,
         include_closed_in_totals=True,
@@ -473,12 +506,11 @@ async def export_all_cards_summary_csv(
     )
 
 
-@router.get("/{card_id}")
-async def get_credit_card_detail(
+async def _compute_credit_card_detail(
     card_id: int,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> dict:
+    current_user: User,
+    db: AsyncSession,
+) -> dict[str, Any]:
     card = await _get_owned_card(db, card_id, current_user.id)
     holders = (
         await db.execute(select(Holder).where(Holder.user_id == current_user.id).order_by(Holder.id))
@@ -699,6 +731,24 @@ async def get_credit_card_detail(
             "fy": _finalize_groups(fy_groups),
         },
     }
+
+
+@router.get("/{card_id}")
+async def get_credit_card_detail(
+    request: Request,
+    card_id: int,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="credit_card_detail",
+        user_id=current_user.id,
+        params={"card_id": card_id},
+        compute_fn=lambda: _compute_credit_card_detail(card_id, current_user, db),
+        persist=False,
+    )
 
 
 @router.patch("/{card_id}")

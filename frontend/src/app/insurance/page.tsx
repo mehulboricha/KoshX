@@ -165,6 +165,18 @@ export default function InsurancePage() {
     void load();
   }, [load]);
 
+  React.useEffect(() => {
+    if (!modalOpen && !renewTarget) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setModalOpen(false);
+        setRenewTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [modalOpen, renewTarget]);
+
   const openAdd = () => {
     setEditingPolicy(null);
     const today = getTodayIST();

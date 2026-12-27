@@ -100,6 +100,20 @@ export default function VehicleDetailPage() {
   const [pucDateInput, setPucDateInput] = React.useState(getTodayIST());
   const [pucNumInput, setPucNumInput] = React.useState("");
   const [ruleModalOpen, setRuleModalOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!editVehicleOpen && !odoModalOpen && !pucModalOpen && !ruleModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setEditVehicleOpen(false);
+        setOdoModalOpen(false);
+        setPucModalOpen(false);
+        setRuleModalOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editVehicleOpen, odoModalOpen, pucModalOpen, ruleModalOpen]);
   const [ruleForm, setRuleForm] = React.useState({
     component_key: "engine_oil",
     label: "Engine Oil",
@@ -853,7 +867,7 @@ export default function VehicleDetailPage() {
                   {filteredFuelLogs.map((f) => (
                     <tr
                       key={f.id}
-                      className={cn("hover:bg-[var(--muted)]/20", editingFuelId === f.id && "bg-emerald-500/10")}
+                      className={cn("cv-auto hover:bg-[var(--muted)]/20", editingFuelId === f.id && "bg-emerald-500/10")}
                     >
                       <td className="px-3 py-2 font-mono-num whitespace-nowrap">
                         <div>{formatDateIN(f.date)}</div>
