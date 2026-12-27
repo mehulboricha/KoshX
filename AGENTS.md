@@ -33,6 +33,9 @@ koshx/
 ├── README.md
 ├── .env.example
 ├── docker-compose.yml
+├── docker-compose.ghcr.yml         # Pre-built multi-arch GHCR deployment (linux/amd64, linux/arm64)
+├── .github/workflows/
+│   └── docker-ghcr.yml             # Automated CI tests + multi-arch GHCR image build/push on main & v* tags
 ├── backend/
 │   ├── Dockerfile                  # Multi-stage: base -> test (dev/pytest/ruff) & runtime
 │   ├── pyproject.toml
@@ -47,20 +50,21 @@ koshx/
 │   │   ├── engine/                 # pure deterministic math/tax/card/vehicle engines (zero DB calls)
 │   │   ├── services/               # DB-backed orchestration, auth, sync, parsers, caching
 │   │   └── api/                    # FastAPI routers mounted at /api
-│   └── tests/                      # 15 pytest modules (80 async & unit tests)
+│   └── tests/                      # 16 pytest modules (86 async & unit tests)
 └── frontend/
     ├── Dockerfile
     ├── next.config.ts
     ├── package.json
     ├── public/                     # manifest.json, sw.js (koshx-static-v4), logo.png, icon-64.png, icon-192.png, icon-512.png, apple-touch-icon.png
     └── src/
-        ├── app/                    # 24 App Router pages + layout.tsx + globals.css
+        ├── app/                    # 26 App Router pages + layout.tsx + globals.css
         ├── components/             # AppShell, AuthProvider, FilterProvider, ThemeProvider, PwaRegister, EChartBox, ui/*
-        └── lib/                    # api.ts, calculators.ts, format.ts, url-state.ts, user-prefs.ts, utils.ts + Node tests
+        ├── lib/                    # api.ts, idb-cache.ts, calculators.ts, format.ts, url-state.ts, user-prefs.ts, utils.ts + Node tests
+        └── middleware.ts           # Runtime /api/* proxy to KOSHX_BACKEND_URL (bridge & host-network portable)
 ```
 
 ### Runtime, Ports & Environment Variables (`.env.example`, `backend/app/config.py`)
-- **Ports:** Frontend on `8001`, Backend API on `8002` (proxied seamlessly via Next.js rewrite `/api/:path* -> ${KOSHX_BACKEND_URL || http://localhost:8002}/api/:path*`).
+- **Ports:** Frontend on `8001`, Backend API on `8002` (proxied at runtime via `frontend/src/middleware.ts` `/api/:path* -> ${KOSHX_BACKEND_URL || http://localhost:8002}/api/:path*` so pre-built GHCR images support both bridge and `network_mode: host`).
 - **Config (`Settings` with `env_prefix="KOSHX_"`):**
   - `KOSHX_DATABASE_URL`: `sqlite+aiosqlite:///./data/config/koshx.db` (Docker default `sqlite+aiosqlite:////data/config/koshx.db`; also accepts `DATABASE_URL`).
   - `KOSHX_CACHE_DATABASE_URL`: `sqlite+aiosqlite:///./data/cache/koshx_cache.db` (Docker default `sqlite+aiosqlite:////data/cache/koshx_cache.db`; auto-maps isolated test DBs to sibling `<stem>_cache.db`).
@@ -82,8 +86,9 @@ koshx/
   - `runtime` target omits `tests/` and `[dev]` packages and runs `alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log` (`--workers 1` protects SQLite concurrency + shared in-memory caches/jobs/rate limiter).
 - **`frontend/Dockerfile` (`node:22-alpine`, multi-stage standalone):**
   - `NODE_ENV=production`, `NODE_OPTIONS="--max-old-space-size=384"`, `HOSTNAME=0.0.0.0`, `PORT=8001`, `TZ=Asia/Kolkata`, runs `sh -c "HOSTNAME=0.0.0.0 exec node server.js"` (explicit `HOSTNAME=0.0.0.0` at both image `ENV` and entrypoint guarantees Next.js binds to `0.0.0.0` even when `network_mode: host` injects the Linux host's hostname).
-- **`docker-compose.yml`:**
-  - `koshx-backend` + `koshx-frontend`, bind-mounted host persistence (`./data/config:/data/config` for critical config/ledger and `./data/cache:/data/cache` for regenerable caches/catalogs/nightly DB snapshots), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
+- **`docker-compose.yml` & `docker-compose.ghcr.yml`:**
+  - `koshx_backend` + `koshx_frontend` (local source build in `docker-compose.yml`; multi-arch `ghcr.io/<owner>/koshx-backend:latest` & `ghcr.io/<owner>/koshx-frontend:latest` in `docker-compose.ghcr.yml`), bind-mounted host persistence (`./data/config:/data/config` for critical config/ledger and `./data/cache:/data/cache` for regenerable caches/catalogs/nightly DB snapshots), healthcheck polling `/api/health`, `json-file` log rotation (`max-size: 10m`, `max-file: 3`).
+  - `.github/workflows/docker-ghcr.yml` runs backend `ruff` + `pytest` and frontend `test:format` + `typecheck` + `build` on every push/PR, then builds and pushes `linux/amd64,linux/arm64` images to GHCR on `main` and `v*` tags.
 - **`frontend/next.config.ts`:**
   - `output: "standalone"`, `compress: true`, `poweredByHeader: false`, `images: { unoptimized: true }`, `experimental.middlewareClientMaxBodySize: "512mb"`, `experimental.proxyTimeout: 300_000`, `experimental.optimizePackageImports: ["lucide-react"]`.
 
@@ -250,10 +255,10 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 
 ---
 
-## 7. Automated Test Suite Blueprint (93 Tests Total)
+## 7. Automated Test Suite Blueprint (99 Tests Total)
 
-- **Backend (15 files, 80 tests in `backend/tests/`):**
-  `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_new_features.py` (7), `test_xirr.py` (6), `test_credit_cards_and_vehicles.py` (5), `test_fifo.py` (5), `test_phase2_apis.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
+- **Backend (16 files, 86 tests in `backend/tests/`):**
+  `test_edge_cases.py` (26), `test_mf_research.py` (9), `test_new_features.py` (7), `test_xirr.py` (6), `test_credit_cards_and_vehicles.py` (5), `test_fifo.py` (5), `test_phase2_apis.py` (5), `test_upgrade_tracks.py` (5), `test_fixed_income.py` (4), `test_price_sync.py` (3), `test_models_migrations.py` (2), `test_multi_user_auth.py` (2), `test_pricing_locf.py` (2), `test_sgb.py` (2), `test_phase3_wealth.py` (1), `test_phase4_tax_system.py` (1).
 - **Frontend (2 files, 13 Node test assertions in `frontend/src/lib/`):**
   `calculators.test.mjs` (8 tests covering Lumpsum, SIP, SWP, IDCW, Loan, SWP vs Loan, Buy vs Rent, XIRR) + `format.test.mjs` (5 tests covering `formatINR`, `formatINRCompact`, `getIndianFY`, `formatDateIN`, `isLtcgEligible`).
 - **Verification Commands (Containerized):**

@@ -69,7 +69,8 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **KPI Strip with 1D Changes:** Net Worth, Invested vs. Current Value (with **1D Mark-to-Market P&L `₹` & `%`**), Portfolio XIRR (Current / All-Time with **1D XIRR shift** & Absolute Return), and Liquid Emergency Fund Runway (months).
 - **Interactive Stacked Net Worth & PAN Timelines:** Apache ECharts stacked area & per-PAN curves powered by `daily_valuation_cache` (with per-pair LOCF carry-forward across sparse dates), persisted `1M`, `6M`, `1Y`, `3Y`, `5Y`, and `ALL` range filters, **Window Change & Window XIRR** badges, Invested Cost overlays, and live **Selected PAN(s) Combined Net Worth & XIRR** computed directly as you check/uncheck PANs in the legend.
 - **Asset Allocation & Rebalancing:** Current vs. Target allocation breakdown across Equity, Debt, Gold, and Cash/Fixed Income with exact `₹` rebalance suggestions.
-- **Family Portfolio Summary & Smart Action Center:** Per-PAN summary grid (inline renameable) plus automated alerts for FD maturities, DICGC `₹5L` bank concentration warnings, SGB 5-year redemption windows, upcoming LTCG lots, Advance Tax due dates, Missing Nominees, and March 31 balance reminders—with **Unread / Read** tabs and per-user **Mark as read / Mark as unread** state persisted in `AppSetting`.
+- **Family Portfolio Summary & Unified Alerts Center (`/alerts`):** Per-PAN summary grid (inline renameable) plus a dedicated **Alerts & Action Center (`/alerts`)** with header unread badge, **Active / Snoozed (`7d`/`30d`) / Read** tabs, configurable Alert Lead Windows, inline Quick-Action modals (*Renew Policy*, *Update PUC*, *Update Odo*), and automated alerts for Insurance expiries, Vehicle PUC/FASTag/Predictive Service intervals, Credit Card fee waivers, FD maturities, DICGC `₹5L` concentration, SGB 5Y windows, upcoming LTCG lots, Advance Tax, and Missing Nominees.
+- **LAN-Only / WAN-Down Resilience & Native PWA:** Built-in WAN circuit breaker keeps 100% of local portfolio, cards, garage, insurance, CAS imports, and backups working at full speed when Internet is down (`LAN Only · Internet Offline` indicator), backed by multi-layer caching (client IndexedDB + `If-None-Match` ETag `304` + server singleflight & domain epochs), `sw.js` update toast, App Badging, and `IntersectionObserver` chart lazy-mounting.
 
 ### 2. Mutual Funds, Consolidated Grouping & LTCG Harvesting (`/mutual-funds`, `/mutual-funds/harvesting`)
 - **Async CAMS / KFintech CAS Import:** Upload PDF (with password), JSON, or CSV statements with live progress tracking, deduplication across re-uploads, consensus PAN holder naming (custom UI edits always take precedence), and automatic valuation/AMFI backfill.
@@ -115,10 +116,11 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **Shared Market Price Sync, Configurable Gzipped Backups & Storage Diagnostics:** Background APScheduler nightly sync (`23:00 IST`) + shared market price cache with 30-minute multi-user cooldown across `mfapi.in`, AMFI, Yahoo Finance, and IBJA 999. Configurable automated SQLite `.db.gz` backups (Daily / Weekly / Every N Hours, default `23:15 IST`, with automatic `PRAGMA integrity_check` verification, 90-day `audit_logs`/`sync_logs` pruning, and on-demand `Run Backup Now` / `Verify Latest`), Admin Storage Diagnostics (`Optimize & Trim Cache`), per-user JSON export/import/delete (`/api/system/export/my-data`), and full Admin JSON/SQLite backup & restore.
 - **Quick Navigation (`⌘K` / `Ctrl+K`):** Global Command Palette for instant keyboard navigation across all wealth, tax, calculator, card, and vehicle pages.
 
-### 9. Credit Cards ("Cards" — `/credit-cards`) & Vehicles ("Garage" — `/vehicles`)
-- **Strictly Isolated Modules:** Both modules live outside Net Worth, Assets, Liabilities, FY Snapshots, Action Center, and Tax calculations while sharing KoshX's theme, `en-IN` formatting, Privacy Mode blur, and backup/restore pipeline.
+### 9. Credit Cards ("Cards" — `/credit-cards`), Vehicles ("Garage" — `/vehicles`) & Insurance Vault (`/insurance`)
+- **Strictly Isolated Modules:** All three modules live outside Net Worth, Assets, Liabilities, FY Snapshots, and Tax calculations while sharing KoshX's theme, `en-IN` formatting, Privacy Mode blur, and backup/restore pipeline.
 - **Credit Cards (`/credit-cards`, `/credit-cards/[id]`):** Track Active vs. Closed cards (`•••• 4860`), 45-day upcoming renewal/waiver alert strip, renewal cycles & monthly spend pacing (`"Spend ₹X/mo for next N mo to waive ₹Y fee"`), dual reward currencies (Points + Secondary Coins + Cashback), friend giveaway deductions, annual fee + 18% GST net ARR %, point devaluation history, spend milestones, a **Quick-Log Month Matrix** across all active cards, Net ARR leaderboard, and CSV summary export / dry-run import.
-- **Vehicles Garage (`/vehicles`, `/vehicles/[id]`):** Multi-vehicle cards + **Quick Refuel** with a live **2-of-3 Fuel Calculator** (`ROUND_HALF_UP`), deterministic tank-to-tank mileage accumulation across partial fills, weighted Yearly / Indian FY / All-Time `km/L` summaries, FASTag & annual passes, parent-child Service Visits with negative discount/claim lines, customizable per-user Service Components & optional `km`/`months` interval reminders (`Due Soon` / `Overdue`), Accessories, Shared Trip Recoveries (Gross vs. Net `₹/km`), Expense Breakdown chart, service-history CSV export, and pinned/tagged Notes.
+- **Vehicles Garage (`/vehicles`, `/vehicles/[id]`):** Multi-vehicle cards + **Quick Refuel** with a live **2-of-3 Fuel Calculator** (`ROUND_HALF_UP`), deterministic tank-to-tank mileage accumulation across partial fills, weighted Yearly / Indian FY / All-Time `km/L` summaries, FASTag & annual passes, parent-child Service Visits with negative discount/claim lines, customizable per-user Service Components, **PUC expiry tracking, manual `current_odometer`, rolling `km/day` & predictive service interval rules** (alerting on time OR estimated km—whichever arrives first), Linked Motor Insurance card, Accessories, Shared Trip Recoveries (Gross vs. Net `₹/km`), Expense Breakdown chart, service-history CSV export, and pinned/tagged Notes.
+- **Standalone Insurance Vault (`/insurance`):** Track Health, Term Life, Motor, Home, and Family policies with Active/Archived tabs, Privacy-blurred cover & annualized premium KPIs, 1-click **Renew Policy** (with renewal history), two-way **Motor Insurance ↔ Vehicle** linking, nominee visibility in `/nominees`, and CSV export.
 
 ---
 
@@ -131,7 +133,25 @@ On a brand-new empty database, KoshX automatically initializes:
 
 ---
 
-### Option A: Docker Compose (Recommended — macOS Colima / Linux)
+### Option A: Pre-Built Multi-Arch GHCR Images (Recommended for Raspberry Pi 4 / Linux / macOS)
+
+Pre-built `linux/amd64` and `linux/arm64` images are published automatically to GitHub Container Registry (`ghcr.io/mehulboricha/koshx-backend:latest` and `ghcr.io/mehulboricha/koshx-frontend:latest`) via [docker-ghcr.yml](.github/workflows/docker-ghcr.yml):
+
+```bash
+# Pull latest multi-arch images and start
+docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml up -d
+
+# Check status or tail logs
+docker compose -f docker-compose.ghcr.yml ps
+docker compose -f docker-compose.ghcr.yml logs -f backend frontend
+```
+
+> **Host-Network / Raspberry Pi Tip:** The same GHCR frontend image resolves `KOSHX_BACKEND_URL` at runtime via Next.js middleware (`src/middleware.ts`), so setting `KOSHX_BACKEND_URL=http://127.0.0.1:8002` works cleanly under `network_mode: host` without rebuilding.
+
+---
+
+### Option B: Build from Source with Docker Compose (macOS Colima / Linux)
 
 ```bash
 # On macOS using Colima
@@ -152,7 +172,7 @@ docker-compose logs -f backend frontend
 
 ---
 
-### Option B: Local Development (Without Docker)
+### Option C: Local Development (Without Docker)
 
 #### Backend (Python 3.11+)
 ```bash
@@ -174,12 +194,14 @@ npm run dev
 
 ## Testing & Verification
 
+Automated CI runs on every push/PR to `main` via `.github/workflows/docker-ghcr.yml`, and publishes multi-arch (`linux/amd64`, `linux/arm64`) images to GHCR on `main` and `v*` tags:
+
 ```bash
-# Backend static checks + full pytest suite inside Docker (81 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles, Smart Action Center, Multi-User Auth, Split DB Migration, Backup Integrity)
-docker build --target test -t koshx_backend-test ./backend && docker run --rm koshx_backend-test sh -c "ruff check app tests && pytest -v"
+# Backend static checks + full pytest suite inside Docker (86 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles & Predictive Service, Insurance Vault, Alerts Center, WAN Circuit Breaker, ETag Caching, Multi-User Auth, Split DB Migration, Backup Integrity)
+docker build --target test -t koshx-backend-test ./backend && docker run --rm koshx-backend-test sh -c "ruff check app tests && pytest -v"
 
 # Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build inside Docker
-docker build --target builder -t koshx_frontend-test ./frontend && docker run --rm koshx_frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"
+docker build --target builder -t koshx-frontend-test ./frontend && docker run --rm koshx-frontend-test sh -c "npm run test:format && npm run typecheck && npm run build"
 ```
 
 ---
@@ -188,19 +210,23 @@ docker build --target builder -t koshx_frontend-test ./frontend && docker run --
 
 ```text
 koshx/
+├── .github/workflows/
+│   └── docker-ghcr.yml       # CI tests + multi-arch (amd64/arm64) GHCR image publish
 ├── backend/
 │   ├── alembic/              # Database schema migrations
 │   ├── app/
-│   │   ├── api/              # FastAPI routers (action_center, auth, admin_users, cas, portfolio, wealth, gold, mf_research, tax, sync, system)
-│   │   ├── engine/           # Pure financial math (XIRR, FIFO, LOCF pricing, SGB, NPS, FD/Loan, MF Quant Lab, Tax Rules)
+│   │   ├── api/              # FastAPI routers (action_center, auth, admin_users, cas, credit_cards, insurance, portfolio, vehicles, wealth, gold, mf_research, tax, sync, system)
+│   │   ├── engine/           # Pure financial & domain math (XIRR, FIFO, LOCF pricing, SGB, NPS, FD/Loan, MF Quant Lab, Tax Rules, Credit Cards, Vehicles Predictive Service, Insurance)
 │   │   ├── models/           # SQLAlchemy 2.0 async models
-│   │   ├── services/         # CAS parser, Price Sync engine, MF Research, Valuation Cache, Tax Center, Auth, Demo Seed
+│   │   ├── services/         # CAS parser, Price Sync engine, Connectivity circuit breaker, MF Research, Valuation Cache, Response Cache (ETag/singleflight), Tax Center, Auth, Demo Seed
 │   │   └── main.py           # App lifespan, scheduler (APScheduler IST), auth guard middleware
-│   └── tests/                # Pytest suite (unit + integration)
+│   └── tests/                # Pytest suite (86 unit + integration tests)
 ├── frontend/
 │   └── src/
-│       ├── app/              # Next.js App Router pages (Dashboard, MFs, MF Research Lab, Gold, NPS, FDs, Loans, Tax, Calculators, Users)
-│       ├── components/       # AppShell, Apache ECharts wrappers, Auth & Filter contexts, UI primitives
-│       └── lib/              # Indian INR/FY formatters, Calculator & XIRR math, User Prefs, URL state, typed API client
-└── docker-compose.yml        # Backend + Frontend production services with persistent volume
+│       ├── app/              # Next.js App Router pages (Dashboard, Alerts, MFs, MF Research Lab, Gold, NPS, FDs, Loans, Cards, Garage, Insurance, Tax, Calculators, Users)
+│       ├── components/       # AppShell, Apache ECharts wrappers, Auth & Filter contexts, PwaRegister, UI primitives
+│       ├── lib/              # Indian INR/FY formatters, Calculator & XIRR math, User Prefs, IndexedDB cache, URL state, typed API client
+│       └── middleware.ts     # Runtime /api/* proxy to KOSHX_BACKEND_URL (bridge + host-network compatible)
+├── docker-compose.yml        # Local source-build Backend + Frontend services
+└── docker-compose.ghcr.yml   # Pre-built multi-arch GHCR Backend + Frontend deployment
 ```
