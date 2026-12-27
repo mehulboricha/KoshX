@@ -140,21 +140,32 @@ On a brand-new empty database, KoshX automatically initializes:
 
 ---
 
-### Option A: Pre-Built Multi-Arch GHCR Images (Recommended for Raspberry Pi 4 / Linux / macOS)
+### Option A: Quickest Install with Pre-Built Docker Images (No Git or Build Required)
 
-Pre-built `linux/amd64` and `linux/arm64` images are published automatically to GitHub Container Registry (`ghcr.io/mehulboricha/koshx-backend:latest` and `ghcr.io/mehulboricha/koshx-frontend:latest`) via [docker-ghcr.yml](.github/workflows/docker-ghcr.yml):
+Works out-of-the-box on **Raspberry Pi 4/5 (`arm64`)**, **Linux (`amd64`/`arm64`)**, **macOS**, and **Windows (Docker Desktop)** using pre-built images from GitHub Container Registry (`ghcr.io/mehulboricha/koshx-backend:latest` and `ghcr.io/mehulboricha/koshx-frontend:latest`).
 
+#### 1. Download the Compose file and start KoshX
 ```bash
-# Pull latest multi-arch images and start
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
-
-# Check status or tail logs
-docker compose -f docker-compose.ghcr.yml ps
-docker compose -f docker-compose.ghcr.yml logs -f backend frontend
+mkdir koshx && cd koshx
+curl -fsSL https://raw.githubusercontent.com/mehulboricha/KoshX/main/docker-compose.ghcr.yml -o compose.yml
+docker compose up -d
 ```
 
-> **Host-Network / Raspberry Pi Tip:** The same GHCR frontend image resolves `KOSHX_BACKEND_URL` at runtime via Next.js middleware (`src/middleware.ts`), so setting `KOSHX_BACKEND_URL=http://127.0.0.1:8002` works cleanly under `network_mode: host` without rebuilding.
+#### 2. Open KoshX in your browser
+- **App URL:** `http://localhost:8001` (or `http://<your-pi-or-server-ip>:8001` from your phone/laptop on the same Wi-Fi)
+- **Try Demo Immediately:** Click **Fill Demo** (or sign in with `demo` / `demo`)
+- **Admin Setup:** Sign in with `admin@mehulboricha.com` / `admin@123`, then immediately change your password and enable 2FA under **Settings**
+
+#### 3. Updating to the Latest Version
+```bash
+docker compose pull && docker compose up -d
+```
+
+#### 4. Useful Commands & Data Folders
+- **Check status / logs:** `docker compose ps` and `docker compose logs -f`
+- **Your data:** Everything you enter lives in `./data/config` (back up this folder to preserve your entire wealth/tax/cards/garage/insurance data). Caches and nightly `.db.gz` snapshots live in `./data/cache`.
+- **Accessing from another device on your LAN / Tailscale:** If you access KoshX via a custom IP or hostname (e.g. `http://192.168.1.50:8001`), set `KOSHX_CORS_ORIGINS` in `compose.yml` to include that origin (for example `["http://localhost:8001","http://192.168.1.50:8001"]`).
+- **Raspberry Pi `network_mode: host` Tip:** If you switch both services to `network_mode: host`, set `KOSHX_BACKEND_URL=http://127.0.0.1:8002` on `frontend` — no image rebuild required.
 
 ---
 
