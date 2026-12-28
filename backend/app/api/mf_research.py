@@ -30,7 +30,7 @@ from app.services.mf_research_svc import (
     sync_mf_research_catalog,
 )
 from app.services.portfolio import _load_price_series_map
-from app.services.response_cache import get_or_compute_cached
+from app.services.response_cache import get_or_compute_cached, invalidate_response_cache
 
 router = APIRouter(prefix="/mf-research", tags=["mf-research"])
 
@@ -178,7 +178,9 @@ async def trigger_catalog_sync(
         cnt = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
         if cnt > 0:
             raise HTTPException(status_code=403, detail="Only administrators can bypass catalog sync cooldown")
-    return await sync_mf_research_catalog(db, force=force)
+    res = await sync_mf_research_catalog(db, force=force)
+    await invalidate_response_cache(db, global_scope=True, domains=("research",))
+    return res
 
 
 async def _build_filtered_screener_stmt(

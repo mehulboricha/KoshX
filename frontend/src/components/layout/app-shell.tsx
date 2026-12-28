@@ -156,6 +156,7 @@ export function AppShell({
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [isOffline, setIsOffline] = React.useState(false);
+  const [serverUnreachable, setServerUnreachable] = React.useState(false);
   const [connectivity, setConnectivity] = React.useState<ConnectivityStatus | null>(null);
   const [checkingWan, setCheckingWan] = React.useState(false);
   const [lanBannerDismissed, setLanBannerDismissed] = React.useState(false);
@@ -188,15 +189,22 @@ export function AppShell({
     let cancelled = false;
     const poll = async () => {
       if (typeof document !== "undefined" && document.hidden) return;
+      let connFailed = false;
       try {
         const [conn, ac] = await Promise.all([
-          fetchConnectivityStatus().catch(() => null),
+          fetchConnectivityStatus().catch(() => {
+            connFailed = true;
+            return null;
+          }),
           fetchActionCenter().catch(() => null),
         ]);
         if (cancelled) return;
         if (conn) {
+          setServerUnreachable(false);
           setConnectivity(conn);
           if (conn.wan_online) setLanBannerDismissed(false);
+        } else if (connFailed) {
+          setServerUnreachable(true);
         }
         if (ac) {
           const urgent = ac.urgent_count ?? ac.count ?? 0;
@@ -223,13 +231,25 @@ export function AppShell({
     const onVis = () => {
       if (!document.hidden) void poll();
     };
+    const onAlertsDirty = () => {
+      void fetchActionCenter()
+        .then((ac) => {
+          if (cancelled || !ac) return;
+          const urgent = ac.urgent_count ?? ac.count ?? 0;
+          setUrgentAlertCount(urgent);
+          setTotalAlertCount(ac.count ?? 0);
+        })
+        .catch(() => {});
+    };
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("koshx:alerts-dirty", onAlertsDirty);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("koshx:alerts-dirty", onAlertsDirty);
     };
-  }, [authenticated, pinLocked, pathname]);
+  }, [authenticated, pinLocked]);
 
   React.useEffect(() => {
     if (!authenticated || pinLocked) return;
@@ -557,12 +577,12 @@ export function AppShell({
               </Button>
             </div>
           </div>
-          {isOffline && (
+          {(isOffline || serverUnreachable) && (
             <div className="border-t border-rose-500/40 bg-rose-500/10 px-4 py-1.5 text-center text-[11px] font-medium text-rose-400">
               Offline · Server Unreachable — cached pages remain viewable, but live sync and edits require a connection.
             </div>
           )}
-          {!isOffline && connectivity && !connectivity.wan_online && !lanBannerDismissed && (
+          {!isOffline && !serverUnreachable && connectivity && !connectivity.wan_online && !lanBannerDismissed && (
             <div className="border-t border-amber-500/40 bg-amber-500/10 px-4 py-1.5 sm:px-6 flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-300">
               <span className="flex items-center gap-2">
                 <WifiOff className="h-3.5 w-3.5 shrink-0" />

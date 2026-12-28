@@ -44,6 +44,9 @@ _NAMESPACE_DOMAIN: dict[str, str] = {
     "loans": "portfolio",
     "goals": "portfolio",
     "nominees": "portfolio",
+    "holders": "portfolio",
+    "assets": "portfolio",
+    "target_allocation": "portfolio",
     "insurance_list": "insurance",
     "credit_cards_summary": "credit_cards",
     "credit_card_detail": "credit_cards",
@@ -51,6 +54,9 @@ _NAMESPACE_DOMAIN: dict[str, str] = {
     "vehicle_detail": "vehicles",
     "tax_summary": "tax",
     "capital_gains_matrix": "tax",
+    "tax_rules": "tax",
+    "taxes_paid": "tax",
+    "recurring_incomes": "tax",
     "action_center": "alerts",
     "mf_research_filters": "research",
 }
@@ -102,7 +108,7 @@ def _param_hash(params: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def _serialize_payload(data: dict[str, Any]) -> bytes:
+def _serialize_payload(data: Any) -> bytes:
     return json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
 
 

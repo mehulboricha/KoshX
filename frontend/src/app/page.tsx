@@ -56,6 +56,7 @@ export default function DashboardPage() {
   );
 
   const [data, setData] = React.useState<DashboardSummary | null>(null);
+  const [dashError, setDashError] = React.useState<string | null>(null);
   const [panTimeline, setPanTimeline] = React.useState<PanTimelineResponse | null>(null);
   const [actionCenter, setActionCenter] = React.useState<ActionCenterResponse | null>(null);
   const [actionTab, setActionTab] = React.useState<"unread" | "read">("unread");
@@ -72,10 +73,12 @@ export default function DashboardPage() {
         fetchActionCenter(selectedHolderId),
       ]);
       if (reqId !== dashReqRef.current) return;
+      setDashError(null);
       setData(sum);
       setActionCenter(ac);
-    } catch {
-      // ignore if offline
+    } catch (err) {
+      if (reqId !== dashReqRef.current) return;
+      setDashError(err instanceof Error ? err.message : "Failed to load dashboard summary");
     }
   }, [selectedHolderId, liquidOnly, timeframe]);
 
@@ -598,6 +601,17 @@ export default function DashboardPage() {
 
   return (
     <AppShell onDataMutated={load}>
+      {dashError && !data && (
+        <Card className="border-rose-500/40 bg-rose-500/10">
+          <CardContent className="flex flex-wrap items-center justify-between gap-2 p-4 text-xs text-rose-400">
+            <span>{dashError}</span>
+            <Button size="sm" variant="outline" onClick={() => void load()}>
+              <RotateCcw className="h-3.5 w-3.5" />
+              Retry
+            </Button>
+          </CardContent>
+        </Card>
+      )}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-1">

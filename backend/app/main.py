@@ -131,7 +131,9 @@ async def _nightly_price_sync_job() -> None:
             logger.exception("Nightly price sync failed")
 
 
-async def _periodic_cache_prewarm_job() -> None:
+async def _periodic_cache_prewarm_job(initial_delay_s: float = 0.0) -> None:
+    if initial_delay_s > 0:
+        await asyncio.sleep(initial_delay_s)
     async with AsyncSessionLocal() as db:
         try:
             await ensure_valuation_cache(db)
@@ -254,7 +256,7 @@ async def lifespan(app_instance: FastAPI):
         )
         scheduler.start()
         app_instance.state.scheduler = scheduler
-        asyncio.create_task(_periodic_cache_prewarm_job())
+        asyncio.create_task(_periodic_cache_prewarm_job(initial_delay_s=15.0))
     try:
         yield
     finally:

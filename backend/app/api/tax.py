@@ -72,14 +72,27 @@ class FyTaxRuleUpdate(BaseModel):
     rules_json: dict[str, Any]
 
 
-@router.get("/rules")
-async def list_fy_tax_rules(
-    _current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> list[dict]:
+async def _compute_tax_rules(db: AsyncSession) -> list[dict]:
     await ensure_default_fy_tax_rules(db)
     rows = (await db.execute(select(FyTaxRule).order_by(FyTaxRule.fy))).scalars().all()
     return [{"fy": r.fy, "rules_json": r.rules_json, "updated_at": r.updated_at.isoformat()} for r in rows]
+
+
+@router.get("/rules")
+async def list_fy_tax_rules(
+    request: Request,
+    _current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="tax_rules",
+        user_id=None,
+        params={},
+        compute_fn=lambda: _compute_tax_rules(db),
+        persist=False,
+    )
 
 
 @router.put("/rules/{fy}")
@@ -163,12 +176,11 @@ async def upsert_manual_income(
     return {"saved": True, "holder_id": payload.holder_id, "fy": payload.fy}
 
 
-@router.get("/taxes-paid")
-async def list_taxes_paid(
-    holder_id: int | None = Query(default=None),
-    fy: str | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+async def _compute_taxes_paid(
+    holder_id: int | None,
+    fy: str | None,
+    current_user: User,
+    db: AsyncSession,
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
@@ -241,6 +253,27 @@ async def list_taxes_paid(
         "grand_total_by_holder": grand_by_holder,
         "grand_total": grand_total,
     }
+
+
+@router.get("/taxes-paid")
+async def list_taxes_paid(
+    request: Request,
+    holder_id: int | None = Query(default=None),
+    fy: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    if holder_id is not None:
+        await assert_holder_owned(db, holder_id, current_user.id)
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="taxes_paid",
+        user_id=current_user.id,
+        params={"holder_id": holder_id, "fy": fy},
+        compute_fn=lambda: _compute_taxes_paid(holder_id, fy, current_user, db),
+        persist=False,
+    )
 
 
 @router.post("/taxes-paid", status_code=201)
@@ -316,12 +349,11 @@ class RecurringIncomeUpdate(BaseModel):
     notes: str | None = None
 
 
-@router.get("/recurring-incomes")
-async def list_recurring_incomes(
-    holder_id: int | None = Query(default=None),
-    fy: str | None = Query(default=None),
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+async def _compute_recurring_incomes(
+    holder_id: int | None,
+    fy: str | None,
+    current_user: User,
+    db: AsyncSession,
 ) -> dict:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
@@ -375,6 +407,27 @@ async def list_recurring_incomes(
         "totals_by_type": totals_by_type,
         "grand_total_fy": round(sum(totals_by_type.values()), 2),
     }
+
+
+@router.get("/recurring-incomes")
+async def list_recurring_incomes(
+    request: Request,
+    holder_id: int | None = Query(default=None),
+    fy: str | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    if holder_id is not None:
+        await assert_holder_owned(db, holder_id, current_user.id)
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="recurring_incomes",
+        user_id=current_user.id,
+        params={"holder_id": holder_id, "fy": fy},
+        compute_fn=lambda: _compute_recurring_incomes(holder_id, fy, current_user, db),
+        persist=False,
+    )
 
 
 @router.post("/recurring-incomes", status_code=201)

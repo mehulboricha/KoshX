@@ -125,6 +125,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   React.useEffect(() => {
     refreshAuth();
+    if (typeof window === "undefined") return;
+    const onUnauth = () => {
+      setApiCacheUser(null);
+      clearApiClientCache();
+      resetUserPrefsMemory();
+      setAuthenticated(false);
+      setUser(null);
+      setImpersonating(false);
+      setImpersonator(null);
+      setPinLocked(false);
+    };
+    window.addEventListener("koshx:unauthorized", onUnauth);
+    return () => window.removeEventListener("koshx:unauthorized", onUnauth);
   }, [refreshAuth]);
 
   React.useEffect(() => {
@@ -147,7 +160,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     };
     check();
-    const timer = window.setInterval(check, 15_000);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      check();
+    }, 15_000);
     const onFocus = () => check();
     const onVis = () => {
       if (document.visibilityState === "visible") check();

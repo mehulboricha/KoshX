@@ -31,7 +31,7 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
     setTheme(initial);
     document.documentElement.classList.toggle("dark", initial === "dark");
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", initial === "dark" ? "#0b1120" : "#f8fafc");
+    if (meta) meta.setAttribute("content", initial === "dark" ? "#090b10" : "#f8fafc");
   }, []);
 
   const toggleTheme = React.useCallback(() => {
@@ -39,7 +39,7 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
       const next = prev === "dark" ? "light" : "dark";
       document.documentElement.classList.toggle("dark", next === "dark");
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute("content", next === "dark" ? "#0b1120" : "#f8fafc");
+      if (meta) meta.setAttribute("content", next === "dark" ? "#090b10" : "#f8fafc");
       try {
         window.localStorage.setItem("koshx_theme", next);
       } catch {

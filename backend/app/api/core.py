@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,19 +38,31 @@ from app.schemas.core import (
 from app.services.asset_classification import resolve_asset_tax_bucket, sync_mf_asset_allocations
 from app.services.connectivity import is_network_error, is_wan_circuit_open, trip_wan_circuit
 from app.services.defaults import DEFAULT_TARGET_ALLOCATION, ensure_default_cas_rules
+from app.services.response_cache import serve_cached_json
 
 router = APIRouter(tags=["core"])
 
 
+async def _compute_holders(user_id: int, db: AsyncSession) -> list[dict]:
+    rows = (await db.execute(select(Holder).where(Holder.user_id == user_id).order_by(Holder.id))).scalars().all()
+    return [HolderOut.model_validate(r).model_dump(mode="json") for r in rows]
+
+
 @router.get("/holders", response_model=list[HolderOut])
 async def list_holders(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-):
-    rows = (
-        await db.execute(select(Holder).where(Holder.user_id == current_user.id).order_by(Holder.id))
-    ).scalars().all()
-    return rows
+) -> Response:
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="holders",
+        user_id=current_user.id,
+        params={},
+        compute_fn=lambda: _compute_holders(current_user.id, db),
+        persist=False,
+    )
 
 
 @router.post("/holders", response_model=HolderOut, status_code=201)
@@ -117,12 +129,7 @@ async def delete_holder(
     await db.commit()
 
 
-@router.get("/assets", response_model=list[AssetOut])
-async def list_assets(
-    asset_class: str | None = Query(default=None),
-    _current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
+async def _compute_assets(asset_class: str | None, db: AsyncSession) -> list[dict]:
     stmt = select(Asset).order_by(Asset.asset_class, Asset.name)
     if asset_class:
         stmt = stmt.where(Asset.asset_class == asset_class)
@@ -130,7 +137,25 @@ async def list_assets(
     for a in rows:
         if not (a.name or "").strip():
             a.name = (a.symbol_or_amfi_code or "").strip() or f"Asset #{a.id}"
-    return rows
+    return [AssetOut.model_validate(a).model_dump(mode="json") for a in rows]
+
+
+@router.get("/assets", response_model=list[AssetOut])
+async def list_assets(
+    request: Request,
+    asset_class: str | None = Query(default=None),
+    _current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="assets",
+        user_id=None,
+        params={"asset_class": asset_class},
+        compute_fn=lambda: _compute_assets(asset_class, db),
+        persist=False,
+    )
 
 
 @router.post("/assets", response_model=AssetOut, status_code=201)
@@ -490,15 +515,28 @@ async def upsert_cas_rule(
     return rule
 
 
-@router.get("/settings/target-allocation")
-async def get_target_allocation(
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-):
-    row = await db.get(AppSetting, f"target_allocation:u{current_user.id}")
-    if row is None and current_user.id == 1:
+async def _compute_target_allocation(user_id: int, db: AsyncSession) -> dict:
+    row = await db.get(AppSetting, f"target_allocation:u{user_id}")
+    if row is None and user_id == 1:
         row = await db.get(AppSetting, "target_allocation")
     return row.value_json if row else DEFAULT_TARGET_ALLOCATION
+
+
+@router.get("/settings/target-allocation")
+async def get_target_allocation(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="target_allocation",
+        user_id=current_user.id,
+        params={},
+        compute_fn=lambda: _compute_target_allocation(current_user.id, db),
+        persist=False,
+    )
 
 
 @router.put("/settings/target-allocation")

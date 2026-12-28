@@ -638,6 +638,14 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       return staleIdbEntry.data as T;
     }
     if (!res.ok) {
+      if (
+        res.status === 401 &&
+        !path.startsWith("/auth/") &&
+        !path.startsWith("/system/auth/") &&
+        typeof window !== "undefined"
+      ) {
+        window.dispatchEvent(new CustomEvent("koshx:unauthorized"));
+      }
       const text = await res.text();
       let msg = text;
       try {
@@ -656,6 +664,12 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
         await clearApiClientCacheAsync();
       } else {
         await Promise.all(invPrefixes.map((p) => clearApiClientCacheAsync(p)));
+      }
+      if (
+        typeof window !== "undefined" &&
+        (invPrefixes === null || invPrefixes.includes("/action-center"))
+      ) {
+        window.dispatchEvent(new CustomEvent("koshx:alerts-dirty"));
       }
     } else if (ttlMs > 0 && reqEpoch === _API_CACHE_EPOCH) {
       _setClientCache(path, data, ttlMs, etag);
