@@ -196,6 +196,7 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       packages: write
     strategy:
       fail-fast: false
@@ -204,11 +205,92 @@ jobs:
           - koshx-backend
           - koshx-frontend
     steps:
-      - name: Delete old untagged and superseded GHCR versions
-        uses: actions/delete-package-versions@v5
+      - name: Lowercase image name
+        id: prep
+        run: echo "image=$(echo 'ghcr.io/${{ github.repository_owner }}/${{ matrix.package }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
         with:
-          package-name: ${{ matrix.package }}
-          package-type: container
-          delete-untagged-versions: true
-          min-versions-to-keep: 1
-          ignore-versions: "^v[0-9]+"
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prune superseded GHCR versions (preserving multi-arch child manifests)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          PKG: ${{ matrix.package }}
+          IMAGE: ${{ steps.prep.outputs.image }}
+        run: |
+          set -euo pipefail
+
+          API_BASE="/user/packages/container/${PKG}"
+          if ! VERSIONS_JSON=$(gh api --paginate "${API_BASE}/versions?per_page=100" 2>/dev/null); then
+            API_BASE="/orgs/${OWNER}/packages/container/${PKG}"
+            VERSIONS_JSON=$(gh api --paginate "${API_BASE}/versions?per_page=100")
+          fi
+
+          RETAINED_TAGS=$(echo "$VERSIONS_JSON" | jq -r '
+            .[] | .metadata.container.tags[]? | select(. == "latest" or test("^v[0-9]+"))
+          ' | sort -u)
+
+          if [ -z "$RETAINED_TAGS" ]; then
+            echo "ERROR: No retained tags (latest / v*) found for ${IMAGE}; aborting prune."
+            exit 1
+          fi
+
+          KEEP_DIGESTS=""
+          for tag in $RETAINED_TAGS; do
+            echo "Resolving child manifests for ${IMAGE}:${tag}..."
+            RAW_INDEX=$(docker buildx imagetools inspect --raw "${IMAGE}:${tag}")
+            CHILD_DIGESTS=$(echo "$RAW_INDEX" | jq -r '.manifests[]?.digest // empty')
+            if [ -z "$CHILD_DIGESTS" ]; then
+              echo "ERROR: Empty child digest list for ${IMAGE}:${tag}; aborting prune to avoid dangling index."
+              exit 1
+            fi
+            KEEP_DIGESTS="${KEEP_DIGESTS}"$'\n'"${CHILD_DIGESTS}"
+          done
+          KEEP_DIGESTS=$(echo "$KEEP_DIGESTS" | grep -v '^$' | sort -u)
+
+          echo "Protected child digests:"
+          echo "$KEEP_DIGESTS"
+
+          echo "$VERSIONS_JSON" | jq -c '.[] | {id, name, tags: (.metadata.container.tags // [])}' | while read -r row; do
+            VER_ID=$(echo "$row" | jq -r '.id')
+            VER_NAME=$(echo "$row" | jq -r '.name')
+            HAS_RETAINED_TAG=$(echo "$row" | jq -r '[.tags[] | select(. == "latest" or test("^v[0-9]+"))] | length')
+
+            if [ "$HAS_RETAINED_TAG" -gt 0 ]; then
+              echo "KEEP tagged version ${VER_ID} (${VER_NAME})"
+              continue
+            fi
+
+            if echo "$KEEP_DIGESTS" | grep -Fxq "$VER_NAME"; then
+              echo "KEEP child manifest ${VER_ID} (${VER_NAME})"
+              continue
+            fi
+
+            echo "DELETE superseded version ${VER_ID} (${VER_NAME})"
+            gh api -X DELETE "${API_BASE}/versions/${VER_ID}"
+          done
+
+      - name: Verify multi-arch index and all child manifests post-prune
+        env:
+          IMAGE: ${{ steps.prep.outputs.image }}
+        run: |
+          set -euo pipefail
+          RAW_INDEX=$(docker buildx imagetools inspect --raw "${IMAGE}:latest")
+          CHILD_DIGESTS=$(echo "$RAW_INDEX" | jq -r '.manifests[]?.digest // empty')
+          if [ -z "$CHILD_DIGESTS" ]; then
+            echo "ERROR: ${IMAGE}:latest returned no child manifests!"
+            exit 1
+          fi
+          echo "Verified index ${IMAGE}:latest; checking child manifests..."
+          for digest in $CHILD_DIGESTS; do
+            docker buildx imagetools inspect --raw "${IMAGE}@${digest}" >/dev/null
+            echo "OK ${IMAGE}@${digest}"
+          done
