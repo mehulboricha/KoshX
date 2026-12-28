@@ -844,10 +844,14 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
                 assert pruned["sync_deleted"] >= 1
 
             # Test AuthRateLimiter stale key cleanup
+            import time
+
             from app.services.auth import AuthRateLimiter
+
             rl = AuthRateLimiter()
+            stale_ts = time.monotonic() - 120.0
             for idx in range(520):
-                rl._attempts[f"ip:{idx}"] = [0.0]
+                rl._attempts[f"ip:{idx}"] = [stale_ts]
             rl.record_failure("ip:fresh", window_seconds=60)
             assert len(rl._attempts) == 1
 
