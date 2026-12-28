@@ -55,11 +55,11 @@ jobs:
           npm run typecheck
           npm run build
 
-  publish-ghcr:
-    name: Publish Multi-Arch Images to GHCR
+  build-arch:
+    name: Build Native ${{ matrix.arch }} (${{ matrix.service }})
     needs: test
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
@@ -70,21 +70,93 @@ jobs:
           - service: backend
             context: ./backend
             target: runtime
-            image: ghcr.io/${{ github.repository_owner }}/koshx-backend
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - service: backend
+            context: ./backend
+            target: runtime
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
           - service: frontend
             context: ./frontend
             target: runner
-            image: ghcr.io/${{ github.repository_owner }}/koshx-frontend
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - service: frontend
+            context: ./frontend
+            target: runner
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Lowercase image name
-        id: meta_prep
-        run: echo "image=$(echo '${{ matrix.image }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+        id: prep
+        run: echo "image=$(echo 'ghcr.io/${{ github.repository_owner }}/koshx-${{ matrix.service }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push arch digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ steps.prep.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.service }}-${{ matrix.arch }}
+
+      - name: Save digest artifact
+        run: |
+          mkdir -p /tmp/digests
+          echo -n "${{ steps.build.outputs.digest }}" > /tmp/digests/${{ matrix.service }}-${{ matrix.arch }}
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.service }}-${{ matrix.arch }}
+          path: /tmp/digests/${{ matrix.service }}-${{ matrix.arch }}
+          retention-days: 1
+
+  publish-ghcr:
+    name: Merge Multi-Arch Manifest (${{ matrix.service }})
+    needs: build-arch
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - backend
+          - frontend
+    steps:
+      - name: Download arch digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digest-${{ matrix.service }}-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Lowercase image name
+        id: prep
+        run: echo "image=$(echo 'ghcr.io/${{ github.repository_owner }}/koshx-${{ matrix.service }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -100,23 +172,23 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ${{ steps.meta_prep.outputs.image }}
+          images: ${{ steps.prep.outputs.image }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Build and push multi-arch image
-        uses: docker/build-push-action@v6
-        with:
-          context: ${{ matrix.context }}
-          target: ${{ matrix.target }}
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=min,scope=${{ matrix.service }}
+      - name: Create and push multi-arch manifest list
+        run: |
+          AMD64_DIGEST=$(cat /tmp/digests/${{ matrix.service }}-amd64)
+          ARM64_DIGEST=$(cat /tmp/digests/${{ matrix.service }}-arm64)
+          TAG_ARGS=""
+          for tag in ${{ steps.meta.outputs.tags }}; do
+            TAG_ARGS="$TAG_ARGS -t $tag"
+          done
+          docker buildx imagetools create $TAG_ARGS \
+            "${{ steps.prep.outputs.image }}@${AMD64_DIGEST}" \
+            "${{ steps.prep.outputs.image }}@${ARM64_DIGEST}"
 
   cleanup-ghcr:
     name: Prune Old GHCR Image Versions
