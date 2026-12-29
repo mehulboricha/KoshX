@@ -180,12 +180,12 @@ export default function FySnapshotsPage() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <div className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/25 p-3">
+          <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3">
+            <div className="col-span-2 sm:col-span-1 rounded-lg border border-[var(--border)] bg-[var(--muted)]/25 p-3">
               <div className="text-xs text-[var(--muted-foreground)]">Window XIRR ({returnTf === "ALL" ? "All Time" : returnTf})</div>
               <div
                 className={cn(
-                  "mt-1 text-2xl font-semibold font-mono-num",
+                  "mt-1 text-lg sm:text-2xl font-semibold font-mono-num",
                   (activeWin?.xirr_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
                 )}
               >
@@ -201,7 +201,7 @@ export default function FySnapshotsPage() {
               <div className="text-xs text-[var(--muted-foreground)]">Avg Annual Return (INR)</div>
               <div
                 className={cn(
-                  "mt-1 text-2xl font-semibold font-mono-num",
+                  "mt-1 text-lg sm:text-2xl font-semibold font-mono-num truncate",
                   (activeWin?.avg_annual_return_inr ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
                   blur,
                 )}
@@ -218,7 +218,7 @@ export default function FySnapshotsPage() {
               <div className="text-xs text-[var(--muted-foreground)]">Avg Monthly Return (INR)</div>
               <div
                 className={cn(
-                  "mt-1 text-2xl font-semibold font-mono-num",
+                  "mt-1 text-lg sm:text-2xl font-semibold font-mono-num truncate",
                   (activeWin?.avg_monthly_return_inr ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
                   blur,
                 )}

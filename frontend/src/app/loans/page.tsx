@@ -191,11 +191,11 @@ export default function LoansPage() {
 
   return (
     <AppShell onDataMutated={load}>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3">
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Loan Outstanding</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-rose-500", blur)}>{formatINR(loans?.total_outstanding ?? 0)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-rose-500 truncate", blur)}>{formatINR(loans?.total_outstanding ?? 0)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             {(loans?.loans ?? []).length} active loan(s)
@@ -204,11 +204,11 @@ export default function LoansPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Monthly EMI Outflow</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(totalMonthlyEmi)}/mo</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(totalMonthlyEmi)}/mo</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">Combined across active facilities</CardContent>
         </Card>
-        <Card>
+        <Card className="col-span-2 sm:col-span-1">
           <CardHeader className="pb-1 flex flex-row items-center justify-between gap-2">
             <div>
               <CardDescription>Manage Facilities</CardDescription>

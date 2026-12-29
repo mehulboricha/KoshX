@@ -64,7 +64,7 @@ koshx/
     ├── Dockerfile
     ├── next.config.ts
     ├── package.json
-    ├── public/                     # manifest.json, sw.js (koshx-static-v5), offline.html, logo.png, icon-64.png, icon-192.png, icon-512.png, apple-touch-icon.png
+    ├── public/                     # manifest.json, sw.js (koshx-static-v6), offline.html, logo.png, icon-64.png, icon-192.png, icon-512.png, apple-touch-icon.png
     └── src/
         ├── app/                    # 26 App Router pages + layout.tsx + globals.css
         ├── components/             # AppShell, AuthProvider, FilterProvider, ThemeProvider, PwaRegister, EChartBox, ui/*
@@ -263,7 +263,7 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
   - `apiFetch` deduplicates concurrent `GET`s, caches read-only endpoints in memory (`120` max FIFO, `300s`/`90s` TTL), invalidates automatically on mutations/sync/auth switches, and polls jobs at 600ms. Active MF view lazy-loads transactions only when opening Transaction Ledger.
   - `EChartBox` caps `devicePixelRatio <= 2`, disables animations by default, auto-applies `sampling: "lttb"` on `line` series > 250 points, uses `lazyUpdate: true`, and throttles `ResizeObserver` via `requestAnimationFrame`.
   - Sticky header avoids `backdrop-blur` compositing overhead; mobile views shield `--pwa-top-inset` (`env(safe-area-inset-top) + 8px` in mobile standalone mode) / `env(safe-area-inset-bottom)` with `appleWebApp.statusBarStyle: "black"`; CSS sets `overscroll-behavior-y: contain`, `touch-action: manipulation`, `16px` mobile form controls, thin theme-matched scrollbars, `prefers-reduced-motion: reduce`, and pinch/gesture zoom prevention (`viewport.userScalable: false` + `PwaRegister` gesture/wheel guards without blocking passive touch scrolling, plus a theme-aware SW update pill) so iOS/Mac PWAs behave like native apps.
-  - PWA (`manifest.json`, `logo.png`, `icon-64.png`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`, `appleWebApp` standalone meta + `viewportFit: "cover"`, `sw.js` `koshx-static-v5` + `offline.html`): caches immutable static JS/CSS/font/icon bundles and serves a precached offline shell for unreachable navigation requests while passing `/api/*` directly to network.
+  - PWA (`manifest.json`, `logo.png`, `icon-64.png`, `icon-192.png`, `icon-512.png`, `apple-touch-icon.png`, `appleWebApp` standalone meta + `viewportFit: "cover"`, `sw.js` `koshx-static-v6` + `offline.html`): caches immutable static JS/CSS/font/icon bundles and serves a precached offline shell for unreachable navigation requests while passing `/api/*` directly to network.
 
 ---
 

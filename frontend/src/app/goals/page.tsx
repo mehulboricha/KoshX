@@ -107,24 +107,24 @@ export default function GoalsPage() {
 
   return (
     <AppShell onDataMutated={load}>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3">
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Goal Corpus Target</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(totalTarget)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(totalTarget)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">{(goals?.goals ?? []).length} goal(s) tracked</CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Funded So Far</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>{formatINR(totalFunded)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>{formatINR(totalFunded)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             {totalTarget > 0 ? `${Math.round((totalFunded / totalTarget) * 100)}% overall progress` : "Link assets to fund goals"}
           </CardContent>
         </Card>
-        <Card>
+        <Card className="col-span-2 sm:col-span-1">
           <CardHeader className="pb-1 flex flex-row items-center justify-between gap-2">
             <div>
               <CardDescription>New Milestone</CardDescription>

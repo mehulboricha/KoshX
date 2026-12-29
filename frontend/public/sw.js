@@ -1,4 +1,4 @@
-const CACHE_NAME = "koshx-static-v5";
+const CACHE_NAME = "koshx-static-v6";
 const MAX_IMMUTABLE_ENTRIES = 160;
 const STATIC_ASSETS = new Set([
   "/offline.html",

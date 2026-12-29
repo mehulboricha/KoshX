@@ -215,11 +215,11 @@ export default function BankAccountsPage() {
 
   return (
     <AppShell onDataMutated={load}>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3">
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Current Bank Balance</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(data?.total_balance ?? 0)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(data?.total_balance ?? 0)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             {accounts.length} account{accounts.length === 1 ? "" : "s"} in view
@@ -228,16 +228,16 @@ export default function BankAccountsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Liquid Cash (Emergency Pool)</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>{formatINR(liquidTotal)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>{formatINR(liquidTotal)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             Included in Liquid Net Worth &amp; Emergency Runway
           </CardContent>
         </Card>
-        <Card>
+        <Card className="col-span-2 sm:col-span-1">
           <CardHeader className="pb-1">
             <CardDescription>Preceding FY History Tracked</CardDescription>
-            <CardTitle className="font-mono-num text-2xl">{fyColumns.length} FYs</CardTitle>
+            <CardTitle className="font-mono-num text-lg sm:text-2xl">{fyColumns.length} FYs</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             Powers 31 March FY-End Net Worth snapshots

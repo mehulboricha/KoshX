@@ -475,11 +475,11 @@ export default function FixedDepositsPage() {
 
   return (
     <AppShell onDataMutated={load}>
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4 sm:grid-cols-3">
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>FD / RD Current Value</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(fds?.total_current_value ?? 0)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(fds?.total_current_value ?? 0)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             {(fds?.deposits ?? []).filter((d) => !d.is_closed).length} active deposits
@@ -488,16 +488,16 @@ export default function FixedDepositsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Annual FD Interest</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>{formatINR(totalAnnualInt)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>{formatINR(totalAnnualInt)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             Across cumulative &amp; periodic payout FDs
           </CardContent>
         </Card>
-        <Card>
+        <Card className="col-span-2 sm:col-span-1">
           <CardHeader className="pb-1">
             <CardDescription>PPF / EPF / VPF Balance</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(ppf?.total_balance ?? 0)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(ppf?.total_balance ?? 0)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             {(ppf?.accounts ?? []).length} retirement / provident account(s)
