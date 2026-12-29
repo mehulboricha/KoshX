@@ -30,6 +30,9 @@ concurrency:
 env:
   REGISTRY: ghcr.io
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Backend & Frontend CI

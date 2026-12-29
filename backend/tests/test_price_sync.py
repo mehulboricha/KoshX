@@ -117,12 +117,12 @@ async def test_sync_all_sources_with_mock_transport(db_session: AsyncSession) ->
     await db_session.commit()
 
     def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        if "api.mfapi.in" in url:
+        host = (request.url.host or "").lower()
+        if host == "api.mfapi.in":
             return httpx.Response(200, json={"data": [{"date": "28-03-2025", "nav": "88.10"}]})
-        if "amfiindia.com" in url:
+        if host == "amfiindia.com" or host.endswith(".amfiindia.com"):
             return httpx.Response(200, text="122639;INF;-;PPFAS;89.50;01-Apr-2025\n")
-        if "finance.yahoo.com" in url:
+        if host == "finance.yahoo.com" or host.endswith(".finance.yahoo.com"):
             return httpx.Response(
                 200,
                 json={
@@ -134,9 +134,9 @@ async def test_sync_all_sources_with_mock_transport(db_session: AsyncSession) ->
                     }
                 },
             )
-        if "ibjarates.com" in url:
+        if host == "ibjarates.com" or host.endswith(".ibjarates.com"):
             return httpx.Response(200, text='<span id="GoldRatesCompare999">90,120</span>')
-        if "npsnav.in" in url:
+        if host == "npsnav.in":
             return httpx.Response(200, json={"data": [{"date": "2025-03-31", "nav": "47.20"}]})
         return httpx.Response(404)
 

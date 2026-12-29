@@ -949,8 +949,9 @@ async def test_physical_gold_2016_historical_backfill_and_graph_timeline(db_sess
         ts_2024 = int(datetime(2024, 1, 2, tzinfo=UTC).timestamp())
 
         def handler(request: httpx.Request) -> httpx.Response:
+            host = (request.url.host or "").lower()
             u = str(request.url)
-            if "ibjarates.com" in u:
+            if host == "ibjarates.com" or host.endswith(".ibjarates.com"):
                 return httpx.Response(200, text='<span id="GoldRatesCompare999">78,500</span>')
             if "GC=F" in u:
                 return httpx.Response(
