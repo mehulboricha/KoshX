@@ -614,7 +614,7 @@ export default function GoldPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Gold Holding (24K Eq.)</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{data?.total_24k_grams ?? 0} g</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{data?.total_24k_grams ?? 0} g</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">Physical + Gold ETF + SGB unified weight</CardContent>
         </Card>
@@ -622,7 +622,7 @@ export default function GoldPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Gold Valuation vs. Cost</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-amber-500", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-amber-500 truncate", blur)}>
               {formatINR(data?.total_value_inr ?? 0)}
             </CardTitle>
           </CardHeader>
@@ -660,7 +660,7 @@ export default function GoldPage() {
             <CardDescription>Combined Gold Portfolio XIRR</CardDescription>
             <CardTitle
               className={cn(
-                "font-mono-num text-2xl",
+                "font-mono-num text-lg sm:text-2xl",
                 (data?.combined_xirr_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
               )}
             >
@@ -678,7 +678,7 @@ export default function GoldPage() {
           <CardHeader className="pb-1 flex flex-row flex-wrap items-center justify-between gap-2">
             <div>
               <CardDescription>IBJA 999 Rate (per gram)</CardDescription>
-              <CardTitle className="font-mono-num text-2xl">₹{data?.ibja_999_price.toLocaleString("en-IN") ?? "—"}</CardTitle>
+              <CardTitle className="font-mono-num text-lg sm:text-2xl truncate">₹{data?.ibja_999_price.toLocaleString("en-IN") ?? "—"}</CardTitle>
             </div>
             <div className="flex flex-wrap gap-1.5">
               <Button size="sm" variant="outline" disabled={syncing} onClick={() => runTargetedSync(["YAHOO", "IBJA"])}>

@@ -138,7 +138,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-4 pt-[12vh]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 p-3 pt-[calc(1rem+var(--pwa-top-inset))] sm:p-4 sm:pt-[12vh]"
       onClick={onClose}
     >
       <div
@@ -176,13 +176,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-[var(--muted-foreground)] hover:bg-[var(--muted)]"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] cursor-pointer"
             aria-label="Close command palette"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="max-h-80 overflow-y-auto divide-y divide-[var(--border)]/50">
+        <div className="max-h-[55dvh] sm:max-h-80 overflow-y-auto divide-y divide-[var(--border)]/50">
           {results.map((item, idx) => (
             <button
               key={item.id}

@@ -516,7 +516,7 @@ export default function VehicleDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>Gross Expense</CardDescription>
-              <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(tot.gross_total)}</CardTitle>
+              <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(tot.gross_total)}</CardTitle>
             </CardHeader>
             <CardContent className={cn("text-xs text-[var(--muted-foreground)]", blur)}>
               Fuel {formatINR(tot.fuel_total)} &bull; Maint {formatINR(tot.maintenance_total)} &bull; FASTag {formatINR(tot.fastag_total)} &bull; Acc {formatINR(tot.accessories_total)}
@@ -525,7 +525,7 @@ export default function VehicleDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>Net Out-of-Pocket</CardDescription>
-              <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>{formatINR(tot.net_total)}</CardTitle>
+              <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>{formatINR(tot.net_total)}</CardTitle>
             </CardHeader>
             <CardContent className={cn("text-xs text-[var(--muted-foreground)]", blur)}>
               Recovered {formatINR(tot.reimbursements_total)} from shared trips
@@ -534,7 +534,7 @@ export default function VehicleDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>Running Cost (Gross / Net)</CardDescription>
-              <CardTitle className="font-mono-num text-2xl">
+              <CardTitle className="font-mono-num text-lg sm:text-2xl truncate">
                 {tot.gross_ppkm !== null ? `₹${tot.gross_ppkm}` : "—"} /{" "}
                 <span className="text-emerald-500">{tot.net_ppkm !== null ? `₹${tot.net_ppkm}` : "—"}</span>
               </CardTitle>
@@ -546,7 +546,7 @@ export default function VehicleDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>All-Time Weighted Mileage</CardDescription>
-              <CardTitle className="font-mono-num text-2xl text-emerald-500">
+              <CardTitle className="font-mono-num text-lg sm:text-2xl text-emerald-500 truncate">
                 {detail?.fuel_summaries?.all_time?.[0]?.weighted_mileage_kmpl !== null &&
                 detail?.fuel_summaries?.all_time?.[0]?.weighted_mileage_kmpl !== undefined
                   ? `${detail.fuel_summaries.all_time[0].weighted_mileage_kmpl.toFixed(2)} km/L`

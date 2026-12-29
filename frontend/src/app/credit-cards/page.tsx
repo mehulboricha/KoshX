@@ -493,7 +493,7 @@ export default function CreditCardsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Card Spend (All-Time / FY)</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
               {formatINR(kpis?.total_spend_all_time ?? 0)}
             </CardTitle>
           </CardHeader>
@@ -505,7 +505,7 @@ export default function CreditCardsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Net Rewards</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>
               {formatINR(kpis?.total_net_reward_inr ?? 0)}
             </CardTitle>
           </CardHeader>
@@ -517,7 +517,7 @@ export default function CreditCardsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Blended Net Reward Rate (ARR)</CardDescription>
-            <CardTitle className="font-mono-num text-2xl text-emerald-500">
+            <CardTitle className="font-mono-num text-lg sm:text-2xl text-emerald-500">
               {(kpis?.blended_net_arr_pct ?? 0).toFixed(2)}%
             </CardTitle>
           </CardHeader>
@@ -529,7 +529,7 @@ export default function CreditCardsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Fee Waiver Progress (Active)</CardDescription>
-            <CardTitle className="font-mono-num text-2xl">
+            <CardTitle className="font-mono-num text-lg sm:text-2xl">
               {kpis?.waivers_hit ?? 0} / {kpis?.waivers_total ?? 0}
             </CardTitle>
           </CardHeader>

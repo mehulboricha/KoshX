@@ -304,7 +304,7 @@ export default function NpsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total NPS Corpus</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(totalValue)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(totalValue)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             {accounts.length} PRAN account(s) {(nps?.schemes ?? []).length > 0 ? `+ ${(nps?.schemes ?? []).length} NAV schemes` : ""}
@@ -313,7 +313,7 @@ export default function NpsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Invested</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>{formatINR(totalInvested)}</CardTitle>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>{formatINR(totalInvested)}</CardTitle>
           </CardHeader>
           <CardContent className={cn("text-xs font-mono-num", totalGain >= 0 ? "text-emerald-500" : "text-rose-500", blur)}>
             Gain: {formatINR(totalGain, { showSign: true })}
@@ -322,7 +322,7 @@ export default function NpsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Solved XIRR (Weighted)</CardDescription>
-            <CardTitle className="font-mono-num text-2xl text-emerald-500">{formatPercent(weightedXirr)}</CardTitle>
+            <CardTitle className="font-mono-num text-lg sm:text-2xl text-emerald-500">{formatPercent(weightedXirr)}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-[var(--muted-foreground)]">
             Solved from contributions &amp; latest manual value
@@ -331,7 +331,7 @@ export default function NpsPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Annual Return Run-Rate</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-amber-500", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-amber-500 truncate", blur)}>
               {formatINR(nps?.simple_annual_interest ?? 0)}/yr
             </CardTitle>
           </CardHeader>

@@ -436,7 +436,7 @@ export default function CreditCardDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>All-Time Spend</CardDescription>
-              <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+              <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
                 {formatINR(detail.grand_total.spend)}
               </CardTitle>
             </CardHeader>
@@ -449,7 +449,7 @@ export default function CreditCardDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>Grand Total Net Reward</CardDescription>
-              <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>
+              <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>
                 {formatINR(detail.grand_total.net_reward_inr)}
               </CardTitle>
             </CardHeader>
@@ -461,7 +461,7 @@ export default function CreditCardDetailPage() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>All-Time Net ARR</CardDescription>
-              <CardTitle className="font-mono-num text-2xl text-emerald-500">
+              <CardTitle className="font-mono-num text-lg sm:text-2xl text-emerald-500">
                 {detail.grand_total.net_arr_pct.toFixed(2)}%
               </CardTitle>
             </CardHeader>

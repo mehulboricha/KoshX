@@ -99,7 +99,7 @@ export default function LtcgHarvestingPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>{data?.fy ?? "Current FY"} LTCG Exemption</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
               {formatINR(data?.exemption_limit ?? 125000)}
             </CardTitle>
           </CardHeader>
@@ -109,7 +109,7 @@ export default function LtcgHarvestingPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Realized LTCG (Booked in FY)</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
               {formatINR(data?.realized_ltcg_in_fy ?? 0)}
             </CardTitle>
           </CardHeader>
@@ -119,7 +119,7 @@ export default function LtcgHarvestingPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Remaining Tax-Free Headroom</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>
               {formatINR(data?.remaining_exemption ?? 0)}
             </CardTitle>
           </CardHeader>
@@ -129,7 +129,7 @@ export default function LtcgHarvestingPage() {
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>Total Eligible LTCG (&gt;12m)</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
               {formatINR(data?.total_eligible_ltcg ?? 0)}
             </CardTitle>
           </CardHeader>

@@ -627,7 +627,7 @@ function MutualFundsInner() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>Total Invested (Active)</CardDescription>
-              <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+              <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
                 {formatINR(mfSummary.total_invested)}
               </CardTitle>
             </CardHeader>
@@ -639,7 +639,7 @@ function MutualFundsInner() {
           <Card>
             <CardHeader className="pb-1">
               <CardDescription>Current Value &amp; 1D Change</CardDescription>
-              <CardTitle className={cn("font-mono-num text-2xl text-emerald-500", blur)}>
+              <CardTitle className={cn("font-mono-num text-lg sm:text-2xl text-emerald-500 truncate", blur)}>
                 {formatINR(mfSummary.total_current_value)}
               </CardTitle>
             </CardHeader>
@@ -682,7 +682,7 @@ function MutualFundsInner() {
               <CardDescription>Total Return (Unrealized + Realized)</CardDescription>
               <CardTitle
                 className={cn(
-                  "font-mono-num text-2xl",
+                  "font-mono-num text-lg sm:text-2xl truncate",
                   mfSummary.unrealized_gain + mfSummary.realized_gain >= 0 ? "text-emerald-500" : "text-rose-500",
                   blur,
                 )}
@@ -709,7 +709,7 @@ function MutualFundsInner() {
               <CardDescription>MF Portfolio XIRR (Current / All-Time)</CardDescription>
               <CardTitle
                 className={cn(
-                  "font-mono-num text-2xl",
+                  "font-mono-num text-lg sm:text-2xl",
                   (mfSummary.current_xirr_pct ?? 0) >= 0 ? "text-emerald-500" : "text-rose-500",
                 )}
               >
