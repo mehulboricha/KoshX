@@ -6,9 +6,21 @@ on:
       - main
     tags:
       - "v*"
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+  schedule:
+    - cron: "17 21 * * 0"
   workflow_dispatch:
 
 concurrency:
@@ -40,6 +52,13 @@ jobs:
           ruff check app tests
           pytest -v
 
+      - name: Backend dependency audit (informational)
+        working-directory: backend
+        continue-on-error: true
+        run: |
+          pip install --no-cache-dir pip-audit
+          pip-audit
+
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -55,9 +74,126 @@ jobs:
           npm run typecheck
           npm run build
 
+      - name: Frontend dependency audit (informational)
+        working-directory: frontend
+        continue-on-error: true
+        run: npm audit --audit-level=high
+
+  verify-arch:
+    name: Verify Native ${{ matrix.arch }} (${{ matrix.service }})
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: backend
+            context: ./backend
+            target: runtime
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - service: backend
+            context: ./backend
+            target: runtime
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+          - service: frontend
+            context: ./frontend
+            target: runner
+            arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - service: frontend
+            context: ./frontend
+            target: runner
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          target: ${{ matrix.target }}
+          platforms: ${{ matrix.platform }}
+          load: true
+          tags: koshx-${{ matrix.service }}:verify-${{ matrix.arch }}
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ matrix.arch }}
+          provenance: false
+          sbom: false
+
+      - name: Live container boot smoke test
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.service }}" = "backend" ]; then
+            TMP_DIR=$(mktemp -d)
+            mkdir -p "$TMP_DIR/config" "$TMP_DIR/cache"
+            chmod -R 777 "$TMP_DIR"
+            trap 'docker rm -f koshx-smoke-backend >/dev/null 2>&1 || true; rm -rf "$TMP_DIR"' EXIT
+            docker run -d --name koshx-smoke-backend -p 18002:8002 \
+              -v "$TMP_DIR/config:/data/config" \
+              -v "$TMP_DIR/cache:/data/cache" \
+              -e KOSHX_ENABLE_SCHEDULER=false \
+              "koshx-backend:verify-${{ matrix.arch }}"
+            for i in $(seq 1 30); do
+              if curl -fsS http://127.0.0.1:18002/api/health >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            curl -fsS http://127.0.0.1:18002/api/health
+            echo ""
+            LOGS=$(docker logs koshx-smoke-backend 2>&1)
+            echo "$LOGS"
+            if echo "$LOGS" | grep -E '(^|[[:space:]])(ERROR|CRITICAL|Traceback)'; then
+              echo "ERROR: Unexpected error/traceback in backend logs"
+              exit 1
+            fi
+          else
+            trap 'docker rm -f koshx-smoke-frontend >/dev/null 2>&1 || true' EXIT
+            docker run -d --name koshx-smoke-frontend -p 18001:8001 \
+              -e KOSHX_BACKEND_URL=http://127.0.0.1:18002 \
+              "koshx-frontend:verify-${{ matrix.arch }}"
+            for i in $(seq 1 30); do
+              if curl -fsS -o /dev/null http://127.0.0.1:18001/login 2>/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            STATUS=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18001/login)
+            echo "Frontend /login HTTP status: $STATUS"
+            test "$STATUS" = "200"
+            LOGS=$(docker logs koshx-smoke-frontend 2>&1)
+            echo "$LOGS"
+            if echo "$LOGS" | grep -E '(^|[[:space:]])(ERROR|CRITICAL|Traceback)'; then
+              echo "ERROR: Unexpected error/traceback in frontend logs"
+              exit 1
+            fi
+          fi
+
+      - name: Trivy vulnerability scan (informational)
+        uses: aquasecurity/trivy-action@0.30.0
+        continue-on-error: true
+        with:
+          image-ref: koshx-${{ matrix.service }}:verify-${{ matrix.arch }}
+          format: table
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
   build-arch:
     name: Build Native ${{ matrix.arch }} (${{ matrix.service }})
-    needs: test
+    needs: verify-arch
     if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -119,6 +255,8 @@ jobs:
           outputs: type=image,name=${{ steps.prep.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
           cache-to: type=gha,mode=min,scope=${{ matrix.service }}-${{ matrix.arch }}
+          provenance: false
+          sbom: false
 
       - name: Save digest artifact
         run: |
