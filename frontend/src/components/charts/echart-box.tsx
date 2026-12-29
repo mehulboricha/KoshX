@@ -44,6 +44,8 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
   const optionRef = React.useRef(option);
   optionRef.current = option;
   const pendingOptionRef = React.useRef(false);
+  const legendScrollIdxRef = React.useRef(0);
+  const legendTouchRef = React.useRef<{ x: number; y: number; active: boolean }>({ x: 0, y: 0, active: false });
   const [isVisible, setIsVisible] = React.useState(false);
   const { theme } = useAppTheme();
 
@@ -103,8 +105,9 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
           type: "scroll",
           left: 4,
           right: 4,
-          pageIconSize: 10,
-          pageButtonItemGap: 4,
+          pageIconSize: 13,
+          pageButtonItemGap: 6,
+          animationDurationUpdate: 150,
           pageTextStyle: { fontSize: 10 },
           ...rawLegend,
         }
@@ -150,6 +153,13 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
       const p = params as { selected?: Record<string, boolean> } | null;
       if (p?.selected && onLegendSelectChangedRef.current) {
         onLegendSelectChangedRef.current(p.selected);
+      }
+    });
+
+    instance.on("legendscroll", (params: unknown) => {
+      const p = params as { scrollDataIndex?: number } | null;
+      if (typeof p?.scrollDataIndex === "number") {
+        legendScrollIdxRef.current = Math.max(0, p.scrollDataIndex);
       }
     });
 
@@ -203,5 +213,53 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
     pendingOptionRef.current = false;
   }, [option, theme, applyOption]);
 
-  return <div ref={ref} style={{ height }} className={className ?? "w-full"} />;
+  const handleLegendTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1 || !ref.current) return;
+    const rawLegend = optionRef.current.legend;
+    if (!rawLegend || Array.isArray(rawLegend) || typeof rawLegend !== "object") return;
+    const rect = ref.current.getBoundingClientRect();
+    const touch = e.touches[0];
+    const localY = touch.clientY - rect.top;
+    const isBottom = (rawLegend as Record<string, unknown>).bottom !== undefined;
+    const inLegendBand = isBottom ? localY >= rect.height - 52 : localY <= 52;
+    legendTouchRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      active: inLegendBand,
+    };
+  };
+
+  const handleLegendTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = legendTouchRef.current;
+    if (!state.active || e.touches.length !== 1 || !chartRef.current) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.x;
+    const dy = touch.clientY - state.y;
+    if (Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy)) {
+      const step = dx < 0 ? 2 : -2;
+      const nextIdx = Math.max(0, legendScrollIdxRef.current + step);
+      legendScrollIdxRef.current = nextIdx;
+      state.x = touch.clientX;
+      state.y = touch.clientY;
+      chartRef.current.dispatchAction({
+        type: "legendScroll",
+        scrollDataIndex: nextIdx,
+      });
+    }
+  };
+
+  const handleLegendTouchEnd = () => {
+    legendTouchRef.current.active = false;
+  };
+
+  return (
+    <div
+      ref={ref}
+      style={{ height, touchAction: "pan-y" }}
+      className={className ?? "w-full"}
+      onTouchStart={handleLegendTouchStart}
+      onTouchMove={handleLegendTouchMove}
+      onTouchEnd={handleLegendTouchEnd}
+    />
+  );
 }

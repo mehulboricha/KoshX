@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Bell,
   Briefcase,
@@ -46,10 +46,11 @@ import { CommandPalette } from "@/components/layout/command-palette";
 import { PinLockScreen } from "@/components/layout/pin-lock-screen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ToastHost } from "@/components/ui/toast";
+import { ToastHost, showToast } from "@/components/ui/toast";
 import {
   apiFetch,
   checkConnectivityNow,
+  clearApiClientCache,
   fetchActionCenter,
   fetchConnectivityStatus,
   prefetchCommonRoutes,
@@ -176,8 +177,9 @@ export function AppShell({
   onDataMutated?: () => void;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { authLoading, authenticated, user, impersonating, impersonator, pinLocked, unlockPin, lockNow, signOut, exitImpersonation } = useAuth();
-  const { theme, toggleTheme, privacyMode, togglePrivacyMode } = useAppTheme();
+  const { theme, toggleTheme, privacyMode, togglePrivacyMode, alwaysBlur, setAlwaysBlur } = useAppTheme();
   const { holders, selectedHolderId, setSelectedHolderId, liquidOnly, setLiquidOnly, refreshHolders } =
     useGlobalFilters();
   const { prefs, updatePrefs } = useUserPreferences();
@@ -195,10 +197,30 @@ export function AppShell({
   const [lanBannerDismissed, setLanBannerDismissed] = React.useState(false);
   const [urgentAlertCount, setUrgentAlertCount] = React.useState(0);
   const [totalAlertCount, setTotalAlertCount] = React.useState(0);
+  const [pullDistance, setPullDistance] = React.useState(0);
+  const [pullRefreshing, setPullRefreshing] = React.useState(false);
+  const pullTouchRef = React.useRef<{ y: number; x: number; active: boolean }>({ y: 0, x: 0, active: false });
+  const wasPinLockedRef = React.useRef(pinLocked);
 
   React.useEffect(() => {
     setMoreOpen(false);
   }, [pathname]);
+
+  React.useEffect(() => {
+    if (typeof prefs.always_blur_values === "boolean" && prefs.always_blur_values !== alwaysBlur) {
+      setAlwaysBlur(prefs.always_blur_values);
+    }
+  }, [prefs.always_blur_values, alwaysBlur, setAlwaysBlur]);
+
+  React.useEffect(() => {
+    const wasLocked = wasPinLockedRef.current;
+    wasPinLockedRef.current = pinLocked;
+    if (wasLocked && !pinLocked && typeof prefs.post_unlock_page === "string" && prefs.post_unlock_page) {
+      if (pathname !== prefs.post_unlock_page) {
+        router.replace(prefs.post_unlock_page);
+      }
+    }
+  }, [pinLocked, prefs.post_unlock_page, pathname, router]);
 
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -442,8 +464,57 @@ export function AppShell({
     }
   };
 
+  const handlePullTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1 || moreOpen || cmdOpen || pinLocked || pullRefreshing) return;
+    if (typeof window !== "undefined" && window.scrollY > 2) return;
+    const t = e.touches[0];
+    pullTouchRef.current = { y: t.clientY, x: t.clientX, active: true };
+  };
+
+  const handlePullTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const st = pullTouchRef.current;
+    if (!st.active || e.touches.length !== 1) return;
+    if (typeof window !== "undefined" && window.scrollY > 2) {
+      st.active = false;
+      setPullDistance(0);
+      return;
+    }
+    const t = e.touches[0];
+    const dy = t.clientY - st.y;
+    const dx = t.clientX - st.x;
+    if (dy > 14 && dy > Math.abs(dx) * 1.5) {
+      setPullDistance(Math.min(88, Math.round((dy - 14) * 0.5)));
+    } else if (dy <= 0) {
+      setPullDistance(0);
+    }
+  };
+
+  const handlePullTouchEnd = () => {
+    const st = pullTouchRef.current;
+    st.active = false;
+    if (pullDistance >= 52 && !pullRefreshing) {
+      setPullRefreshing(true);
+      setPullDistance(44);
+      clearApiClientCache();
+      onDataMutated?.();
+      router.refresh();
+      window.setTimeout(() => {
+        setPullRefreshing(false);
+        setPullDistance(0);
+        showToast("Refreshed", "success");
+      }, 650);
+    } else {
+      setPullDistance(0);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col md:flex-row">
+    <div
+      className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col md:flex-row"
+      onTouchStart={handlePullTouchStart}
+      onTouchMove={handlePullTouchMove}
+      onTouchEnd={handlePullTouchEnd}
+    >
       <aside
         className={cn(
           "hidden md:flex md:sticky md:top-0 md:h-screen shrink-0 border-r border-[var(--border)] bg-[var(--card)] flex-col transition-[width] duration-200",
@@ -749,6 +820,25 @@ export function AppShell({
           )}
         </header>
 
+        {(pullDistance > 8 || pullRefreshing) && (
+          <div
+            className="md:hidden flex items-center justify-center overflow-hidden transition-[height] duration-150 bg-[var(--background)]"
+            style={{ height: `${pullRefreshing ? 40 : pullDistance}px` }}
+            aria-live="polite"
+          >
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--card)] px-3 py-1 text-[11px] font-medium text-emerald-500 shadow-sm">
+              <RefreshCw className={cn("h-3 w-3", (pullRefreshing || pullDistance >= 52) && "animate-spin")} />
+              <span>
+                {pullRefreshing
+                  ? "Refreshing..."
+                  : pullDistance >= 52
+                    ? "Release to refresh"
+                    : "Pull to refresh"}
+              </span>
+            </div>
+          </div>
+        )}
+
         <main className="flex-1 p-3 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6 sm:p-6 space-y-4 sm:space-y-6 max-w-[1440px] 2xl:max-w-[1840px] w-full mx-auto">{children}</main>
       </div>
 
@@ -836,7 +926,7 @@ export function AppShell({
                   className="h-8 px-2.5 text-[11px]"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5" />
-                  Customize Bar
+                  Customize
                 </Button>
                 <Button type="button" size="icon" variant="ghost" onClick={() => setMoreOpen(false)} aria-label="Close menu">
                   <X className="h-4 w-4" />
@@ -846,17 +936,20 @@ export function AppShell({
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
               {customizingNav && (
-                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2.5 text-xs">
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-3 text-xs">
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-emerald-500">Customize Bottom Bar (Tabs 2 &amp; 4)</span>
+                    <span className="font-semibold text-emerald-500">Customize App</span>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
                         updatePrefs({
                           mobile_nav_slot2: DEFAULT_SLOT2_HREF,
                           mobile_nav_slot4: DEFAULT_SLOT4_HREF,
-                        })
-                      }
+                          post_unlock_page: "",
+                          always_blur_values: false,
+                        });
+                        setAlwaysBlur(false);
+                      }}
                       className="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline cursor-pointer"
                     >
                       Reset
@@ -864,7 +957,7 @@ export function AppShell({
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-1">
-                      <span className="text-[10px] text-[var(--muted-foreground)]">Tab 2</span>
+                      <span className="text-[10px] text-[var(--muted-foreground)]">Bottom Tab 2</span>
                       <select
                         value={mobilePrimaryTabs[1]?.href ?? DEFAULT_SLOT2_HREF}
                         onChange={(e) => updatePrefs({ mobile_nav_slot2: e.target.value })}
@@ -878,7 +971,7 @@ export function AppShell({
                       </select>
                     </label>
                     <label className="space-y-1">
-                      <span className="text-[10px] text-[var(--muted-foreground)]">Tab 4</span>
+                      <span className="text-[10px] text-[var(--muted-foreground)]">Bottom Tab 4</span>
                       <select
                         value={mobilePrimaryTabs[3]?.href ?? DEFAULT_SLOT4_HREF}
                         onChange={(e) => updatePrefs({ mobile_nav_slot4: e.target.value })}
@@ -892,6 +985,40 @@ export function AppShell({
                       </select>
                     </label>
                   </div>
+                  <label className="block space-y-1">
+                    <span className="text-[10px] text-[var(--muted-foreground)]">After Unlock Open</span>
+                    <select
+                      value={typeof prefs.post_unlock_page === "string" ? prefs.post_unlock_page : ""}
+                      onChange={(e) => updatePrefs({ post_unlock_page: e.target.value })}
+                      className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+                    >
+                      <option value="">Stay on Current Page</option>
+                      <option value="/">Dashboard</option>
+                      <option value="/alerts">Alerts</option>
+                      {selectableMobileTabs.map((item) => (
+                        <option key={item.href} value={item.href}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 px-2.5 py-2 cursor-pointer">
+                    <div>
+                      <div className="font-medium text-[var(--foreground)]">Always Blur Values</div>
+                      <div className="text-[10px] text-[var(--muted-foreground)]">
+                        Start every session with ₹, weights &amp; units blurred
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={alwaysBlur}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setAlwaysBlur(next);
+                        updatePrefs({ always_blur_values: next });
+                      }}
+                    />
+                  </label>
                 </div>
               )}
               <div className="grid grid-cols-3 gap-2">

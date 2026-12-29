@@ -2360,6 +2360,8 @@ export interface UserUiPreferences {
   veh_summary_mode?: "yearly" | "fy" | "all_time";
   mobile_nav_slot2?: string;
   mobile_nav_slot4?: string;
+  always_blur_values?: boolean;
+  post_unlock_page?: string;
   veh_service_components?: Array<{
     key: string;
     label: string;

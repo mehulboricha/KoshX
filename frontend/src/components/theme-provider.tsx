@@ -7,6 +7,9 @@ interface ThemeContextValue {
   toggleTheme: () => void;
   privacyMode: boolean;
   togglePrivacyMode: () => void;
+  setPrivacyMode: (val: boolean) => void;
+  alwaysBlur: boolean;
+  setAlwaysBlur: (val: boolean) => void;
 }
 
 const ThemeContext = React.createContext<ThemeContextValue>({
@@ -14,21 +17,29 @@ const ThemeContext = React.createContext<ThemeContextValue>({
   toggleTheme: () => {},
   privacyMode: false,
   togglePrivacyMode: () => {},
+  setPrivacyMode: () => {},
+  alwaysBlur: false,
+  setAlwaysBlur: () => {},
 });
 
 export function AppThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = React.useState<"dark" | "light">("dark");
   const [privacyMode, setPrivacyMode] = React.useState(false);
+  const [alwaysBlur, setAlwaysBlurState] = React.useState(false);
 
   React.useEffect(() => {
     let saved: string | null = null;
+    let savedBlur = false;
     try {
       saved = window.localStorage.getItem("koshx_theme");
+      savedBlur = window.localStorage.getItem("koshx_always_blur") === "1";
     } catch {
       saved = null;
     }
     const initial = saved === "light" ? "light" : "dark";
     setTheme(initial);
+    setAlwaysBlurState(savedBlur);
+    if (savedBlur) setPrivacyMode(true);
     document.documentElement.classList.toggle("dark", initial === "dark");
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", initial === "dark" ? "#090b10" : "#f8fafc");
@@ -53,9 +64,19 @@ export function AppThemeProvider({ children }: { children: React.ReactNode }) {
     setPrivacyMode((prev) => !prev);
   }, []);
 
+  const setAlwaysBlur = React.useCallback((val: boolean) => {
+    setAlwaysBlurState(val);
+    setPrivacyMode(val);
+    try {
+      window.localStorage.setItem("koshx_always_blur", val ? "1" : "0");
+    } catch {
+      // ignore storage restrictions
+    }
+  }, []);
+
   return (
     <ThemeContext.Provider
-      value={{ theme, toggleTheme, privacyMode, togglePrivacyMode }}
+      value={{ theme, toggleTheme, privacyMode, togglePrivacyMode, setPrivacyMode, alwaysBlur, setAlwaysBlur }}
     >
       {children}
     </ThemeContext.Provider>
