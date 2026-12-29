@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
     unoptimized: true,
   },
   experimental: {
-    middlewareClientMaxBodySize: "512mb",
+    proxyClientMaxBodySize: "512mb",
     proxyTimeout: 300_000,
     optimizePackageImports: ["lucide-react"],
   },

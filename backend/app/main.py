@@ -218,6 +218,12 @@ async def _nightly_mf_research_prewarm_job() -> None:
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     try:
+        import anyio
+
+        anyio.to_thread.current_default_thread_limiter().total_tokens = 24
+    except Exception:
+        pass
+    try:
         migrate_legacy_single_db_layout()
         await ensure_cache_tables(engine)
     except Exception:

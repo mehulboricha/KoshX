@@ -682,11 +682,19 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
   if (ttlMs > 0) {
     _API_INFLIGHT_GETS.set(path, run);
-    try {
-      return await run;
-    } finally {
+    const cleanupRun = run.finally(() => {
       _API_INFLIGHT_GETS.delete(path);
+    });
+    if (
+      staleIdbEntry &&
+      staleIdbEntry.savedAt > 0 &&
+      Date.now() - staleIdbEntry.savedAt < 86_400_000
+    ) {
+      // True Stale-While-Revalidate: return cached IndexedDB snapshot in 0ms while revalidating via ETag in background
+      void cleanupRun.catch(() => undefined);
+      return staleIdbEntry.data as T;
     }
+    return await cleanupRun;
   }
   return await run;
 }

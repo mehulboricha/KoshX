@@ -18,6 +18,7 @@ LABEL org.opencontainers.image.source="https://github.com/mehulboricha/KoshX" \
 WORKDIR /app
 ENV NODE_ENV=production \
     NODE_OPTIONS="--max-old-space-size=384" \
+    UV_THREADPOOL_SIZE=4 \
     HOSTNAME=0.0.0.0 \
     PORT=8001 \
     TZ=Asia/Kolkata

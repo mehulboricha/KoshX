@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.engine.fifo import INFLOW_TYPES, OUTFLOW_TYPES, LedgerTx, compute_fifo_timeline, run_fifo
@@ -51,6 +52,45 @@ async def invalidate_valuation_cache(
 
     await invalidate_response_cache(db, global_scope=True, commit=False)
     return int(res.rowcount or 0)
+
+
+def _compute_valuation_rows_sync(
+    work_items: list[tuple[int, int, str, dict[str, Any] | None, dict[str, list[LedgerTx]], list[date]]],
+    price_map: dict[int, list[tuple[date, Decimal]]],
+    ibja_series: list[tuple[date, Decimal]],
+    now_utc: datetime,
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for hid, aid, asset_class, metadata_json, folios, target_dates in work_items:
+        units_by_dt: dict[date, Decimal] = defaultdict(Decimal)
+        cost_by_dt: dict[date, Decimal] = defaultdict(Decimal)
+        for txs in folios.values():
+            tl = compute_fifo_timeline(txs, target_dates)
+            for dt, (u, c) in tl.items():
+                units_by_dt[dt] += u
+                cost_by_dt[dt] += c
+
+        dummy_asset = Asset(id=aid, asset_class=asset_class, symbol_or_amfi_code="", name="")
+        for dt in target_dates:
+            units_sum = units_by_dt[dt]
+            cost_sum = cost_by_dt[dt]
+            _, px = _get_asset_price_locf(dummy_asset, dt, price_map, ibja_series)
+            if asset_class == "PHYSICAL_GOLD":
+                purity_k = int((metadata_json or {}).get("purity_karat", 22))
+                px = px * (Decimal(str(purity_k)) / Decimal("24"))
+            mkt = units_sum * px
+            rows.append({
+                "holder_id": hid,
+                "asset_id": aid,
+                "date": dt,
+                "units": units_sum,
+                "nav_or_price": px,
+                "invested_value": cost_sum,
+                "market_value": mkt,
+                "unrealized_gain": mkt - cost_sum,
+                "computed_at": now_utc,
+            })
+    return rows
 
 
 async def ensure_valuation_cache(
@@ -171,48 +211,22 @@ async def ensure_valuation_cache(
         ).all()
     )
 
-    new_rows: list[DailyValuationCache] = []
+    work_items: list[tuple[int, int, str, dict[str, Any] | None, dict[str, list[LedgerTx]], list[date]]] = []
     for (hid, aid), (asset, folios) in by_holder_asset.items():
         first_tx_date = min(t.date for txs in folios.values() for t in txs)
         target_dates = [dt for dt in sample_dates if dt >= first_tx_date and (hid, aid, dt) not in existing_keys]
-        if not target_dates:
-            continue
+        if target_dates:
+            work_items.append((hid, aid, asset.asset_class, asset.metadata_json, folios, target_dates))
 
-        # Single-pass O(N + D) streaming FIFO across all folios for this (holder, asset)
-        units_by_dt: dict[date, Decimal] = defaultdict(Decimal)
-        cost_by_dt: dict[date, Decimal] = defaultdict(Decimal)
-        for txs in folios.values():
-            tl = compute_fifo_timeline(txs, target_dates)
-            for dt, (u, c) in tl.items():
-                units_by_dt[dt] += u
-                cost_by_dt[dt] += c
+    if not work_items:
+        return 0
 
-        for dt in target_dates:
-            units_sum = units_by_dt[dt]
-            cost_sum = cost_by_dt[dt]
-            _, px = _get_asset_price_locf(asset, dt, price_map, ibja_series)
-            if asset.asset_class == "PHYSICAL_GOLD":
-                purity_k = int((asset.metadata_json or {}).get("purity_karat", 22))
-                px = px * (Decimal(str(purity_k)) / Decimal("24"))
-            mkt = units_sum * px
-            new_rows.append(
-                DailyValuationCache(
-                    holder_id=hid,
-                    asset_id=aid,
-                    date=dt,
-                    units=units_sum,
-                    nav_or_price=px,
-                    invested_value=cost_sum,
-                    market_value=mkt,
-                    unrealized_gain=mkt - cost_sum,
-                    computed_at=now_utc,
-                )
-            )
-
-    if new_rows:
-        db.add_all(new_rows)
+    row_dicts = await asyncio.to_thread(_compute_valuation_rows_sync, work_items, price_map, ibja_series, now_utc)
+    if row_dicts:
+        for i in range(0, len(row_dicts), 500):
+            await db.execute(insert(DailyValuationCache).values(row_dicts[i : i + 500]))
         await db.commit()
-    return len(new_rows)
+    return len(row_dicts)
 
 
 async def compute_pan_timeline(

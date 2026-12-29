@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import hashlib
 import json
 import logging
@@ -10,20 +11,22 @@ from typing import Any
 
 from fastapi import Request, Response
 from sqlalchemy import delete, exists, select
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.engine.tax_rules import today_ist
-from app.models.cache import CACHE_SCHEMA, ResponseCacheEntry
+from app.models.cache import CACHE_SCHEMA, AppSetting, ResponseCacheEntry
 from app.models.holder import Holder
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
-# (bind_id, namespace, user_id, param_hash) -> (epoch_token, data_dict, json_bytes, etag)
-_MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any], bytes, str]] = OrderedDict()
+# (bind_id, namespace, user_id, param_hash) -> (epoch_token, data_dict, json_bytes, gzip_bytes_or_none, etag)
+_MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any], bytes, bytes | None, str]] = OrderedDict()
 _MEM_EPOCHS: dict[tuple[int, str], int] = {}
 _INFLIGHT_LOCKS: dict[tuple[int, str, int | None, str], asyncio.Lock] = {}
 _MAX_MEM_ENTRIES = 512
+_GZIP_MIN_BYTES = 1024
 
 EP_KEY_PREFIX = "rcache:"
 EPOCH_SETTING_KEY = "perf_cache_epochs"
@@ -84,7 +87,7 @@ def domains_for_mutation_path(path: str) -> tuple[str, ...]:
 
 def _mem_cache_set(
     key: tuple[int, str, int | None, str],
-    value: tuple[str, dict[str, Any], bytes, str],
+    value: tuple[str, dict[str, Any], bytes, bytes | None, str],
 ) -> None:
     if key in _MEM_CACHE:
         _MEM_CACHE.move_to_end(key)
@@ -108,8 +111,10 @@ def _param_hash(params: dict[str, Any]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
-def _serialize_payload(data: Any) -> bytes:
-    return json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
+def _serialize_payload(data: Any) -> tuple[bytes, bytes | None]:
+    raw_bytes = json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
+    gz_bytes = gzip.compress(raw_bytes, compresslevel=4) if len(raw_bytes) >= _GZIP_MIN_BYTES else None
+    return raw_bytes, gz_bytes
 
 
 async def _load_epochs_from_db(db: AsyncSession) -> dict[str, int]:
@@ -235,7 +240,7 @@ async def _get_or_compute_entry(
     params: dict[str, Any],
     compute_fn: Callable[[], Awaitable[dict[str, Any]]],
     persist: bool = True,
-) -> tuple[dict[str, Any], bytes, str]:
+) -> tuple[dict[str, Any], bytes, bytes | None, str]:
     bid = _bind_id(db)
     p_hash = _param_hash(params)
     dom = domain_for_namespace(namespace)
@@ -245,7 +250,7 @@ async def _get_or_compute_entry(
     cached = _MEM_CACHE.get(mem_key)
     if cached is not None and cached[0] == epoch_token:
         _MEM_CACHE.move_to_end(mem_key)
-        return cached[1], cached[2], cached[3]
+        return cached[1], cached[2], cached[3], cached[4]
 
     # Singleflight: coalesce concurrent cache-miss recomputations for the same key
     lock = _get_singleflight_lock(mem_key)
@@ -254,7 +259,7 @@ async def _get_or_compute_entry(
         cached = _MEM_CACHE.get(mem_key)
         if cached is not None and cached[0] == epoch_token:
             _MEM_CACHE.move_to_end(mem_key)
-            return cached[1], cached[2], cached[3]
+            return cached[1], cached[2], cached[3], cached[4]
 
         etag = f'W/"{epoch_token}:{p_hash}"'
         db_key = f"{EP_KEY_PREFIX}u{user_id if user_id is not None else 'all'}:{namespace}:{p_hash}"
@@ -263,28 +268,38 @@ async def _get_or_compute_entry(
             if row and isinstance(row.value_json, dict) and row.value_json.get("epoch") == epoch_token:
                 data = row.value_json.get("data")
                 if isinstance(data, dict):
-                    raw_bytes = _serialize_payload(data)
-                    _mem_cache_set(mem_key, (epoch_token, data, raw_bytes, etag))
-                    return data, raw_bytes, etag
+                    raw_bytes, gz_bytes = _serialize_payload(data)
+                    _mem_cache_set(mem_key, (epoch_token, data, raw_bytes, gz_bytes, etag))
+                    return data, raw_bytes, gz_bytes, etag
 
         result = await compute_fn()
-        raw_bytes = _serialize_payload(result)
-        _mem_cache_set(mem_key, (epoch_token, result, raw_bytes, etag))
+        raw_bytes, gz_bytes = _serialize_payload(result)
+        _mem_cache_set(mem_key, (epoch_token, result, raw_bytes, gz_bytes, etag))
 
         if persist:
             try:
                 payload = {"epoch": epoch_token, "data": result}
-                existing = await db.get(ResponseCacheEntry, db_key)
-                if existing:
-                    existing.value_json = payload
+                bind = db.get_bind()
+                dialect_name = bind.dialect.name if bind is not None else "sqlite"
+                if dialect_name == "sqlite":
+                    stmt = sqlite_insert(ResponseCacheEntry).values(key=db_key, value_json=payload)
+                    stmt = stmt.on_conflict_do_update(
+                        index_elements=[ResponseCacheEntry.key],
+                        set_={"value_json": payload},
+                    )
+                    await db.execute(stmt)
                 else:
-                    db.add(ResponseCacheEntry(key=db_key, value_json=payload))
+                    existing = await db.get(ResponseCacheEntry, db_key)
+                    if existing:
+                        existing.value_json = payload
+                    else:
+                        db.add(ResponseCacheEntry(key=db_key, value_json=payload))
                 await db.commit()
             except Exception:
                 await db.rollback()
                 logger.debug("Response cache persist skipped for %s:%s", CACHE_SCHEMA, db_key, exc_info=True)
 
-        return result, raw_bytes, etag
+        return result, raw_bytes, gz_bytes, etag
 
 
 async def get_or_compute_cached(
@@ -297,7 +312,7 @@ async def get_or_compute_cached(
     persist: bool = True,
 ) -> dict[str, Any]:
     """Return cached response if epoch + IST date match; otherwise compute, cache, and return."""
-    data, _raw_bytes, _etag = await _get_or_compute_entry(
+    data, _raw_bytes, _gz_bytes, _etag = await _get_or_compute_entry(
         db,
         namespace=namespace,
         user_id=user_id,
@@ -320,7 +335,7 @@ async def serve_cached_json(
 ) -> Response:
     """
     Fast HTTP responder with weak ETag / 304 Not Modified short-circuit and
-    pre-serialized JSON bytes streamed directly without FastAPI re-encoding.
+    pre-serialized / pre-compressed JSON bytes streamed directly without FastAPI re-encoding.
     """
     p_hash = _param_hash(params)
     dom = domain_for_namespace(namespace)
@@ -334,7 +349,7 @@ async def serve_cached_json(
                 headers={"ETag": expected_etag, "Cache-Control": "private, max-age=0, must-revalidate"},
             )
 
-    _data, raw_bytes, etag = await _get_or_compute_entry(
+    _data, raw_bytes, gz_bytes, etag = await _get_or_compute_entry(
         db,
         namespace=namespace,
         user_id=user_id,
@@ -342,6 +357,18 @@ async def serve_cached_json(
         compute_fn=compute_fn,
         persist=persist,
     )
+    accept_enc = (request.headers.get("accept-encoding", "") if request is not None else "").lower()
+    if gz_bytes is not None and "gzip" in accept_enc:
+        return Response(
+            content=gz_bytes,
+            media_type="application/json",
+            headers={
+                "ETag": etag,
+                "Cache-Control": "private, max-age=0, must-revalidate",
+                "Content-Encoding": "gzip",
+                "Vary": "Accept-Encoding",
+            },
+        )
     return Response(
         content=raw_bytes,
         media_type="application/json",
@@ -381,16 +408,32 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
     for u in users:
         uid = u.id
         try:
+            pref_row = await db.get(AppSetting, f"ui_preferences:u{uid}")
+            prefs = pref_row.value_json if pref_row and isinstance(pref_row.value_json, dict) else {}
+            pref_tf = str(prefs.get("dashboard_timeframe") or "ALL").upper()
+            pref_liq = bool(prefs.get("liquidOnly", False))
+
             await get_or_compute_cached(
                 db,
                 namespace="dashboard_summary",
                 user_id=uid,
-                params={"holder_id": None, "liquid_only": False, "timeframe": "ALL"},
-                compute_fn=lambda uid=uid: compute_dashboard_summary(
-                    db, holder_id=None, liquid_only=False, timeframe="ALL", user_id=uid
+                params={"holder_id": None, "liquid_only": pref_liq, "timeframe": pref_tf},
+                compute_fn=lambda uid=uid, pref_liq=pref_liq, pref_tf=pref_tf: compute_dashboard_summary(
+                    db, holder_id=None, liquid_only=pref_liq, timeframe=pref_tf, user_id=uid
                 ),
             )
             await asyncio.sleep(0)
+            if pref_tf != "ALL" or pref_liq:
+                await get_or_compute_cached(
+                    db,
+                    namespace="dashboard_summary",
+                    user_id=uid,
+                    params={"holder_id": None, "liquid_only": False, "timeframe": "ALL"},
+                    compute_fn=lambda uid=uid: compute_dashboard_summary(
+                        db, holder_id=None, liquid_only=False, timeframe="ALL", user_id=uid
+                    ),
+                )
+                await asyncio.sleep(0)
             await get_or_compute_cached(
                 db,
                 namespace="pan_timeline",

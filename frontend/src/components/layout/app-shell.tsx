@@ -44,6 +44,7 @@ import { PinLockScreen } from "@/components/layout/pin-lock-screen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  apiFetch,
   checkConnectivityNow,
   fetchActionCenter,
   fetchConnectivityStatus,
@@ -260,6 +261,47 @@ export function AppShell({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [authenticated, pinLocked]);
+
+  React.useEffect(() => {
+    if (!authenticated || pinLocked || isOffline || serverUnreachable) return;
+    if (typeof window === "undefined") return;
+    let cancelled = false;
+    const warmRoutes = () => {
+      if (cancelled || document.hidden) return;
+      const targets = [
+        "/action-center?status=active",
+        "/insurance?status=ACTIVE",
+        "/credit-cards/summary?include_closed=true",
+        "/vehicles",
+      ];
+      void (async () => {
+        for (const path of targets) {
+          if (cancelled || document.hidden) break;
+          try {
+            await apiFetch(path);
+          } catch {
+            // best-effort idle prefetch
+          }
+        }
+      })();
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      const idleId = w.requestIdleCallback(warmRoutes, { timeout: 3000 });
+      return () => {
+        cancelled = true;
+        w.cancelIdleCallback?.(idleId);
+      };
+    }
+    const timer = window.setTimeout(warmRoutes, 2000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [authenticated, pinLocked, isOffline, serverUnreachable]);
 
   React.useEffect(() => {
     if (!moreOpen) return;
