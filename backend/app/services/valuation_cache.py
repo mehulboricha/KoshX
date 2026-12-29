@@ -333,6 +333,56 @@ async def compute_pan_timeline(
             NpsValuationPoint(id=v.id, as_of_date=v.as_of_date, value=Decimal(str(v.value)))
         )
 
+    all_tx = (
+        await db.execute(
+            select(Transaction)
+            .where(Transaction.date <= as_of, Transaction.holder_id.in_(scoped_holder_ids))
+            .order_by(Transaction.date, Transaction.id)
+        )
+    ).scalars().all()
+
+    return await asyncio.to_thread(
+        _compute_pan_timeline_sync,
+        as_of=as_of,
+        start_date=start_date,
+        timeframe=timeframe,
+        holders=holders,
+        rows=rows,
+        bank_accts=bank_accts,
+        manual_balances=manual_balances,
+        fds=fds,
+        ppfs=ppfs,
+        ppf_entries=ppf_entries,
+        loans=loans,
+        rate_changes=rate_changes,
+        prepays=prepays,
+        nps_contribs=nps_contribs,
+        nps_vals=nps_vals,
+        nps_simple_by_holder=nps_simple_by_holder,
+        all_tx=all_tx,
+    )
+
+
+def _compute_pan_timeline_sync(
+    *,
+    as_of: date,
+    start_date: date | None,
+    timeframe: str,
+    holders: list[Holder],
+    rows: list[Any],
+    bank_accts: list[BankAccount],
+    manual_balances: list[ManualBalance],
+    fds: list[FixedDeposit],
+    ppfs: list[PpfEpfAccount],
+    ppf_entries: list[PpfEpfLedger],
+    loans: list[Loan],
+    rate_changes: list[LoanRateChange],
+    prepays: list[LoanPrepayment],
+    nps_contribs: list[NpsContribution],
+    nps_vals: list[NpsValuation],
+    nps_simple_by_holder: dict[int, dict[str, tuple[list[NpsFlowItem], list[NpsValuationPoint]]]],
+    all_tx: list[Transaction],
+) -> dict[str, Any]:
     by_date: dict[date, dict[str, Any]] = {}
     pair_state: dict[tuple[int, int], tuple[Decimal, Decimal]] = {}
     holder_mkt_acc: dict[int, Decimal] = defaultdict(Decimal)
@@ -482,13 +532,6 @@ async def compute_pan_timeline(
         entry["invested"] = float(round(Decimal(str(entry["invested"])) + extra_inv, 2))
 
     # Build per-holder market cash flows (aggregated by date) for instant multi-PAN Window XIRR in UI
-    all_tx = (
-        await db.execute(
-            select(Transaction)
-            .where(Transaction.date <= as_of, Transaction.holder_id.in_(scoped_holder_ids))
-            .order_by(Transaction.date, Transaction.id)
-        )
-    ).scalars().all()
     buckets_by_h: dict[int, dict[tuple[int, str], list[LedgerTx]]] = defaultdict(lambda: defaultdict(list))
     for tx in all_tx:
         buckets_by_h[tx.holder_id][(tx.asset_id, tx.folio_or_ref)].append(

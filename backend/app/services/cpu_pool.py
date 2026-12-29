@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import functools
+import multiprocessing
 import os
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
@@ -18,7 +20,10 @@ def _get_pool() -> ProcessPoolExecutor | None:
         return None
     if _POOL is None:
         workers = min(2, max(1, cpus - 1))
-        _POOL = ProcessPoolExecutor(max_workers=workers)
+        _POOL = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=multiprocessing.get_context("spawn"),
+        )
     return _POOL
 
 
@@ -60,3 +65,16 @@ async def run_cpu_chunks(
     except Exception:
         # Fallback if a caller passes non-picklable objects or runs under constrained fork limits
         return await asyncio.to_thread(fn, items, *extra_args)
+
+
+async def run_cpu_task(fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Run a single CPU-bound pure-Python task in ProcessPoolExecutor on multi-core hosts."""
+    pool = _get_pool()
+    call = functools.partial(fn, *args, **kwargs) if kwargs else functools.partial(fn, *args)
+    if pool is None:
+        return await asyncio.to_thread(call)
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(pool, call)
+    except Exception:
+        return await asyncio.to_thread(call)

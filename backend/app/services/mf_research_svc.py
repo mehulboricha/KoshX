@@ -32,6 +32,7 @@ from app.engine.pricing import PriceSeries
 from app.models import Asset, MfCatalog, MfWatchlist, PriceHistory, SyncLog, Transaction
 from app.services.asset_classification import sync_mf_asset_allocations
 from app.services.connectivity import is_network_error, is_wan_circuit_open, trip_wan_circuit
+from app.services.cpu_pool import run_cpu_task
 from app.services.portfolio import _load_price_series_map, compute_mf_holdings
 from app.services.price_sync import (
     AMFI_NAV_URL,
@@ -874,7 +875,7 @@ async def build_scheme_factsheet(
         bench_series = await _get_benchmark_series(db, "^NSEI")
         bench_name = "Nifty 50"
 
-    stats = await asyncio.to_thread(
+    stats = await run_cpu_task(
         analyze_scheme_quant,
         analysis_series,
         bench_series,
@@ -1416,7 +1417,7 @@ async def enrich_single_scheme_summary(
     if not bench_series:
         bench_series = await _get_benchmark_series(db, "^NSEI")
 
-    stats = await asyncio.to_thread(
+    stats = await run_cpu_task(
         analyze_scheme_quant,
         analysis_series,
         bench_series,

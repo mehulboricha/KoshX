@@ -119,9 +119,9 @@ async def _load_price_series_map(
     out: dict[int, PriceSeries] = {}
     for aid in asset_ids:
         ps = _PRICE_SERIES_CACHE[(bkey, aid)]
-        if up_to_date is not None and ps.dates and ps.dates[-1] > up_to_date:
-            idx = bisect_right(ps.dates, up_to_date)
-            out[aid] = PriceSeries(ps.points[:idx], assume_sorted=True)
+        if up_to_date is not None and ps._dates and ps._dates[-1] > up_to_date:
+            idx = bisect_right(ps._dates, up_to_date)
+            out[aid] = PriceSeries(list(zip(ps._dates[:idx], ps._prices[:idx], strict=False)), assume_sorted=True)
         else:
             out[aid] = ps
     return out
@@ -1002,6 +1002,34 @@ async def compute_ltcg_harvesting(
     price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
 
+    return await asyncio.to_thread(
+        _compute_ltcg_harvesting_sync,
+        as_of=as_of,
+        fy=fy,
+        fy_start=fy_start,
+        fy_end=fy_end,
+        exemption_limit=exemption_limit,
+        upcoming_days=upcoming_days,
+        buckets=buckets,
+        meta_map=meta_map,
+        price_map=price_map,
+        ibja_series=ibja_series,
+    )
+
+
+def _compute_ltcg_harvesting_sync(
+    *,
+    as_of: date,
+    fy: str,
+    fy_start: date,
+    fy_end: date,
+    exemption_limit: Decimal,
+    upcoming_days: int,
+    buckets: dict[tuple[int, int, str], list[LedgerTx]],
+    meta_map: dict[tuple[int, int, str], tuple[Holder, Asset]],
+    price_map: dict[int, PriceSeries],
+    ibja_series: PriceSeries,
+) -> dict[str, Any]:
     realized_ltcg_fy = Decimal("0")
     eligible_lots: list[dict[str, Any]] = []
     upcoming_lots: list[dict[str, Any]] = []
@@ -1125,6 +1153,24 @@ async def compute_gold_summary(
     asset_ids = {asset.id for _, asset, _ in rows}
     price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
+    return await asyncio.to_thread(
+        _compute_gold_summary_sync,
+        as_of=as_of,
+        timeframe=timeframe,
+        rows=rows,
+        price_map=price_map,
+        ibja_series=ibja_series,
+    )
+
+
+def _compute_gold_summary_sync(
+    *,
+    as_of: date,
+    timeframe: str,
+    rows: list[Any],
+    price_map: dict[int, PriceSeries],
+    ibja_series: PriceSeries,
+) -> dict[str, Any]:
     ibja_pt = ibja_series.get_price_locf(as_of)
     ibja_999 = ibja_pt.price if ibja_pt else Decimal("0")
 
