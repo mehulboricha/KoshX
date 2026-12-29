@@ -275,6 +275,12 @@ async def lifespan(app_instance: FastAPI):
         except Exception:
             pass
         try:
+            from app.services.response_cache import drain_l2_cache_tasks
+
+            await drain_l2_cache_tasks(timeout_s=2.0)
+        except Exception:
+            pass
+        try:
             async with engine.begin() as conn:
                 await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE);")
                 await conn.exec_driver_sql("PRAGMA cache_db.wal_checkpoint(TRUNCATE);")

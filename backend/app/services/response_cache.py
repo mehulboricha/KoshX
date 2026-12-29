@@ -239,6 +239,17 @@ def _get_singleflight_lock(mem_key: tuple[int, str, int | None, str]) -> asyncio
 _PENDING_L2_TASKS: set[asyncio.Task[None]] = set()
 
 
+async def drain_l2_cache_tasks(timeout_s: float = 2.0) -> None:
+    """Await any in-flight background L2 cache writes before engine shutdown."""
+    pending = list(_PENDING_L2_TASKS)
+    if not pending:
+        return
+    try:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout_s)
+    except Exception:
+        pass
+
+
 async def _persist_l2_background(db_key: str, payload: dict[str, Any]) -> None:
     try:
         from app.database import AsyncSessionLocal

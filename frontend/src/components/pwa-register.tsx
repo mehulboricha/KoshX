@@ -15,11 +15,24 @@ export function PwaRegister() {
       window.location.reload();
     };
 
+    let regRef: ServiceWorkerRegistration | null = null;
+    let lastUpdateCheck = 0;
+    const onVisibilityUpdate = () => {
+      if (document.visibilityState !== "visible" || !regRef) return;
+      const now = Date.now();
+      if (now - lastUpdateCheck < 30 * 60 * 1000) return;
+      lastUpdateCheck = now;
+      void regRef.update().catch(() => undefined);
+    };
+
     if ("serviceWorker" in navigator && process.env.NODE_ENV === "production") {
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
+      document.addEventListener("visibilitychange", onVisibilityUpdate);
       navigator.serviceWorker
         .register("/sw.js", { scope: "/" })
         .then((reg) => {
+          regRef = reg;
+          lastUpdateCheck = Date.now();
           if (reg.waiting) {
             setWaitingWorker(reg.waiting);
           }
@@ -63,6 +76,10 @@ export function PwaRegister() {
     window.addEventListener("wheel", preventStandalonePinchWheel, { passive: false });
 
     return () => {
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+      }
+      document.removeEventListener("visibilitychange", onVisibilityUpdate);
       document.removeEventListener("gesturestart", preventGesture);
       document.removeEventListener("gesturechange", preventGesture);
       document.removeEventListener("gestureend", preventGesture);
