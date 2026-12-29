@@ -12,6 +12,9 @@ ENV KOSHX_BACKEND_URL=${KOSHX_BACKEND_URL}
 RUN npm run build
 
 FROM node:22-alpine AS runner
+LABEL org.opencontainers.image.source="https://github.com/mehulboricha/KoshX" \
+      org.opencontainers.image.description="KoshX Frontend PWA — Self-hosted Indian Family Wealth, Investment & Tax OS" \
+      org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 ENV NODE_ENV=production \
     NODE_OPTIONS="--max-old-space-size=384" \

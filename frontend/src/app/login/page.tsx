@@ -124,16 +124,17 @@ export default function LoginPage() {
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-[var(--muted-foreground)] flex items-center gap-1.5">
                   <Mail className="h-3.5 w-3.5" />
-                  {setupRequired ? "Email Address" : "Email or Username"}
+                  Username or Email
                 </label>
                 <input
-                  type={setupRequired ? "email" : "text"}
+                  type="text"
                   required
-                  autoComplete={setupRequired ? "email" : "username"}
+                  minLength={3}
+                  autoComplete={setupRequired ? "username" : "username"}
                   autoFocus
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder={setupRequired ? "name@example.com" : "admin@example.com or demo"}
+                  placeholder={setupRequired ? "founder or name@example.com" : "username, email, or demo"}
                   className="h-10 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-sm outline-none focus:border-emerald-500"
                 />
               </div>

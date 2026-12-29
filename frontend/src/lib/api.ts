@@ -1748,6 +1748,11 @@ export const verifyLogin2fa = (body: { challenge_token: string; code: string }) 
     body: JSON.stringify(body),
   });
 export const logoutUser = () => apiFetch<{ authenticated: boolean }>("/auth/logout", { method: "POST" });
+export const updateOwnProfile = (body: { name?: string; email?: string }) =>
+  apiFetch<AuthUser>("/auth/profile", {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
 export const changePassword = (body: { current_password: string; new_password: string }) =>
   apiFetch<{ updated: boolean; message: string }>("/auth/change-password", {
     method: "POST",

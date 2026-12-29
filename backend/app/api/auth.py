@@ -70,18 +70,33 @@ class TwoFaDisableRequest(BaseModel):
     code: str = Field(min_length=4, max_length=32)
 
 
+class UpdateProfileRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    email: str | None = Field(default=None, min_length=3, max_length=255)
+
+
 class UserPinSetupRequest(BaseModel):
-    pin: str = Field(min_length=4, max_length=12)
+    pin: str = Field(min_length=6, max_length=6)
     password: str = Field(min_length=1, max_length=256)
 
 
 class UserPinVerifyRequest(BaseModel):
-    pin: str = Field(min_length=4, max_length=12)
+    pin: str = Field(min_length=6, max_length=6)
 
 
 class UserPinDisableRequest(BaseModel):
     password: str | None = Field(default=None, max_length=256)
     pin: str | None = Field(default=None, max_length=12)
+
+
+def _normalize_identifier(raw: str) -> str:
+    ident = raw.strip().lower()
+    if len(ident) < 3 or any(ch.isspace() for ch in ident):
+        raise HTTPException(
+            status_code=422,
+            detail="Username or email must be at least 3 characters with no spaces",
+        )
+    return ident
 
 
 def _pin_setting_key(user_id: int) -> str:
@@ -122,12 +137,12 @@ def _set_session_cookie(response: Response, token: str, request: Request | None 
 
 @router.get("/me")
 async def get_auth_me(request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    user_count = int((await db.execute(select(func.count(User.id)))).scalar() or 0)
+    admin_count = int((await db.execute(select(func.count(User.id)).where(User.role == "ADMIN"))).scalar() or 0)
     user, impersonator = await resolve_session_users(request, db)
     pin_enabled = await _is_user_pin_enabled(db, user.id) if user else False
     return {
         "authenticated": user is not None,
-        "setup_required": user_count == 0,
+        "setup_required": admin_count == 0,
         "user": _user_out(user, pin_enabled=pin_enabled) if user else None,
         "impersonating": impersonator is not None,
         "impersonator": _user_out(impersonator) if impersonator else None,
@@ -141,13 +156,14 @@ async def initial_admin_setup(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    user_count = int((await db.execute(select(func.count(User.id)))).scalar() or 0)
-    if user_count > 0:
+    admin_count = int((await db.execute(select(func.count(User.id)).where(User.role == "ADMIN"))).scalar() or 0)
+    if admin_count > 0:
         raise HTTPException(status_code=403, detail="Initial setup is already completed")
 
-    email = payload.email.strip().lower()
-    if "@" not in email:
-        raise HTTPException(status_code=422, detail="Invalid email address")
+    email = _normalize_identifier(payload.email)
+    dup = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=409, detail=f"Username or email {email} is already in use")
 
     user = User(
         email=email,
@@ -460,6 +476,40 @@ async def disable_2fa(
     return {"totp_enabled": False}
 
 
+@router.patch("/profile")
+async def update_own_profile(
+    payload: UpdateProfileRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    if "email" in updates and updates["email"] is not None:
+        new_email = _normalize_identifier(updates["email"])
+        dup = (
+            await db.execute(select(User).where(User.email == new_email, User.id != current_user.id))
+        ).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=409, detail=f"Username or email {new_email} is already in use")
+        current_user.email = new_email
+    if "name" in updates and updates["name"] is not None:
+        clean_name = updates["name"].strip()
+        if not clean_name:
+            raise HTTPException(status_code=422, detail="Display name cannot be empty")
+        current_user.name = clean_name
+    await record_audit_log(
+        db,
+        "PROFILE_UPDATED",
+        actor=current_user,
+        request=request,
+        details=f"Updated profile fields: {', '.join(sorted(updates.keys()))}",
+    )
+    await db.commit()
+    await db.refresh(current_user)
+    pin_enabled = await _is_user_pin_enabled(db, current_user.id)
+    return _user_out(current_user, pin_enabled=pin_enabled)
+
+
 @router.post("/pin/setup")
 async def setup_user_pin(
     payload: UserPinSetupRequest,
@@ -468,8 +518,8 @@ async def setup_user_pin(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     clean_pin = payload.pin.strip()
-    if not clean_pin.isdigit() or not (4 <= len(clean_pin) <= 8):
-        raise HTTPException(status_code=422, detail="PIN must be 4 to 8 numeric digits")
+    if not clean_pin.isdigit() or len(clean_pin) != 6:
+        raise HTTPException(status_code=422, detail="PIN must be exactly 6 numeric digits")
     if not verify_password(payload.password, current_user.password_hash):
         raise HTTPException(status_code=401, detail="Incorrect account password")
 
@@ -515,7 +565,8 @@ async def verify_user_pin(
         auth_rate_limiter.clear(rate_key)
         return {"unlocked": True, "pin_enabled": False, "timeout_minutes": 30}
 
-    if not verify_password(payload.pin.strip(), pin_hash):
+    clean_pin = payload.pin.strip()
+    if not clean_pin.isdigit() or len(clean_pin) != 6 or not verify_password(clean_pin, pin_hash):
         auth_rate_limiter.record_failure(rate_key)
         await record_audit_log(
             db,

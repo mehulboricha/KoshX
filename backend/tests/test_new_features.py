@@ -160,17 +160,23 @@ async def test_per_user_pin_lock_setup_verify_disable_and_rate_limit(tmp_path: P
             assert me0["user"]["pin_enabled"] is False
 
             # Wrong account password rejected
-            bad_setup = await client.post("/api/auth/pin/setup", json={"pin": "2580", "password": "WrongPassword!"})
+            bad_setup = await client.post("/api/auth/pin/setup", json={"pin": "258014", "password": "WrongPassword!"})
             assert bad_setup.status_code == 401
 
-            # Non-numeric PIN rejected
+            # Non-6-digit or non-numeric PIN rejected
+            short_pin = await client.post(
+                "/api/auth/pin/setup",
+                json={"pin": "2580", "password": "StrongAdminPassword!1"},
+            )
+            assert short_pin.status_code == 422
+
             non_digit = await client.post(
                 "/api/auth/pin/setup",
-                json={"pin": "abcd", "password": "StrongAdminPassword!1"},
+                json={"pin": "abcdef", "password": "StrongAdminPassword!1"},
             )
             assert non_digit.status_code == 422
 
-            # Setup valid numeric PIN
+            # Setup valid strict 6-digit numeric PIN
             ok_setup = await client.post(
                 "/api/auth/pin/setup",
                 json={"pin": "258014", "password": "StrongAdminPassword!1"},
@@ -182,15 +188,15 @@ async def test_per_user_pin_lock_setup_verify_disable_and_rate_limit(tmp_path: P
             me1 = (await client.get("/api/auth/me")).json()
             assert me1["user"]["pin_enabled"] is True
 
-            # Wrong PIN -> 401, correct PIN -> 200
-            assert (await client.post("/api/auth/pin/verify", json={"pin": "0000"})).status_code == 401
+            # Wrong 6-digit PIN -> 401, correct 6-digit PIN -> 200
+            assert (await client.post("/api/auth/pin/verify", json={"pin": "000000"})).status_code == 401
             ok_verify = await client.post("/api/auth/pin/verify", json={"pin": "258014"})
             assert ok_verify.status_code == 200
             assert ok_verify.json()["unlocked"] is True
 
             # Rate limiting after repeated failed PIN attempts
             for _ in range(5):
-                res = await client.post("/api/auth/pin/verify", json={"pin": "9999"})
+                res = await client.post("/api/auth/pin/verify", json={"pin": "999999"})
                 assert res.status_code == 401
             locked_out = await client.post("/api/auth/pin/verify", json={"pin": "258014"})
             assert locked_out.status_code == 429

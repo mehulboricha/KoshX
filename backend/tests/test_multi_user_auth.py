@@ -275,12 +275,10 @@ async def test_default_admin_rate_limit_audit_exports_sync_cooldown_and_route_au
         await conn.run_sync(Base.metadata.create_all)
     session_factory = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
 
-    # 1. Fresh DB default admin + demo seed and idempotency
+    # 1. Fresh DB seeds demo account only (no hardcoded admin) and requires /api/auth/setup
     async with session_factory() as s:
         seeded = await ensure_default_admin_user(s)
-        assert seeded is not None
-        assert seeded.email == "admin@mehulboricha.com"
-        assert seeded.role == "ADMIN"
+        assert seeded is None
         demo_row = (await s.execute(select(User).where(User.email == "demo"))).scalar_one_or_none()
         assert demo_row is not None
         assert demo_row.role == "USER"
@@ -323,29 +321,45 @@ async def test_default_admin_rate_limit_audit_exports_sync_cooldown_and_route_au
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as admin_client, httpx.AsyncClient(
         transport=transport, base_url="http://test"
     ) as bob_client:
-        # 3. Rate limiting triggers 429 after 5 failed login attempts
+        # 3. First-time admin setup (username allowed, no hardcoded admin) + rate limiting
+        me_pre = (await admin_client.get("/api/auth/me")).json()
+        assert me_pre["setup_required"] is True
+        setup_res = await admin_client.post(
+            "/api/auth/setup",
+            json={"email": "founder", "name": "Founder Admin", "password": "AdminPassword!1"},
+        )
+        assert setup_res.status_code == 201
+        assert setup_res.json()["user"]["email"] == "founder"
+        assert (await admin_client.get("/api/auth/me")).json()["setup_required"] is False
+
+        # Admin can update own username via /api/auth/profile
+        prof_res = await admin_client.patch("/api/auth/profile", json={"email": "admin_user"})
+        assert prof_res.status_code == 200
+        assert prof_res.json()["email"] == "admin_user"
+
+        await admin_client.post("/api/auth/logout")
         for _ in range(5):
             fail = await admin_client.post(
                 "/api/auth/login",
-                json={"email": "admin@mehulboricha.com", "password": "wrong-password"},
+                json={"email": "admin_user", "password": "wrong-password"},
             )
             assert fail.status_code == 401
         blocked = await admin_client.post(
             "/api/auth/login",
-            json={"email": "admin@mehulboricha.com", "password": "wrong-password"},
+            json={"email": "admin_user", "password": "wrong-password"},
         )
         assert blocked.status_code == 429
         assert "Retry-After" in blocked.headers
 
-        # Reset limiter for clean test of valid default admin login
-        auth_rate_limiter.clear("login:127.0.0.1:admin@mehulboricha.com")
+        # Reset limiter for clean test of valid admin login
+        auth_rate_limiter.clear("login:127.0.0.1:admin_user")
         auth_rate_limiter.clear("login_ip:127.0.0.1")
         ok_login = await admin_client.post(
             "/api/auth/login",
-            json={"email": "admin@mehulboricha.com", "password": "admin@123"},
+            json={"email": "admin_user", "password": "AdminPassword!1"},
         )
         assert ok_login.status_code == 200
-        assert ok_login.json()["user"]["email"] == "admin@mehulboricha.com"
+        assert ok_login.json()["user"]["email"] == "admin_user"
 
         # Demo account (demo / demo) logs in with rich pre-seeded wealth data
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as demo_client:

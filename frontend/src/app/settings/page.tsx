@@ -29,6 +29,7 @@ import {
   setupUserPin,
   updateBackupConfig,
   updateHolder,
+  updateOwnProfile,
   updateTargetAllocation,
   verifyLatestBackup,
   type Holder,
@@ -53,10 +54,19 @@ export default function SettingsPage() {
   const [holderType, setHolderType] = React.useState<"INDIVIDUAL" | "SENIOR_CITIZEN" | "SUPER_SENIOR" | "HUF">("INDIVIDUAL");
   const [regime, setRegime] = React.useState<"NEW" | "OLD">("NEW");
 
-  // Password change state
+  // Profile & password change state
+  const [profileName, setProfileName] = React.useState("");
+  const [profileEmail, setProfileEmail] = React.useState("");
   const [curPassword, setCurPassword] = React.useState("");
   const [newPassword, setNewPassword] = React.useState("");
   const [confirmNewPassword, setConfirmNewPassword] = React.useState("");
+
+  React.useEffect(() => {
+    if (user) {
+      setProfileName(user.name);
+      setProfileEmail(user.email);
+    }
+  }, [user]);
 
   // 2FA state
   const [twoFaPassword, setTwoFaPassword] = React.useState("");
@@ -444,6 +454,47 @@ export default function SettingsPage() {
                 Update Password
               </Button>
             </form>
+            <div className="pt-3 border-t border-[var(--border)]/60">
+              <p className="text-[11px] font-medium text-[var(--muted-foreground)] mb-2">
+                Account Profile (Display Name &amp; Username / Email)
+              </p>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setMsg(null);
+                  setErrMsg(null);
+                  try {
+                    await updateOwnProfile({ name: profileName.trim(), email: profileEmail.trim() });
+                    await refreshAuth();
+                    setMsg("Profile updated cleanly.");
+                  } catch (err) {
+                    setErrMsg(err instanceof Error ? err.message : "Failed to update profile");
+                  }
+                }}
+                className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+              >
+                <input
+                  type="text"
+                  required
+                  value={profileName}
+                  onChange={(e) => setProfileName(e.target.value)}
+                  placeholder="Display Name"
+                  className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3"
+                />
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  value={profileEmail}
+                  onChange={(e) => setProfileEmail(e.target.value)}
+                  placeholder="Username or Email"
+                  className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                />
+                <Button type="submit" size="sm" variant="outline">
+                  Save Profile
+                </Button>
+              </form>
+            </div>
           </CardContent>
         </Card>
 
@@ -633,14 +684,14 @@ export default function SettingsPage() {
           <CardTitle className="flex items-center justify-between gap-2">
             <span className="flex items-center gap-2">
               <Lock className="h-4 w-4 text-emerald-500" />
-              App PIN Lock (30-Min Per Device)
+              App PIN Lock (6-Digit Per Device)
             </span>
             <Badge variant={user?.pin_enabled ? "emerald" : "outline"}>
               {user?.pin_enabled ? "PIN Enabled" : "PIN Disabled"}
             </Badge>
           </CardTitle>
           <CardDescription>
-            Require a 4–8 digit numeric PIN every 30 minutes even when logged in. Each browser/device keeps its own independent 30-minute unlock timer.
+            Require a strict 6-digit numeric PIN whenever you reopen the app/tab, or every 30 minutes while open.
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 lg:grid-cols-2 text-xs">
@@ -649,13 +700,17 @@ export default function SettingsPage() {
               e.preventDefault();
               setMsg(null);
               setErrMsg(null);
+              if (pinNew.length !== 6) {
+                setErrMsg("PIN must be exactly 6 numeric digits.");
+                return;
+              }
               try {
                 await setupUserPin({ pin: pinNew, password: pinSetupPw });
                 setPinNew("");
                 setPinSetupPw("");
                 await refreshAuth();
                 recordPinUnlock();
-                setMsg("Personal 30-minute PIN lock saved. This device is unlocked for the next 30 minutes.");
+                setMsg("6-digit PIN lock saved. This device is unlocked for the current session (up to 30 minutes).");
               } catch (err) {
                 setErrMsg(err instanceof Error ? err.message : "Failed to save PIN lock");
               }
@@ -666,12 +721,12 @@ export default function SettingsPage() {
               type="password"
               inputMode="numeric"
               required
-              minLength={4}
-              maxLength={8}
+              minLength={6}
+              maxLength={6}
               value={pinNew}
-              onChange={(e) => setPinNew(e.target.value.replace(/\D+/g, ""))}
-              placeholder={user?.pin_enabled ? "New 4–8 digit PIN" : "Set 4–8 digit PIN"}
-              className="h-9 w-40 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+              onChange={(e) => setPinNew(e.target.value.replace(/\D+/g, "").slice(0, 6))}
+              placeholder={user?.pin_enabled ? "New 6-digit PIN" : "Set 6-digit PIN"}
+              className="h-9 w-40 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num tracking-widest"
             />
             <input
               type="password"
@@ -696,7 +751,7 @@ export default function SettingsPage() {
                 const val = pinDisableSecret.trim();
                 try {
                   await disableUserPin(
-                    /^\d{4,8}$/.test(val) ? { pin: val, password: val } : { password: val },
+                    /^\d{6}$/.test(val) ? { pin: val, password: val } : { password: val },
                   );
                   setPinDisableSecret("");
                   await refreshAuth();

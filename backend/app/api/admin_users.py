@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.auth import _set_session_cookie, _user_out
+from app.api.auth import _normalize_identifier, _set_session_cookie, _user_out
 from app.api.deps import require_admin, resolve_session_users
 from app.database import get_db
 from app.models import AuditLog, DailyValuationCache, Holder, User
@@ -63,13 +63,11 @@ async def create_user(
     admin: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    email = payload.email.strip().lower()
-    if "@" not in email:
-        raise HTTPException(status_code=422, detail="Invalid email address")
+    email = _normalize_identifier(payload.email)
 
     dup = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if dup:
-        raise HTTPException(status_code=409, detail=f"User with email {email} already exists")
+        raise HTTPException(status_code=409, detail=f"User with username/email {email} already exists")
 
     user = User(
         email=email,
@@ -115,14 +113,12 @@ async def update_user(
             raise HTTPException(status_code=400, detail="You cannot demote your own admin account")
 
     if "email" in updates and updates["email"]:
-        new_email = updates["email"].strip().lower()
-        if "@" not in new_email:
-            raise HTTPException(status_code=422, detail="Invalid email address")
+        new_email = _normalize_identifier(updates["email"])
         dup = (
             await db.execute(select(User).where(User.email == new_email, User.id != user.id))
         ).scalar_one_or_none()
         if dup:
-            raise HTTPException(status_code=409, detail=f"Email {new_email} is already in use")
+            raise HTTPException(status_code=409, detail=f"Username or email {new_email} is already in use")
         user.email = new_email
 
     if "name" in updates and updates["name"]:

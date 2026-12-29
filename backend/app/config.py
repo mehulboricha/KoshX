@@ -34,8 +34,6 @@ class Settings(BaseSettings):
         "http://127.0.0.1:8001",
     ]
     enable_scheduler: bool = True
-    default_admin_email: str = "admin@mehulboricha.com"
-    default_admin_password: str = "admin@123"
     sync_cooldown_minutes: int = 30
     login_rate_limit_max_attempts: int = 5
     login_rate_limit_window_seconds: int = 900

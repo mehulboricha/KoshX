@@ -5,6 +5,7 @@ import {
   Activity,
   KeyRound,
   LogIn,
+  Pencil,
   Plus,
   Power,
   RefreshCw,
@@ -50,6 +51,12 @@ export default function AdminUsersPage() {
 
   const [resetPwUserId, setResetPwUserId] = React.useState<number | null>(null);
   const [newUserPassword, setNewUserPassword] = React.useState("");
+  const [editUser, setEditUser] = React.useState<{
+    id: number;
+    name: string;
+    email: string;
+    role: "USER" | "ADMIN";
+  } | null>(null);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -247,11 +254,12 @@ export default function AdminUsersPage() {
               className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-xs outline-none focus:border-emerald-500"
             />
             <input
-              type="email"
+              type="text"
               required
+              minLength={3}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="user@example.com"
+              placeholder="Username or email"
               className="h-9 rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 text-xs outline-none focus:border-emerald-500"
             />
             <input
@@ -375,6 +383,22 @@ export default function AdminUsersPage() {
                               size="sm"
                               variant="outline"
                               onClick={() => {
+                                setResetPwUserId(null);
+                                setEditUser(
+                                  editUser?.id === u.id
+                                    ? null
+                                    : { id: u.id, name: u.name, email: u.email, role: u.role },
+                                );
+                              }}
+                              title="Edit user details"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setEditUser(null);
                                 setResetPwUserId(resetPwUserId === u.id ? null : u.id);
                                 setNewUserPassword("");
                               }}
@@ -406,6 +430,66 @@ export default function AdminUsersPage() {
                           </div>
                         </td>
                       </tr>
+                      {editUser?.id === u.id && (
+                        <tr className="bg-[var(--background)]/60">
+                          <td colSpan={7} className="px-4 py-2.5">
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              <input
+                                type="text"
+                                value={editUser.name}
+                                onChange={(e) => setEditUser({ ...editUser, name: e.target.value })}
+                                placeholder="Full Name"
+                                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs"
+                              />
+                              <input
+                                type="text"
+                                minLength={3}
+                                value={editUser.email}
+                                onChange={(e) => setEditUser({ ...editUser, email: e.target.value })}
+                                placeholder="Username or email"
+                                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs font-mono-num"
+                              />
+                              {!isSelf && (
+                                <select
+                                  value={editUser.role}
+                                  onChange={(e) =>
+                                    setEditUser({ ...editUser, role: e.target.value as "USER" | "ADMIN" })
+                                  }
+                                  className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+                                >
+                                  <option value="USER">USER</option>
+                                  <option value="ADMIN">ADMIN</option>
+                                </select>
+                              )}
+                              <Button
+                                size="sm"
+                                onClick={async () => {
+                                  setErr(null);
+                                  setMsg(null);
+                                  try {
+                                    await updateAdminUser(u.id, {
+                                      name: editUser.name.trim(),
+                                      email: editUser.email.trim(),
+                                      ...(isSelf ? {} : { role: editUser.role }),
+                                    });
+                                    setEditUser(null);
+                                    setMsg("User updated cleanly.");
+                                    await refreshAuth();
+                                    await load();
+                                  } catch (e) {
+                                    setErr(e instanceof Error ? e.message : "Failed to update user");
+                                  }
+                                }}
+                              >
+                                Save
+                              </Button>
+                              <Button size="sm" variant="ghost" onClick={() => setEditUser(null)}>
+                                Cancel
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
                       {resetPwUserId === u.id && (
                         <tr className="bg-[var(--background)]/60">
                           <td colSpan={7} className="px-4 py-2.5">

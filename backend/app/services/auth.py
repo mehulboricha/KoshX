@@ -11,7 +11,7 @@ from typing import Any
 import pyotp
 import segno
 from fastapi import Request
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -286,68 +286,30 @@ async def record_audit_log(
 
 
 async def ensure_default_admin_user(db: AsyncSession) -> User | None:
-    """On brand-new deployments with zero users, seed default admin + populated demo accounts."""
+    """On brand-new deployments, ensure the pre-populated demo account exists without seeding a hardcoded admin."""
     from app.services.demo_seed import seed_demo_family_data
     from app.services.valuation_cache import ensure_valuation_cache
 
-    user_count = int((await db.execute(select(func.count(User.id)))).scalar() or 0)
-    if user_count > 0:
-        demo_exists = (await db.execute(select(User.id).where(User.email == "demo"))).scalar_one_or_none()
-        if demo_exists is None:
-            demo_user = User(
-                email="demo",
-                name="Demo Family",
-                password_hash=hash_password("demo"),
-                role="USER",
-                is_active=True,
+    demo_exists = (await db.execute(select(User.id).where(User.email == "demo"))).scalar_one_or_none()
+    if demo_exists is None:
+        demo_user = User(
+            email="demo",
+            name="Demo Family",
+            password_hash=hash_password("demo"),
+            role="USER",
+            is_active=True,
+        )
+        db.add(demo_user)
+        await db.flush()
+        db.add(
+            AuditLog(
+                actor_user_id=demo_user.id,
+                actor_email=demo_user.email,
+                action="DEFAULT_DEMO_SEEDED",
+                details="Initialized pre-populated demo account",
             )
-            db.add(demo_user)
-            await db.flush()
-            db.add(
-                AuditLog(
-                    actor_user_id=demo_user.id,
-                    actor_email=demo_user.email,
-                    action="DEFAULT_DEMO_SEEDED",
-                    details="Recreated missing demo account on startup",
-                )
-            )
-            await db.commit()
-            await seed_demo_family_data(db, user_id=demo_user.id)
-            await ensure_valuation_cache(db)
-        return None
-    admin = User(
-        email=settings.default_admin_email.strip().lower(),
-        name="Administrator",
-        password_hash=hash_password(settings.default_admin_password),
-        role="ADMIN",
-        is_active=True,
-    )
-    demo_user = User(
-        email="demo",
-        name="Demo Family",
-        password_hash=hash_password("demo"),
-        role="USER",
-        is_active=True,
-    )
-    db.add_all([admin, demo_user])
-    await db.flush()
-    db.add_all([
-        AuditLog(
-            actor_user_id=admin.id,
-            actor_email=admin.email,
-            action="DEFAULT_ADMIN_SEEDED",
-            details="Initialized default admin account on fresh deployment",
-        ),
-        AuditLog(
-            actor_user_id=demo_user.id,
-            actor_email=demo_user.email,
-            action="DEFAULT_DEMO_SEEDED",
-            details="Initialized pre-populated demo account on fresh deployment",
-        ),
-    ])
-    await db.commit()
-    await db.refresh(admin)
-
-    await seed_demo_family_data(db, user_id=demo_user.id)
-    await ensure_valuation_cache(db)
-    return admin
+        )
+        await db.commit()
+        await seed_demo_family_data(db, user_id=demo_user.id)
+        await ensure_valuation_cache(db)
+    return None

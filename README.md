@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-emerald.svg)](LICENSE)
 [![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED.svg?logo=docker&logoColor=white)](docker-compose.ghcr.yml)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB.svg?logo=python&logoColor=white)](backend/pyproject.toml)
-[![Next.js 15](https://img.shields.io/badge/Next.js-15-000000.svg?logo=nextdotjs&logoColor=white)](frontend/package.json)
+[![Next.js 16](https://img.shields.io/badge/Next.js-16-000000.svg?logo=nextdotjs&logoColor=white)](frontend/package.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 KoshX is a **self-hosted, privacy-first, multi-user Progressive Web App (PWA)** designed specifically for Indian family wealth tracking, exact FIFO portfolio analytics, March 31 financial-year net worth snapshots, and Indian income tax planning.
@@ -44,14 +44,22 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 | :---: | :---: | :---: |
 | ![Tax Center](docs/screenshots/16-tax-center.png) | ![Recurring Incomes](docs/screenshots/19-recurring-incomes.png) | ![Home vs. Rent](docs/screenshots/18-calculators-buy-vs-rent.png) |
 
-### Credit Cards ("Cards") & Vehicles ("Garage") — Isolated Trackers
-| Credit Cards Hub & Waiver Pacing | Card Detail & Monthly Ledger | Garage Overview & Quick Refuel |
+### Credit Cards ("Cards"), Vehicles ("Garage"), Insurance & Alerts
+| Credit Cards Hub & Waiver Pacing | Vehicles Garage & Quick Refuel | Standalone Insurance Vault |
 | :---: | :---: | :---: |
-| ![Credit Cards Hub](docs/screenshots/20-credit-cards.png) | ![Card Detail Ledger](docs/screenshots/21-credit-card-detail.png) | ![Vehicles Garage](docs/screenshots/22-vehicles-garage.png) |
+| ![Credit Cards Hub](docs/screenshots/20-credit-cards.png) | ![Vehicles Garage](docs/screenshots/22-vehicles-garage.png) | ![Insurance Vault](docs/screenshots/24-insurance.png) |
 
-| Vehicle Workspace, Tank-to-Tank Mileage & Service Intervals |
-| :---: |
-| ![Vehicle Workspace](docs/screenshots/23-vehicle-detail.png) |
+| Unified Alerts Center | Card Detail & Monthly Ledger | Vehicle Workspace & Service Intervals |
+| :---: | :---: | :---: |
+| ![Unified Alerts Center](docs/screenshots/25-alerts.png) | ![Card Detail Ledger](docs/screenshots/21-credit-card-detail.png) | ![Vehicle Workspace](docs/screenshots/23-vehicle-detail.png) |
+
+### Mobile PWA (`390×844`)
+<p align="center">
+  <img src="docs/screenshots/mobile-dashboard.png" alt="Mobile Dashboard" width="210" />
+  <img src="docs/screenshots/mobile-alerts.png" alt="Mobile Alerts" width="210" />
+  <img src="docs/screenshots/mobile-mf.png" alt="Mobile Mutual Funds" width="210" />
+  <img src="docs/screenshots/mobile-garage.png" alt="Mobile Garage" width="210" />
+</p>
 
 ---
 
@@ -133,10 +141,10 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 
 ## Quick Start
 
-### First-Run Credentials (Fresh Docker / Database Deployment)
-On a brand-new empty database, KoshX automatically initializes:
-1. **Administrator:** `admin@mehulboricha.com` / `admin@123` *(change password and enable 2FA immediately under **Settings**)*
-2. **Pre-Populated Demo Account:** username `demo` / password `demo` *(loaded with multi-PAN family sample data, historical price curves, MFs, SGB, Physical Gold, ETF, NPS, FDs, PPF, Home Loan, and Tax history)*
+### First-Run Setup (Fresh Docker / Database Deployment)
+On a brand-new empty database, KoshX has **zero hardcoded admin credentials**:
+1. **Initialize Admin:** Open `http://localhost:8001` — KoshX automatically opens the **Initialize KoshX Admin** setup screen where you create your primary administrator account (Name, Username or Email, and Password), then enable **2FA** and your **6-digit App PIN Lock** under **Settings**.
+2. **Pre-Populated Demo Account:** Sign in anytime with username `demo` / password `demo` *(loaded with multi-PAN family sample data, historical price curves, MFs, SGB, Physical Gold, ETF, NPS, FDs, PPF, Home Loan, and Tax history)*
 
 ---
 
@@ -153,8 +161,8 @@ docker compose up -d
 
 #### 2. Open KoshX in your browser
 - **App URL:** `http://localhost:8001` (or `http://<your-pi-or-server-ip>:8001` from your phone/laptop on the same Wi-Fi)
-- **Try Demo Immediately:** Click **Fill Demo** (or sign in with `demo` / `demo`)
-- **Admin Setup:** Sign in with `admin@mehulboricha.com` / `admin@123`, then immediately change your password and enable 2FA under **Settings**
+- **Admin Setup:** Complete the **Initialize KoshX Admin** form on first visit, then enable 2FA and 6-digit PIN Lock under **Settings**
+- **Try Demo Immediately:** Once initialized, you can also sign in with `demo` / `demo` (or click **Fill Demo** on `/login`)
 
 #### 3. Updating to the Latest Version
 ```bash
@@ -183,7 +191,7 @@ docker-compose ps
 docker-compose logs -f backend frontend
 ```
 
-- **Frontend PWA:** http://localhost:8001 (Login supports `admin@mehulboricha.com` or click **Fill Demo** for `demo` / `demo`)
+- **Frontend PWA:** http://localhost:8001 (First visit prompts **Initialize KoshX Admin**; afterwards sign in with your admin account or `demo` / `demo`)
 - **Backend OpenAPI Docs:** http://localhost:8002/docs
 - **Persistence:** Critical ledger, holdings, tax rules, and user accounts live in `./data/config` (`/data/config/koshx.db`), while regenerable MF catalog data, historical daily valuation caches, sync logs, endpoint response caches, and built-in nightly `.db` snapshots are stored in `./data/cache` (`/data/cache/koshx_cache.db` + `backups/`, SQLite `WAL` mode via `ATTACH DATABASE`). Backing up `./data/config` alone preserves all user data while keeping backups compact.
 - **PostgreSQL Switch:** Set `KOSHX_DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/koshx`.
@@ -210,9 +218,31 @@ npm run dev
 
 ---
 
+## Configuration Reference
+
+All backend settings use the `KOSHX_` prefix (see [`.env.example`](.env.example) and `backend/app/config.py`):
+
+| Name | Default | Required | Description |
+| :--- | :--- | :--- | :--- |
+| `KOSHX_DATABASE_URL` | `sqlite+aiosqlite:///./data/config/koshx.db` | No | Primary config/ledger DB URL (Docker: `/data/config/koshx.db`; supports PostgreSQL `postgresql+asyncpg://...`). |
+| `KOSHX_CACHE_DATABASE_URL` | `sqlite+aiosqlite:///./data/cache/koshx_cache.db` | No | Attached regenerable cache DB URL (Docker: `/data/cache/koshx_cache.db`). |
+| `KOSHX_CONFIG_DIR` | `./data/config` | No | Directory for critical ledger/config data (Docker: `/data/config`). |
+| `KOSHX_CACHE_DIR` | `./data/cache` | No | Directory for regenerable caches/catalogs (Docker: `/data/cache`). |
+| `KOSHX_BACKUP_DIR` | `./data/cache/backups` | No | Directory for automated gzipped `.db.gz` backups (Docker: `/data/cache/backups`). |
+| `KOSHX_TIMEZONE` | `Asia/Kolkata` | No | Fiscal & scheduling timezone (`IST`). |
+| `KOSHX_CORS_ORIGINS` | `["http://localhost:8001","http://127.0.0.1:8001"]` | No | Allowed frontend origins (JSON array). Add LAN/Tailscale URLs when accessing remotely. |
+| `KOSHX_ENABLE_SCHEDULER` | `true` | No | Enable APScheduler nightly sync (`23:00`), backups (`23:15`), and catalog refresh (`23:30`). |
+| `KOSHX_SYNC_COOLDOWN_MINUTES` | `30` | No | Minimum minutes between manual full market-price syncs across users. |
+| `KOSHX_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | `5` | No | Max failed login/PIN attempts before temporary `429` lockout. |
+| `KOSHX_LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | No | Rate-limit lockout window in seconds (`15` minutes). |
+| `KOSHX_BACKEND_URL` | `http://localhost:8002` | No | Frontend proxy target (`http://backend:8002` in Compose bridge, `http://127.0.0.1:8002` in host mode). |
+| `NEXT_PUBLIC_API_URL` | `/api` | No | Frontend API base path (proxied at runtime by `frontend/src/middleware.ts`). |
+
+---
+
 ## Testing & Verification
 
-Automated CI runs on every push/PR to `main` via `.github/workflows/docker-ghcr.yml`, and publishes multi-arch (`linux/amd64`, `linux/arm64`) images to GHCR on `main` and `v*` tags:
+Automated CI runs on every push/PR to `main` via `.github/workflows/docker-ghcr.yml`, and publishes multi-arch (`linux/amd64`, `linux/arm64`) `:latest` images to GHCR on `main`:
 
 ```bash
 # Backend static checks + full pytest suite inside Docker (86 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles & Predictive Service, Insurance Vault, Alerts Center, WAN Circuit Breaker, ETag Caching, Multi-User Auth, Split DB Migration, Backup Integrity)
@@ -254,6 +284,5 @@ koshx/
 ## Contributing, Security & License
 
 - **Contributions & PRs:** Read [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) before opening a Pull Request, and check open [Issues](https://github.com/mehulboricha/KoshX/issues).
-- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 - **Security Reporting:** Report vulnerabilities privately via [SECURITY.md](SECURITY.md) / GitHub Security Advisories.
 - **License:** Released under the [MIT License](LICENSE).

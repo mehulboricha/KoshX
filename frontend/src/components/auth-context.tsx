@@ -19,6 +19,10 @@ function pinStorageKey(userId: number): string {
   return `koshx:pin_unlock:u${userId}`;
 }
 
+function pinTabKey(userId: number): string {
+  return `koshx:pin_tab_active:u${userId}`;
+}
+
 function readPinUnlockedAt(userId: number): number | null {
   if (typeof window === "undefined") return null;
   try {
@@ -36,8 +40,10 @@ function writePinUnlockedAt(userId: number, ts: number | null): void {
   try {
     if (ts === null) {
       window.localStorage.removeItem(pinStorageKey(userId));
+      window.sessionStorage.removeItem(pinTabKey(userId));
     } else {
       window.localStorage.setItem(pinStorageKey(userId), String(ts));
+      window.sessionStorage.setItem(pinTabKey(userId), "1");
     }
   } catch {
     // ignore storage quota errors
@@ -45,6 +51,14 @@ function writePinUnlockedAt(userId: number, ts: number | null): void {
 }
 
 function isDevicePinExpired(userId: number): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    if (window.sessionStorage.getItem(pinTabKey(userId)) !== "1") {
+      return true;
+    }
+  } catch {
+    return true;
+  }
   const ts = readPinUnlockedAt(userId);
   if (ts === null) return true;
   return Date.now() - ts >= PIN_TIMEOUT_MS;
