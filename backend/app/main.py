@@ -269,6 +269,12 @@ async def lifespan(app_instance: FastAPI):
         if scheduler is not None:
             scheduler.shutdown(wait=False)
         try:
+            from app.services.cpu_pool import shutdown_cpu_pool
+
+            shutdown_cpu_pool()
+        except Exception:
+            pass
+        try:
             async with engine.begin() as conn:
                 await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE);")
                 await conn.exec_driver_sql("PRAGMA cache_db.wal_checkpoint(TRUNCATE);")

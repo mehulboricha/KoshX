@@ -20,6 +20,7 @@ dependencies = [
     "casparser>=1.5.0",
     "pyotp>=2.9.0",
     "segno>=1.6.1",
+    "orjson>=3.10.0",
 ]
 
 [project.optional-dependencies]

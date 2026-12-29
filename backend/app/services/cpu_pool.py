@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
+from typing import Any, TypeVar
+
+T = TypeVar("T")
+
+_POOL: ProcessPoolExecutor | None = None
+
+
+def _get_pool() -> ProcessPoolExecutor | None:
+    global _POOL
+    cpus = os.cpu_count() or 1
+    if cpus < 2:
+        return None
+    if _POOL is None:
+        workers = min(2, max(1, cpus - 1))
+        _POOL = ProcessPoolExecutor(max_workers=workers)
+    return _POOL
+
+
+def shutdown_cpu_pool() -> None:
+    global _POOL
+    if _POOL is not None:
+        _POOL.shutdown(wait=False, cancel_futures=True)
+        _POOL = None
+
+
+async def run_cpu_chunks(
+    fn: Callable[..., list[T]],
+    items: list[Any],
+    *extra_args: Any,
+    chunk_min: int = 16,
+) -> list[T]:
+    """
+    Execute CPU-bound pure-Python work across multiple cores when running on a
+    multi-core host with a non-trivial batch; otherwise run via asyncio.to_thread.
+    """
+    if not items:
+        return []
+    pool = _get_pool() if len(items) >= chunk_min else None
+    if pool is None:
+        return await asyncio.to_thread(fn, items, *extra_args)
+
+    workers = min(2, len(items))
+    mid = (len(items) + workers - 1) // workers
+    chunks = [items[i : i + mid] for i in range(0, len(items), mid)]
+    loop = asyncio.get_running_loop()
+    try:
+        results = await asyncio.gather(
+            *(loop.run_in_executor(pool, fn, chunk, *extra_args) for chunk in chunks)
+        )
+        merged: list[T] = []
+        for part in results:
+            merged.extend(part)
+        return merged
+    except Exception:
+        # Fallback if a caller passes non-picklable objects or runs under constrained fork limits
+        return await asyncio.to_thread(fn, items, *extra_args)

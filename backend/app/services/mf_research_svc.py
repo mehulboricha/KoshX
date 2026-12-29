@@ -874,7 +874,8 @@ async def build_scheme_factsheet(
         bench_series = await _get_benchmark_series(db, "^NSEI")
         bench_name = "Nifty 50"
 
-    stats = analyze_scheme_quant(
+    stats = await asyncio.to_thread(
+        analyze_scheme_quant,
         analysis_series,
         bench_series,
         expense_ratio=row.expense_ratio,
@@ -1415,7 +1416,8 @@ async def enrich_single_scheme_summary(
     if not bench_series:
         bench_series = await _get_benchmark_series(db, "^NSEI")
 
-    stats = analyze_scheme_quant(
+    stats = await asyncio.to_thread(
+        analyze_scheme_quant,
         analysis_series,
         bench_series,
         expense_ratio=row.expense_ratio,
@@ -1586,17 +1588,35 @@ async def prewarm_mf_research_scores(
     own_client = http_client is None
     client = http_client or httpx.AsyncClient(headers=HEADERS, follow_redirects=True, timeout=18.0)
     try:
-        for code in targets:
-            try:
-                ok = await enrich_single_scheme_summary(db, code, http_client=client)
-                if ok:
-                    enriched += 1
-                else:
+        if own_client and len(targets) > 1:
+            from app.database import AsyncSessionLocal
+
+            sem = asyncio.Semaphore(4)
+
+            async def _worker(code: str) -> bool:
+                async with sem:
+                    try:
+                        async with AsyncSessionLocal() as s_db:
+                            return await enrich_single_scheme_summary(s_db, code, http_client=client)
+                    except Exception as exc:
+                        logger.warning("Prewarm failed for %s: %s", code, exc)
+                        return False
+
+            results = await asyncio.gather(*(_worker(c) for c in targets))
+            enriched = sum(1 for ok in results if ok)
+            failed = len(results) - enriched
+        else:
+            for code in targets:
+                try:
+                    ok = await enrich_single_scheme_summary(db, code, http_client=client)
+                    if ok:
+                        enriched += 1
+                    else:
+                        failed += 1
+                except Exception as exc:
+                    logger.warning("Prewarm failed for %s: %s", code, exc)
                     failed += 1
-            except Exception as exc:
-                logger.warning("Prewarm failed for %s: %s", code, exc)
-                failed += 1
-            await asyncio.sleep(0.1)
+                await asyncio.sleep(0.05)
     finally:
         if own_client:
             await client.aclose()

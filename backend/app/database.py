@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
+import orjson
 from sqlalchemy import event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
@@ -155,6 +156,10 @@ def run_sqlite_optimize_sync(sync_conn) -> None:
         pass
 
 
+def _orjson_dumps(obj: object) -> str:
+    return orjson.dumps(obj, default=str, option=orjson.OPT_NON_STR_KEYS).decode("utf-8")
+
+
 def create_engine_from_url(database_url: str | None = None) -> AsyncEngine:
     url_str = database_url or settings.database_url
     _ensure_sqlite_dir(url_str)
@@ -168,6 +173,8 @@ def create_engine_from_url(database_url: str | None = None) -> AsyncEngine:
         echo=False,
         future=True,
         connect_args=connect_args,
+        json_serializer=_orjson_dumps,
+        json_deserializer=orjson.loads,
     )
 
     if is_sqlite:

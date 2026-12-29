@@ -3,12 +3,12 @@ from __future__ import annotations
 import asyncio
 import gzip
 import hashlib
-import json
 import logging
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import orjson
 from fastapi import Request, Response
 from sqlalchemy import delete, exists, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -107,12 +107,12 @@ def _bind_id(db: AsyncSession) -> int:
 
 
 def _param_hash(params: dict[str, Any]) -> str:
-    raw = json.dumps(params, sort_keys=True, default=str)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    raw = orjson.dumps(params, default=str, option=orjson.OPT_SORT_KEYS | orjson.OPT_NON_STR_KEYS)
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 def _serialize_payload(data: Any) -> tuple[bytes, bytes | None]:
-    raw_bytes = json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
+    raw_bytes = orjson.dumps(data, default=str, option=orjson.OPT_NON_STR_KEYS)
     gz_bytes = gzip.compress(raw_bytes, compresslevel=4) if len(raw_bytes) >= _GZIP_MIN_BYTES else None
     return raw_bytes, gz_bytes
 

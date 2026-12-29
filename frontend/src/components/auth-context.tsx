@@ -4,7 +4,7 @@ import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   clearApiClientCache,
-  fetchAuthMe,
+  fetchBootstrap,
   logoutUser,
   setApiCacheUser,
   stopImpersonation as apiStopImpersonation,
@@ -117,7 +117,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAuth = React.useCallback(async () => {
     try {
-      const res = await fetchAuthMe();
+      const res = await fetchBootstrap();
       setApiCacheUser(res.user?.id ?? null);
       setAuthenticated(res.authenticated);
       setSetupRequired(res.setup_required);

@@ -303,6 +303,7 @@ async def test_default_admin_rate_limit_audit_exports_sync_cooldown_and_route_au
         "/api/auth/logout",
         "/api/system/auth/status",
         "/api/system/auth/verify",
+        "/api/system/bootstrap",
     }
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as anon:
         for route in app.routes:

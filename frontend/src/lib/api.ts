@@ -676,6 +676,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       if (_ACTIVE_CACHE_USER_ID !== null) {
         void idbSet(_ACTIVE_CACHE_USER_ID, path, data, etag);
       }
+      if (staleIdbEntry && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("koshx:swr-updated", { detail: { path, data } }));
+      }
     }
     return data;
   })();
@@ -700,6 +703,25 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 }
 
 export const fetchHealth = () => apiFetch<HealthResponse>("/health");
+export async function fetchBootstrap(): Promise<AuthMeResponse> {
+  const res = await apiFetch<{
+    auth: AuthMeResponse;
+    holders: Holder[];
+    preferences: Record<string, unknown>;
+    connectivity: ConnectivityStatus | null;
+  }>("/system/bootstrap");
+  if (res.auth?.authenticated && res.auth.user?.id) {
+    setApiCacheUser(res.auth.user.id);
+    _setClientCache("/holders", res.holders, 300_000);
+    _setClientCache("/system/preferences", { preferences: res.preferences }, 300_000);
+    if (res.connectivity) {
+      _setClientCache("/system/connectivity", res.connectivity, 30_000);
+    }
+    void idbSet(res.auth.user.id, "/holders", res.holders);
+    void idbSet(res.auth.user.id, "/system/preferences", { preferences: res.preferences });
+  }
+  return res.auth;
+}
 export const fetchHolders = () => apiFetch<Holder[]>("/holders");
 export const createHolder = (body: Omit<Holder, "id" | "is_custom_name">) =>
   apiFetch<Holder>("/holders", { method: "POST", body: JSON.stringify(body) });

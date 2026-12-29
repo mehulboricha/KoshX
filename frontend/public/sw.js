@@ -33,14 +33,16 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)),
+    Promise.all([
+      caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)),
+          ),
         ),
-      )
-      .then(() => self.clients.claim()),
+      self.registration.navigationPreload?.enable?.().catch(() => undefined),
+    ]).then(() => self.clients.claim()),
   );
 });
 
@@ -53,13 +55,19 @@ self.addEventListener("fetch", (event) => {
   // Never cache financial/auth API responses or the Service Worker script itself
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
-  // Navigation requests: network-first, falling back to precached offline shell when server is unreachable
+  // Navigation requests: use navigationPreload if available, falling back to precached offline shell
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(async () => {
-        const cache = await caches.open(CACHE_NAME);
-        return (await cache.match("/offline.html")) || Response.error();
-      }),
+      (async () => {
+        try {
+          const preloaded = await event.preloadResponse;
+          if (preloaded) return preloaded;
+          return await fetch(request);
+        } catch {
+          const cache = await caches.open(CACHE_NAME);
+          return (await cache.match("/offline.html")) || Response.error();
+        }
+      })(),
     );
     return;
   }

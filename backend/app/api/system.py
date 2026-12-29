@@ -1743,3 +1743,59 @@ async def update_user_preferences(
         db.add(AppSetting(key=key, value_json=merged))
     await db.commit()
     return {"preferences": merged}
+
+
+@router.get("/bootstrap")
+async def get_system_bootstrap(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Single-round-trip startup payload combining auth/me, holders, preferences, and connectivity."""
+    from app.api.auth import _is_user_pin_enabled, _user_out
+    from app.api.deps import resolve_session_users
+    from app.models.holder import Holder
+    from app.models.user import User
+
+    admin_count = int((await db.execute(select(func.count(User.id)).where(User.role == "ADMIN"))).scalar() or 0)
+    user, impersonator = await resolve_session_users(request, db)
+    pin_enabled = await _is_user_pin_enabled(db, user.id) if user else False
+    auth_payload = {
+        "authenticated": user is not None,
+        "setup_required": admin_count == 0,
+        "user": _user_out(user, pin_enabled=pin_enabled) if user else None,
+        "impersonating": impersonator is not None,
+        "impersonator": _user_out(impersonator) if impersonator else None,
+    }
+    if not user:
+        return {
+            "auth": auth_payload,
+            "holders": [],
+            "preferences": {},
+            "connectivity": None,
+        }
+
+    holders = (
+        await db.execute(select(Holder).where(Holder.user_id == user.id).order_by(Holder.id))
+    ).scalars().all()
+    holders_out = [
+        {
+            "id": h.id,
+            "name": h.name,
+            "pan": h.pan,
+            "dob": h.dob.isoformat() if h.dob else None,
+            "is_senior_citizen": h.is_senior_citizen,
+            "holder_type": h.holder_type,
+            "default_tax_regime": h.default_tax_regime,
+            "is_custom_name": h.is_custom_name,
+        }
+        for h in holders
+    ]
+    pref_row = await db.get(AppSetting, f"ui_preferences:u{user.id}")
+    prefs = dict(pref_row.value_json or {}) if pref_row else {}
+    connectivity = await get_connectivity_status(user, db)
+    return {
+        "auth": auth_payload,
+        "holders": holders_out,
+        "preferences": prefs,
+        "connectivity": connectivity,
+    }

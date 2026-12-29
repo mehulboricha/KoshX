@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -32,6 +31,7 @@ from app.models import (
     PpfEpfLedger,
     Transaction,
 )
+from app.services.cpu_pool import run_cpu_chunks
 from app.services.defaults import DEFAULT_INDIA_CPI_BY_FY
 from app.services.portfolio import _get_asset_price_locf, _get_ibja_999_series, _load_price_series_map
 
@@ -221,7 +221,7 @@ async def ensure_valuation_cache(
     if not work_items:
         return 0
 
-    row_dicts = await asyncio.to_thread(_compute_valuation_rows_sync, work_items, price_map, ibja_series, now_utc)
+    row_dicts = await run_cpu_chunks(_compute_valuation_rows_sync, work_items, price_map, ibja_series, now_utc)
     if row_dicts:
         for i in range(0, len(row_dicts), 500):
             await db.execute(insert(DailyValuationCache).values(row_dicts[i : i + 500]))
