@@ -19,6 +19,7 @@ import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { KpiSkeletonGrid } from "@/components/ui/skeleton";
 import {
   calculateIdcw,
   calculateLoan,
@@ -1981,7 +1982,7 @@ function CalculatorsInner() {
 
 export default function CalculatorsPage() {
   return (
-    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Calculators...</div></AppShell>}>
+    <React.Suspense fallback={<AppShell><KpiSkeletonGrid /></AppShell>}>
       <CalculatorsInner />
     </React.Suspense>
   );

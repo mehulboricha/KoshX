@@ -8,6 +8,8 @@ import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Modal } from "@/components/ui/modal";
+import { showToast } from "@/components/ui/toast";
 import {
   addFuelLog,
   createVehicle,
@@ -417,15 +419,12 @@ export default function VehiclesPage() {
         </div>
       )}
 
-      {vehicleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">{editingVehicleId !== null ? "Edit Vehicle" : "Add Vehicle"}</h2>
-              <Button size="icon" variant="ghost" onClick={() => setVehicleModalOpen(false)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
+      <Modal
+        open={vehicleModalOpen}
+        onClose={() => setVehicleModalOpen(false)}
+        title={editingVehicleId !== null ? "Edit Vehicle" : "Add Vehicle"}
+        maxWidthClass="sm:max-w-lg"
+      >
             <form onSubmit={handleSaveVehicle} className="grid gap-3 sm:grid-cols-2 text-xs">
               <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">Nickname *</span>
@@ -556,14 +555,16 @@ export default function VehiclesPage() {
                 </div>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 text-xs">
-            <h2 className="text-base font-semibold">Delete Vehicle?</h2>
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete Vehicle?"
+        maxWidthClass="sm:max-w-md"
+      >
+        {deleteTarget && (
+          <div className="space-y-4 text-xs">
             <p className="text-[var(--muted-foreground)]">
               This will permanently delete <strong>{deleteTarget.name} ({deleteTarget.registration_no})</strong> and all fuel, FASTag, maintenance, accessory, recovery, and note logs.
             </p>
@@ -575,6 +576,7 @@ export default function VehiclesPage() {
                 onClick={async () => {
                   await deleteVehicle(deleteTarget.id);
                   setDeleteTarget(null);
+                  showToast("Vehicle deleted", "success");
                   await load();
                 }}
               >
@@ -582,18 +584,15 @@ export default function VehiclesPage() {
               </Button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {quickOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Quick Refuel (2-of-3 Calculator)</h2>
-              <Button size="icon" variant="ghost" onClick={() => setQuickOpen(false)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
+      <Modal
+        open={quickOpen}
+        onClose={() => setQuickOpen(false)}
+        title="Quick Refuel (2-of-3 Calculator)"
+        maxWidthClass="sm:max-w-md"
+      >
             <form onSubmit={handleQuickRefuel} className="space-y-3 text-xs">
               <label className="block space-y-1">
                 <span className="text-[var(--muted-foreground)]">Vehicle</span>
@@ -698,25 +697,16 @@ export default function VehiclesPage() {
                 <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving..." : "Log Refuel"}</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {compModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto text-xs">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-base font-semibold">Customize Service Components</h2>
-                <p className="text-[var(--muted-foreground)]">
-                  Used for Maintenance line items &amp; auto-calculated interval tracking
-                </p>
-              </div>
-              <Button size="icon" variant="ghost" onClick={() => setCompModalOpen(false)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-
+      <Modal
+        open={compModalOpen}
+        onClose={() => setCompModalOpen(false)}
+        title="Customize Service Components"
+        subtitle="Used for Maintenance line items & auto-calculated interval tracking"
+        maxWidthClass="sm:max-w-lg"
+      >
+        <div className="space-y-4 text-xs">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -881,22 +871,17 @@ export default function VehiclesPage() {
               </Button>
               <Button type="button" size="sm" onClick={() => setCompModalOpen(false)}>Done</Button>
             </div>
-          </div>
         </div>
-      )}
+      </Modal>
 
-      {odoTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold">Update Odometer</h2>
-              <button type="button" onClick={() => setOdoTarget(null)} className="rounded p-1 hover:bg-[var(--muted)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[var(--muted-foreground)] mb-3">
-              {odoTarget.name} ({odoTarget.registration_no})
-            </p>
+      <Modal
+        open={Boolean(odoTarget)}
+        onClose={() => setOdoTarget(null)}
+        title="Update Odometer"
+        subtitle={odoTarget ? `${odoTarget.name} (${odoTarget.registration_no})` : undefined}
+        maxWidthClass="sm:max-w-sm"
+      >
+        {odoTarget && (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -905,6 +890,7 @@ export default function VehiclesPage() {
                   updated_at: odoDate,
                 });
                 setOdoTarget(null);
+                showToast("Odometer updated", "success");
                 await load();
               }}
               className="space-y-3 text-xs"
@@ -938,9 +924,8 @@ export default function VehiclesPage() {
                 <Button type="submit">Save Odometer</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </AppShell>
   );
 }

@@ -887,7 +887,7 @@ export default function NpsPage() {
                   </div>
                 </form>
               )}
-              <DataTable data={nps?.schemes ?? []} columns={npsCols} exportFilename="koshx-nps.csv" />
+              <DataTable data={nps?.schemes ?? []} columns={npsCols} exportFilename="koshx-nps.csv" stickyFirstColumn />
             </CardContent>
           </Card>
         </>

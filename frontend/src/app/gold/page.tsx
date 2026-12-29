@@ -1345,7 +1345,7 @@ export default function GoldPage() {
           <CardDescription>Injects 2.5% p.a. periodic coupon cash flows on issue price alongside IBJA 999 valuation</CardDescription>
         </CardHeader>
         <CardContent>
-          <DataTable data={data?.sgb_tranches ?? []} columns={sgbCols} exportFilename="koshx-sgb.csv" />
+          <DataTable data={data?.sgb_tranches ?? []} columns={sgbCols} exportFilename="koshx-sgb.csv" stickyFirstColumn />
         </CardContent>
       </Card>
 
@@ -1355,7 +1355,7 @@ export default function GoldPage() {
           <CardDescription>Purity-adjusted melt value vs. purchase cost + making charges</CardDescription>
         </CardHeader>
         <CardContent>
-          <DataTable data={data?.physical_gold ?? []} columns={physCols} exportFilename="koshx-physical-gold.csv" />
+          <DataTable data={data?.physical_gold ?? []} columns={physCols} exportFilename="koshx-physical-gold.csv" stickyFirstColumn />
         </CardContent>
       </Card>
 
@@ -1365,7 +1365,7 @@ export default function GoldPage() {
           <CardDescription>FIFO valuation &amp; XIRR via Yahoo Finance prices</CardDescription>
         </CardHeader>
         <CardContent>
-          <DataTable data={data?.gold_etfs ?? []} columns={etfCols} exportFilename="koshx-gold-etfs.csv" />
+          <DataTable data={data?.gold_etfs ?? []} columns={etfCols} exportFilename="koshx-gold-etfs.csv" stickyFirstColumn />
         </CardContent>
       </Card>
     </AppShell>

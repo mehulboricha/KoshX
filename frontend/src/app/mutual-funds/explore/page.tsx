@@ -31,6 +31,8 @@ import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Modal } from "@/components/ui/modal";
+import { KpiSkeletonGrid } from "@/components/ui/skeleton";
 import { DateInput } from "@/components/ui/date-input";
 import {
   addMfWatchlist,
@@ -2609,46 +2611,41 @@ function MutualFundExploreInner() {
       )}
 
       {/* Modal: Import AMC Portfolio Holdings CSV/JSON */}
-      {showHoldingsModal && factsheet && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowHoldingsModal(false);
-          }}
-        >
-          <Card className="w-full max-w-lg" onClick={(e) => e.stopPropagation()}>
-            <CardHeader>
-              <CardTitle>Import Stock Holdings CSV / JSON</CardTitle>
-              <CardDescription>
-                Paste CSV rows (`Name,ISIN,Sector,Weight %,PE,Market Cap`) for {factsheet.scheme.scheme_name}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <textarea
-                rows={8}
-                value={holdingsText}
-                onChange={(e) => setHoldingsText(e.target.value)}
-                placeholder={"Name,ISIN,Sector,Weight %,PE,Market Cap\nHDFC Bank,INE040A01034,Financials,8.25,18.4,Large Cap\nCoal India,INE522F01014,Energy,6.10,9.2,Large Cap"}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 font-mono-num text-xs outline-none focus:border-emerald-500"
-              />
-              {holdingsErr && <p className="text-xs text-rose-400">{holdingsErr}</p>}
-              <div className="flex justify-end gap-2">
-                <Button variant="outline" size="sm" onClick={() => setShowHoldingsModal(false)}>Cancel</Button>
-                <Button size="sm" disabled={holdingsBusy} onClick={handleImportHoldings}>
-                  {holdingsBusy ? "Importing..." : "Save & Compute Overlap"}
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
+      <Modal
+        open={Boolean(showHoldingsModal && factsheet)}
+        onClose={() => setShowHoldingsModal(false)}
+        title="Import Stock Holdings CSV / JSON"
+        subtitle={
+          factsheet
+            ? `Paste CSV rows (Name,ISIN,Sector,Weight %,PE,Market Cap) for ${factsheet.scheme.scheme_name}`
+            : undefined
+        }
+        maxWidthClass="sm:max-w-lg"
+      >
+        <div className="space-y-3">
+          <textarea
+            rows={8}
+            value={holdingsText}
+            onChange={(e) => setHoldingsText(e.target.value)}
+            placeholder={"Name,ISIN,Sector,Weight %,PE,Market Cap\nHDFC Bank,INE040A01034,Financials,8.25,18.4,Large Cap\nCoal India,INE522F01014,Energy,6.10,9.2,Large Cap"}
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 font-mono-num text-xs outline-none focus:border-emerald-500"
+          />
+          {holdingsErr && <p className="text-xs text-rose-400">{holdingsErr}</p>}
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" size="sm" onClick={() => setShowHoldingsModal(false)}>Cancel</Button>
+            <Button size="sm" disabled={holdingsBusy} onClick={handleImportHoldings}>
+              {holdingsBusy ? "Importing..." : "Save & Compute Overlap"}
+            </Button>
+          </div>
         </div>
-      )}
+      </Modal>
     </AppShell>
   );
 }
 
 export default function MutualFundExplorePage() {
   return (
-    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading MF Research...</div></AppShell>}>
+    <React.Suspense fallback={<AppShell><KpiSkeletonGrid /></AppShell>}>
       <MutualFundExploreInner />
     </React.Suspense>
   );

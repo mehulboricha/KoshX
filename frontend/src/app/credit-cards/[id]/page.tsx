@@ -21,6 +21,7 @@ import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Modal } from "@/components/ui/modal";
 import { MonthYearPicker } from "@/components/ui/month-year-picker";
 import {
   createCreditCardLog,
@@ -1033,15 +1034,12 @@ export default function CreditCardDetailPage() {
         </Card>
       </div>
 
-      {editCardOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Edit Credit Card</h2>
-              <Button size="icon" variant="ghost" onClick={() => setEditCardOpen(false)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
+      <Modal
+        open={editCardOpen}
+        onClose={() => setEditCardOpen(false)}
+        title="Edit Credit Card"
+        maxWidthClass="sm:max-w-2xl"
+      >
             <form onSubmit={handleSaveCard} className="grid gap-3 sm:grid-cols-2 text-xs">
               <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">Card Name *</span>
@@ -1237,14 +1235,14 @@ export default function CreditCardDetailPage() {
                 <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving..." : "Save Changes"}</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {closeModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 text-xs">
-            <h2 className="text-base font-semibold">Mark Card as Closed</h2>
+      <Modal
+        open={closeModalOpen}
+        onClose={() => setCloseModalOpen(false)}
+        title="Mark Card as Closed"
+        maxWidthClass="sm:max-w-md"
+      >
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1256,7 +1254,7 @@ export default function CreditCardDetailPage() {
                 setCloseModalOpen(false);
                 await load();
               }}
-              className="space-y-3"
+              className="space-y-3 text-xs"
             >
               <label className="block space-y-1">
                 <span className="text-[var(--muted-foreground)]">Closed Date</span>
@@ -1282,14 +1280,16 @@ export default function CreditCardDetailPage() {
                 <Button type="submit" size="sm">Confirm Close</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 text-xs">
-            <h2 className="text-base font-semibold">Confirm Delete</h2>
+      <Modal
+        open={Boolean(confirmDelete)}
+        onClose={() => setConfirmDelete(null)}
+        title="Confirm Delete"
+        maxWidthClass="sm:max-w-md"
+      >
+        {confirmDelete && (
+          <div className="space-y-4 text-xs">
             <p className="text-[var(--muted-foreground)]">
               Are you sure you want to permanently delete <strong>{confirmDelete.label}</strong>?
             </p>
@@ -1320,8 +1320,8 @@ export default function CreditCardDetailPage() {
               </Button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </AppShell>
   );
 }

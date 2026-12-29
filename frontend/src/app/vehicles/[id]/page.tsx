@@ -23,6 +23,7 @@ import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Modal } from "@/components/ui/modal";
 import {
   addFastagLog,
   addFuelLog,
@@ -1662,15 +1663,12 @@ export default function VehicleDetailPage() {
         </Card>
       )}
 
-      {editVehicleOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-lg rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">Edit Vehicle</h2>
-              <Button size="icon" variant="ghost" onClick={() => setEditVehicleOpen(false)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
+      <Modal
+        open={editVehicleOpen}
+        onClose={() => setEditVehicleOpen(false)}
+        title="Edit Vehicle"
+        maxWidthClass="sm:max-w-lg"
+      >
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1738,14 +1736,16 @@ export default function VehicleDetailPage() {
                 <Button type="submit" size="sm">Save Changes</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 text-xs">
-            <h2 className="text-base font-semibold">Confirm Delete</h2>
+      <Modal
+        open={Boolean(confirmDelete)}
+        onClose={() => setConfirmDelete(null)}
+        title="Confirm Delete"
+        maxWidthClass="sm:max-w-md"
+      >
+        {confirmDelete && (
+          <div className="space-y-4 text-xs">
             <p className="text-[var(--muted-foreground)]">
               Are you sure you want to permanently delete <strong>{confirmDelete.label}</strong>?
             </p>
@@ -1774,18 +1774,15 @@ export default function VehicleDetailPage() {
               </Button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {odoModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold">Update Current Odometer</h2>
-              <button type="button" onClick={() => setOdoModalOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <Modal
+        open={odoModalOpen}
+        onClose={() => setOdoModalOpen(false)}
+        title="Update Current Odometer"
+        maxWidthClass="sm:max-w-sm"
+      >
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1825,19 +1822,14 @@ export default function VehicleDetailPage() {
                 <Button type="submit">Save Odometer</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {pucModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold">Update PUC Details</h2>
-              <button type="button" onClick={() => setPucModalOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <Modal
+        open={pucModalOpen}
+        onClose={() => setPucModalOpen(false)}
+        title="Update PUC Details"
+        maxWidthClass="sm:max-w-sm"
+      >
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1873,19 +1865,14 @@ export default function VehicleDetailPage() {
                 <Button type="submit">Save PUC</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {ruleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold">Add Service Interval Rule</h2>
-              <button type="button" onClick={() => setRuleModalOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <Modal
+        open={ruleModalOpen}
+        onClose={() => setRuleModalOpen(false)}
+        title="Add Service Interval Rule"
+        maxWidthClass="sm:max-w-md"
+      >
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1973,9 +1960,7 @@ export default function VehicleDetailPage() {
                 <Button type="submit">Add Rule</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
     </AppShell>
   );
 }

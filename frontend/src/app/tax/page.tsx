@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
+import { KpiSkeletonGrid } from "@/components/ui/skeleton";
 import { DateInput } from "@/components/ui/date-input";
 import {
   addTaxPaid,
@@ -925,6 +926,7 @@ function TaxCenterInner() {
                 columns={paidHistCols}
                 searchPlaceholder="Search PAN, FY, challan, or type..."
                 exportFilename="koshx-taxes-paid-history.csv"
+                stickyFirstColumn
               />
             </CardContent>
           </Card>
@@ -1216,7 +1218,7 @@ function TaxCenterInner() {
 
 export default function TaxCenterPage() {
   return (
-    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Indian Tax Center...</div></AppShell>}>
+    <React.Suspense fallback={<AppShell><KpiSkeletonGrid /></AppShell>}>
       <TaxCenterInner />
     </React.Suspense>
   );

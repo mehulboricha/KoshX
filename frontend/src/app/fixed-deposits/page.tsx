@@ -1011,7 +1011,7 @@ export default function FixedDepositsPage() {
             </form>
           )}
 
-          <DataTable data={fds?.deposits ?? []} columns={fdCols} exportFilename="koshx-fds.csv" />
+          <DataTable data={fds?.deposits ?? []} columns={fdCols} exportFilename="koshx-fds.csv" stickyFirstColumn />
         </CardContent>
       </Card>
 

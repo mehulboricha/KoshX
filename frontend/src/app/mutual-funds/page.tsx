@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
+import { KpiSkeletonGrid } from "@/components/ui/skeleton";
 import { DateInput } from "@/components/ui/date-input";
 import { SyncProgressBanner } from "@/components/ui/sync-progress";
 import {
@@ -1489,7 +1490,7 @@ function MutualFundsInner() {
 
 export default function MutualFundsPage() {
   return (
-    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Mutual Funds...</div></AppShell>}>
+    <React.Suspense fallback={<AppShell><KpiSkeletonGrid /></AppShell>}>
       <MutualFundsInner />
     </React.Suspense>
   );

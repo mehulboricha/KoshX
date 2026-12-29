@@ -55,11 +55,6 @@ export function PwaRegister() {
     const preventGesture = (e: Event) => {
       e.preventDefault();
     };
-    const preventMultiTouch = (e: TouchEvent) => {
-      if (e.touches.length > 1) {
-        e.preventDefault();
-      }
-    };
     const isStandalonePwa = () =>
       window.matchMedia?.("(display-mode: standalone)").matches ||
       Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
@@ -72,7 +67,6 @@ export function PwaRegister() {
     document.addEventListener("gesturestart", preventGesture, { passive: false });
     document.addEventListener("gesturechange", preventGesture, { passive: false });
     document.addEventListener("gestureend", preventGesture, { passive: false });
-    document.addEventListener("touchmove", preventMultiTouch, { passive: false });
     window.addEventListener("wheel", preventStandalonePinchWheel, { passive: false });
 
     return () => {
@@ -83,7 +77,6 @@ export function PwaRegister() {
       document.removeEventListener("gesturestart", preventGesture);
       document.removeEventListener("gesturechange", preventGesture);
       document.removeEventListener("gestureend", preventGesture);
-      document.removeEventListener("touchmove", preventMultiTouch);
       window.removeEventListener("wheel", preventStandalonePinchWheel);
     };
   }, []);
@@ -92,7 +85,7 @@ export function PwaRegister() {
 
   return (
     <div
-      className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 md:bottom-5"
+      className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 z-50 -translate-x-1/2 md:bottom-5"
       role="status"
       aria-live="polite"
     >
@@ -101,7 +94,7 @@ export function PwaRegister() {
         onClick={() => {
           waitingWorker.postMessage({ type: "SKIP_WAITING" });
         }}
-        className="flex items-center gap-2 rounded-full border border-emerald-500/40 bg-slate-900/95 px-4 py-2 text-xs font-medium text-emerald-300 shadow-lg transition hover:border-emerald-400 hover:bg-slate-800"
+        className="flex items-center gap-2 rounded-full border border-emerald-500/40 bg-[var(--card)] px-4 py-2 text-xs font-medium text-emerald-500 shadow-lg transition hover:border-emerald-400 hover:bg-[var(--muted)] cursor-pointer"
       >
         <span className="h-2 w-2 rounded-full bg-emerald-400" />
         New version ready — Tap to update

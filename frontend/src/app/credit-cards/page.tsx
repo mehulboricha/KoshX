@@ -10,7 +10,9 @@ import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Modal } from "@/components/ui/modal";
 import { MonthYearPicker } from "@/components/ui/month-year-picker";
+import { showToast } from "@/components/ui/toast";
 import {
   batchUpsertCreditCardLogs,
   createCreditCard,
@@ -770,15 +772,12 @@ export default function CreditCardsPage() {
         </div>
       )}
 
-      {cardModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 my-auto">
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">{editingCardId !== null ? "Edit Credit Card" : "Add Credit Card"}</h2>
-              <Button size="icon" variant="ghost" onClick={() => setCardModalOpen(false)}>
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
+      <Modal
+        open={cardModalOpen}
+        onClose={() => setCardModalOpen(false)}
+        title={editingCardId !== null ? "Edit Credit Card" : "Add Credit Card"}
+        maxWidthClass="sm:max-w-2xl"
+      >
             <form onSubmit={handleSaveCard} className="grid gap-3 sm:grid-cols-2 text-xs">
               <label className="space-y-1">
                 <span className="text-[var(--muted-foreground)]">Card Name *</span>
@@ -1043,14 +1042,16 @@ export default function CreditCardsPage() {
                 </div>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
-      {deleteTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4 text-xs">
-            <h2 className="text-base font-semibold">Delete Credit Card?</h2>
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete Credit Card?"
+        maxWidthClass="sm:max-w-md"
+      >
+        {deleteTarget && (
+          <div className="space-y-4 text-xs">
             <p className="text-[var(--muted-foreground)]">
               This will permanently delete <strong>{deleteTarget.name} (&bull;&bull;&bull;&bull; {deleteTarget.last_4_digits})</strong> and all of its monthly logs, point value rules, and milestones.
             </p>
@@ -1062,6 +1063,7 @@ export default function CreditCardsPage() {
                 onClick={async () => {
                   await deleteCreditCard(deleteTarget.id);
                   setDeleteTarget(null);
+                  showToast("Credit card deleted", "success");
                   await load();
                 }}
               >
@@ -1069,25 +1071,18 @@ export default function CreditCardsPage() {
               </Button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Modal>
 
-      {quickOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <div className="w-full max-w-5xl rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold">Quick Log Month Matrix</h2>
-                <p className="text-xs text-[var(--muted-foreground)]">
-                  Pre-fills any existing entries for the selected month; leave blank to skip unchanged cards
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <MonthYearPicker value={quickYm} onChange={handleQuickMonthChange} />
-                <Button size="icon" variant="ghost" onClick={() => setQuickOpen(false)}>
-                  <X className="h-4 w-4" />
-                </Button>
-              </div>
+      <Modal
+        open={quickOpen}
+        onClose={() => setQuickOpen(false)}
+        title="Quick Log Month Matrix"
+        subtitle="Pre-fills any existing entries for the selected month; leave blank to skip unchanged cards"
+        maxWidthClass="sm:max-w-5xl"
+      >
+            <div className="mb-3 flex items-center justify-end">
+              <MonthYearPicker value={quickYm} onChange={handleQuickMonthChange} />
             </div>
             <form onSubmit={handleBatchSubmit} className="space-y-3">
               <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
@@ -1157,9 +1152,7 @@ export default function CreditCardsPage() {
                 <Button type="submit" size="sm" disabled={saving}>{saving ? "Saving..." : `Save ${quickYm} Logs`}</Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
     </AppShell>
   );
 }

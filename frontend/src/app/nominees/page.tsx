@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
+import { KpiSkeletonGrid } from "@/components/ui/skeleton";
 import { fetchNominees, updateNominee, type NomineesResponse } from "@/lib/api";
 import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
@@ -235,6 +236,7 @@ function NomineesInner() {
             columns={cols}
             searchPlaceholder="Search holder, account, or nominee..."
             exportFilename="koshx-nominees.csv"
+            stickyFirstColumn
           />
         </CardContent>
       </Card>
@@ -244,7 +246,7 @@ function NomineesInner() {
 
 export default function NomineesPage() {
   return (
-    <React.Suspense fallback={<AppShell><div className="p-8 text-xs text-[var(--muted-foreground)]">Loading Nominee Registry...</div></AppShell>}>
+    <React.Suspense fallback={<AppShell><KpiSkeletonGrid /></AppShell>}>
       <NomineesInner />
     </React.Suspense>
   );
