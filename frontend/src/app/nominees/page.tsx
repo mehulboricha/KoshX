@@ -2,15 +2,17 @@
 
 import * as React from "react";
 import { type ColumnDef } from "@tanstack/react-table";
-import { Pencil, Check, X } from "lucide-react";
+import { Check, Pencil, Printer, X } from "lucide-react";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
+import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { DataTable } from "@/components/ui/data-table";
 import { KpiSkeletonGrid } from "@/components/ui/skeleton";
 import { fetchNominees, updateNominee, type NomineesResponse } from "@/lib/api";
+import { formatINR } from "@/lib/format";
 import { useUrlParam } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
@@ -18,6 +20,8 @@ type StatusFilter = "ALL" | "MISSING" | "VERIFIED";
 
 function NomineesInner() {
   const { selectedHolderId } = useGlobalFilters();
+  const { privacyMode } = useAppTheme();
+  const blur = privacyMode ? "privacy-blur" : "";
   const [data, setData] = React.useState<NomineesResponse | null>(null);
   const [drafts, setDrafts] = React.useState<Record<string, string>>({});
   const [editingKey, setEditingKey] = React.useState<string | null>(null);
@@ -37,6 +41,7 @@ function NomineesInner() {
   }, [load]);
 
   const handleAssign = React.useCallback(async (row: NomineesResponse["entries"][number]) => {
+    if (row.entity_type === "INSURANCE") return;
     const key = `${row.entity_type}-${row.entity_id}`;
     const name = (drafts[key] ?? "").trim();
     if (!name) return;
@@ -81,6 +86,15 @@ function NomineesInner() {
           thClassName: "px-3 py-2.5 font-medium",
           tdClassName: "px-3 py-2.5 whitespace-normal break-words max-w-[360px] leading-snug",
         },
+      },
+      {
+        accessorKey: "value_inr",
+        header: "Value at Risk",
+        cell: ({ getValue }) => (
+          <span className={cn("font-mono-num font-medium", blur)}>
+            {formatINR(Number(getValue() ?? 0))}
+          </span>
+        ),
       },
       {
         accessorKey: "is_missing",
@@ -189,6 +203,11 @@ function NomineesInner() {
             <CardHeader className="pb-2">
               <CardDescription>Missing Nominee (Click to Filter)</CardDescription>
               <CardTitle className="font-mono-num text-2xl text-rose-500">{missingCount}</CardTitle>
+              {(data?.total_unassigned_value_inr ?? 0) > 0 && (
+                <CardDescription className={cn("font-mono-num text-rose-400", blur)}>
+                  {formatINR(data?.total_unassigned_value_inr ?? 0)} unassigned
+                </CardDescription>
+              )}
             </CardHeader>
           </Card>
         </button>
@@ -198,12 +217,23 @@ function NomineesInner() {
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <CardTitle>Family Nominee Registry Matrix</CardTitle>
+              <CardTitle>Family Nominee Registry &amp; ICE Brief</CardTitle>
               <CardDescription>
-                Active Bank Accounts, Open FDs, PPF/EPF, and Active MF / SGB / Equity Folios (exited 0-unit folios and physical jewellery excluded). Missing nominees reflect records not yet filled in CAS or KoshX—assigning them here updates your local audit record.
+                Ranked by value at risk across Bank Accounts, FDs, PPF/EPF, MF/SGB/Equity Folios &amp; Active Insurance Policies.
               </CardDescription>
             </div>
-            <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => window.print()}
+                className="print:hidden"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                Print ICE Brief
+              </Button>
+              <div className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--background)] p-0.5 text-xs print:hidden">
               {(
                 [
                   ["ALL", `All (${totalCount})`],
@@ -227,6 +257,7 @@ function NomineesInner() {
                   {label}
                 </button>
               ))}
+              </div>
             </div>
           </div>
         </CardHeader>

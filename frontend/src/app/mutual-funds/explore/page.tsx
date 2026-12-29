@@ -2449,9 +2449,12 @@ function MutualFundExploreInner() {
           {/* Held Portfolio Overlap Analyzer */}
           {heldOverlap && heldOverlap.schemes.length >= 2 && (
             <Card>
-              <CardHeader>
-                <CardTitle>Your Current Portfolio Correlation Matrix</CardTitle>
-                <CardDescription>Spot redundant funds you already own across your family PANs</CardDescription>
+              <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle>Your Current Portfolio Correlation Matrix</CardTitle>
+                  <CardDescription>Spot redundant funds you already own across your family PANs</CardDescription>
+                </div>
+                <Badge variant="outline">Overlap uses manual AMC CSV snapshots</Badge>
               </CardHeader>
               <CardContent className="p-0 overflow-x-auto">
                 <table className="w-full text-xs font-mono-num">

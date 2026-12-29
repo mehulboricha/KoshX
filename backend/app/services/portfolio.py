@@ -19,6 +19,7 @@ from app.engine.fifo import (
     run_fifo,
 )
 from app.engine.fixed_income import evaluate_fd, simulate_loan
+from app.engine.insurance import annualize_premium
 from app.engine.nps import NpsFlowItem, NpsValuationPoint, evaluate_nps_simple
 from app.engine.pricing import PriceSeries
 from app.engine.sgb import SgbTranche, evaluate_sgb_tranche
@@ -31,6 +32,7 @@ from app.models import (
     FixedDeposit,
     FyTaxRule,
     Holder,
+    InsurancePolicy,
     Loan,
     LoanPrepayment,
     LoanRateChange,
@@ -1030,18 +1032,28 @@ def _compute_ltcg_harvesting_sync(
     price_map: dict[int, PriceSeries],
     ibja_series: PriceSeries,
 ) -> dict[str, Any]:
-    realized_ltcg_fy = Decimal("0")
+    realized_ltcg_by_holder: dict[int, Decimal] = defaultdict(Decimal)
+    realized_ltcl_by_holder: dict[int, Decimal] = defaultdict(Decimal)
+    realized_stcl_by_holder: dict[int, Decimal] = defaultdict(Decimal)
+    holder_names_map: dict[int, str] = {}
     eligible_lots: list[dict[str, Any]] = []
     upcoming_lots: list[dict[str, Any]] = []
     upcoming_cutoff = as_of + timedelta(days=upcoming_days)
 
     for key, txs in buckets.items():
         holder, asset = meta_map[key]
+        holder_names_map[holder.id] = holder.name
         fmv_18 = (asset.metadata_json or {}).get("fmv_2018_01_31")
         fifo = run_fifo(txs, as_of_date=as_of, ltcg_months=12, fmv_2018_01_31=fmv_18)
         for r in fifo.realized_lots:
-            if r.is_ltcg and fy_start <= r.sell_date <= fy_end:
-                realized_ltcg_fy += r.grandfathered_gain
+            if fy_start <= r.sell_date <= fy_end:
+                if r.is_ltcg:
+                    if r.grandfathered_gain >= 0:
+                        realized_ltcg_by_holder[holder.id] += r.grandfathered_gain
+                    else:
+                        realized_ltcl_by_holder[holder.id] += abs(r.grandfathered_gain)
+                elif r.grandfathered_gain < 0:
+                    realized_stcl_by_holder[holder.id] += abs(r.grandfathered_gain)
 
         # Direct equity contributes to Sec 112A realized LTCG headroom above;
         # keep MF & Equity open lots available, while guarding ELSS 36-month lock-in
@@ -1056,6 +1068,8 @@ def _compute_ltcg_harvesting_sync(
             elig_date = ltcg_eligibility_date(lot.purchase_date, 12)
             elss_unlock_date = ltcg_eligibility_date(lot.purchase_date, 36) if is_elss else None
             elss_locked = bool(is_elss and not is_ltcg_eligible(lot.purchase_date, as_of, 36))
+            holding_days = (as_of - lot.purchase_date).days
+            exit_load_warning = bool(asset.asset_class == "MF" and holding_days <= 365)
             row_dict = {
                 "holder_id": holder.id,
                 "holder_name": holder.name,
@@ -1071,10 +1085,11 @@ def _compute_ltcg_harvesting_sync(
                 "cost_basis": float(round(lot.cost_basis, 2)),
                 "current_value": float(round(lot.remaining_units * latest_nav, 2)),
                 "unrealized_ltcg": float(round(gain, 2)),
-                "holding_days": (as_of - lot.purchase_date).days,
+                "holding_days": holding_days,
                 "is_elss": is_elss,
                 "is_elss_locked": elss_locked,
                 "elss_unlock_date": elss_unlock_date.isoformat() if elss_unlock_date else None,
+                "exit_load_warning": exit_load_warning,
             }
             if is_ltcg_eligible(lot.purchase_date, as_of, 12):
                 eligible_lots.append(row_dict)
@@ -1087,14 +1102,41 @@ def _compute_ltcg_harvesting_sync(
         for lot in eligible_lots
         if lot["unrealized_ltcg"] > 0 and not lot["is_elss_locked"]
     )
-    remaining_exemption = max(Decimal("0"), exemption_limit - max(Decimal("0"), realized_ltcg_fy))
+    all_hids = sorted(set(holder_names_map.keys()) | {lot["holder_id"] for lot in eligible_lots})
+    # Per-PAN Sec 112A headroom (₹1.25L per independent PAN, netted against realized LTCL)
+    net_realized_ltcg_by_holder: dict[int, Decimal] = {}
+    remaining_by_holder: dict[int, Decimal] = {}
+    holder_summaries: list[dict[str, Any]] = []
+    for hid in all_hids:
+        gross_ltcg = realized_ltcg_by_holder.get(hid, Decimal("0"))
+        ltcl = realized_ltcl_by_holder.get(hid, Decimal("0"))
+        stcl = realized_stcl_by_holder.get(hid, Decimal("0"))
+        net_ltcg = max(Decimal("0"), gross_ltcg - ltcl)
+        rem_h = max(Decimal("0"), exemption_limit - net_ltcg)
+        net_realized_ltcg_by_holder[hid] = net_ltcg
+        remaining_by_holder[hid] = rem_h
+        holder_summaries.append({
+            "holder_id": hid,
+            "holder_name": holder_names_map.get(hid, f"Holder #{hid}"),
+            "exemption_limit": float(exemption_limit),
+            "realized_ltcg_in_fy": float(round(net_ltcg, 2)),
+            "realized_ltcl_in_fy": float(round(ltcl, 2)),
+            "realized_stcl_in_fy": float(round(stcl, 2)),
+            "remaining_exemption": float(round(rem_h, 2)),
+        })
 
-    # Greedily suggest harvestable redemption amounts per scheme up to remaining_exemption (skip locked ELSS lots)
+    total_exemption_limit = exemption_limit * max(1, len(all_hids))
+    realized_ltcg_fy = sum(net_realized_ltcg_by_holder.values(), Decimal("0"))
+    remaining_exemption = sum(remaining_by_holder.values(), Decimal("0")) if all_hids else exemption_limit
+
+    # Greedily suggest harvestable lots per PAN up to each PAN's remaining headroom (exit-load-free lots first)
     suggestions: list[dict[str, Any]] = []
-    budget = remaining_exemption
-    for lot in sorted(eligible_lots, key=lambda x: -x["unrealized_ltcg"]):
+    budgets = dict(remaining_by_holder)
+    for lot in sorted(eligible_lots, key=lambda x: (x["exit_load_warning"], -x["unrealized_ltcg"])):
         if lot["is_elss_locked"]:
             continue
+        hid = lot["holder_id"]
+        budget = budgets.get(hid, Decimal("0"))
         lot_gain = Decimal(str(lot["unrealized_ltcg"]))
         if lot_gain <= 0 or budget <= 0:
             continue
@@ -1107,8 +1149,9 @@ def _compute_ltcg_harvesting_sync(
         else:
             units_to_sell = budget / gain_per_unit
             harvest_gain = budget
-        budget -= harvest_gain
+        budgets[hid] = budget - harvest_gain
         suggestions.append({
+            "holder_id": hid,
             "holder_name": lot["holder_name"],
             "scheme_name": lot["scheme_name"],
             "folio": lot["folio"],
@@ -1116,14 +1159,17 @@ def _compute_ltcg_harvesting_sync(
             "units_to_redeem": float(round(units_to_sell, 4)),
             "redeem_amount": float(round(units_to_sell * Decimal(str(lot["latest_nav"])), 2)),
             "harvested_ltcg": float(round(harvest_gain, 2)),
+            "exit_load_warning": lot["exit_load_warning"],
         })
 
     return {
         "fy": fy,
-        "exemption_limit": float(exemption_limit),
+        "exemption_limit": float(total_exemption_limit),
+        "per_pan_exemption_limit": float(exemption_limit),
         "realized_ltcg_in_fy": float(round(realized_ltcg_fy, 2)),
         "remaining_exemption": float(round(remaining_exemption, 2)),
         "total_eligible_ltcg": float(round(total_harvestable, 2)),
+        "holder_summaries": holder_summaries,
         "eligible_lots": eligible_lots,
         "upcoming_ltcg_lots": sorted(upcoming_lots, key=lambda x: x["ltcg_eligibility_date"]),
         "harvest_suggestions": suggestions,
@@ -1666,6 +1712,39 @@ async def compute_dashboard_summary(
     rate_changes = (await db.execute(select(LoanRateChange).where(LoanRateChange.loan_id.in_(loan_ids)))).scalars().all()
     prepays = (await db.execute(select(LoanPrepayment).where(LoanPrepayment.loan_id.in_(loan_ids)))).scalars().all()
 
+    nps_alloc_row = (
+        await db.get(AppSetting, f"nps_allocation:u{user_id}")
+        if user_id is not None
+        else None
+    )
+    nps_alloc_val = nps_alloc_row.value_json if nps_alloc_row and isinstance(nps_alloc_row.value_json, dict) else {}
+    nps_split = {
+        "equity_pct": float(nps_alloc_val.get("equity_pct", 50.0)),
+        "debt_pct": float(nps_alloc_val.get("debt_pct", 50.0)),
+        "gold_pct": float(nps_alloc_val.get("gold_pct", 0.0)),
+    }
+
+    ins_policies = (
+        await db.execute(
+            select(InsurancePolicy).where(
+                InsurancePolicy.user_id == user_id,
+                InsurancePolicy.status == "ACTIVE",
+            )
+        )
+    ).scalars().all() if user_id is not None else []
+    monthly_ins_burn = sum(
+        (
+            annualize_premium(
+                Decimal(str(p.premium_amount or 0)),
+                p.premium_frequency,
+                p.start_date,
+                p.expiry_date,
+            )
+            for p in ins_policies
+        ),
+        Decimal("0"),
+    ) / Decimal("12")
+
     return await asyncio.to_thread(
         _compute_dashboard_summary_sync,
         as_of=as_of,
@@ -1676,6 +1755,8 @@ async def compute_dashboard_summary(
         price_map=price_map,
         ibja_series=ibja_series,
         target_alloc=target_alloc,
+        nps_split=nps_split,
+        monthly_insurance_burn=monthly_ins_burn,
         bank_accounts=bank_accounts,
         manual_balances=manual_balances,
         latest_bank_bal=latest_bank_bal,
@@ -1704,6 +1785,8 @@ def _compute_dashboard_summary_sync(
     price_map: dict[int, PriceSeries],
     ibja_series: PriceSeries,
     target_alloc: dict[str, Any],
+    nps_split: dict[str, float],
+    monthly_insurance_burn: Decimal,
     bank_accounts: list[BankAccount],
     manual_balances: list[ManualBalance],
     latest_bank_bal: dict[int, Decimal],
@@ -1738,6 +1821,11 @@ def _compute_dashboard_summary_sync(
     cat_ppf = Decimal("0")
     cat_bank = Decimal("0")
     cat_loans = Decimal("0")
+    tot_liquid_cash = Decimal("0")
+    tot_liquid_debt = Decimal("0")
+    tot_monthly_emi = Decimal("0")
+    amc_mf_values: dict[str, Decimal] = defaultdict(Decimal)
+    regular_plan_funds: dict[int, dict[str, Any]] = {}
     all_portfolio_flows: list[CashFlow] = []
     cur_portfolio_flows: list[CashFlow] = []
     folio_fifo_cache: dict[tuple[int, int, str], Any] = {}
@@ -1789,8 +1877,20 @@ def _compute_dashboard_summary_sync(
                 else:
                     cat_mf += mkt
                     h_eq += mkt * (Decimal(str(asset.equity_pct)) / Decimal("100"))
-                    h_debt += mkt * (Decimal(str(asset.debt_pct)) / Decimal("100"))
+                    mf_debt = mkt * (Decimal(str(asset.debt_pct)) / Decimal("100"))
+                    h_debt += mf_debt
                     h_gold += mkt * (Decimal(str(asset.gold_pct)) / Decimal("100"))
+                    is_elss_mf = bool((asset.metadata_json or {}).get("is_elss") or "elss" in asset.name.lower() or "tax saver" in asset.name.lower())
+                    if not is_elss_mf:
+                        tot_liquid_debt += mf_debt
+                    amc_name = (asset.amc_or_issuer or asset.name.split()[0] or "Other").strip()
+                    amc_mf_values[amc_name] += mkt
+                    if "regular" in asset.name.lower():
+                        entry = regular_plan_funds.setdefault(
+                            asset.id,
+                            {"asset_id": asset.id, "name": asset.name, "value": Decimal("0")},
+                        )
+                        entry["value"] += mkt
 
         # Bank savings
         for ba in bank_accounts:
@@ -1798,11 +1898,13 @@ def _compute_dashboard_summary_sync(
                 bal = latest_bank_bal.get(ba.id, Decimal("0"))
                 h_bank += bal
                 h_cash += bal
+                if ba.is_liquid:
+                    tot_liquid_cash += bal
                 h_current += bal
                 h_invested += bal
                 cat_bank += bal
 
-        # FDs (considered liquid / cash equivalent)
+        # FDs (exclude TAX_SAVER 5Y lock-in from liquid emergency cushion)
         for fd in fds:
             if fd.holder_id == h.id and not fd.is_closed:
                 val = evaluate_fd(
@@ -1812,6 +1914,8 @@ def _compute_dashboard_summary_sync(
                     periodic_payout=fd.periodic_payout,
                 )
                 h_cash += val.current_value
+                if fd.fd_type.upper() != "TAX_SAVER":
+                    tot_liquid_cash += val.current_value
                 h_fd += val.current_value
                 h_current += val.current_value
                 h_invested += val.principal
@@ -1830,14 +1934,17 @@ def _compute_dashboard_summary_sync(
 
         # Simple Manual-Snapshot + XIRR NPS (excluded in liquid_only mode)
         if not liquid_only:
+            nps_eq_w = Decimal(str(nps_split.get("equity_pct", 50.0))) / Decimal("100")
+            nps_debt_w = Decimal(str(nps_split.get("debt_pct", 50.0))) / Decimal("100")
+            nps_gold_w = Decimal(str(nps_split.get("gold_pct", 0.0))) / Decimal("100")
             for flows_list, vals_list in nps_simple_by_holder.get(h.id, {}).values():
                 nps_res = evaluate_nps_simple(flows_list, vals_list, as_of)
                 h_current += nps_res.projected_value
                 h_invested += nps_res.invested
                 cat_nps += nps_res.projected_value
-                # Attribute NPS evenly across Equity / Debt for high-level target allocation mix
-                h_eq += nps_res.projected_value * Decimal("0.5")
-                h_debt += nps_res.projected_value * Decimal("0.5")
+                h_eq += nps_res.projected_value * nps_eq_w
+                h_debt += nps_res.projected_value * nps_debt_w
+                h_gold += nps_res.projected_value * nps_gold_w
                 for fl in flows_list:
                     h_all_flows.append(CashFlow(date=fl.date, amount=-float(fl.amount)))
                     h_cur_flows.append(CashFlow(date=fl.date, amount=-float(fl.amount)))
@@ -1863,6 +1970,9 @@ def _compute_dashboard_summary_sync(
                         rate_reset_mode=ln.rate_reset_mode,
                     )
                     h_liab += sim.outstanding_on_eval_date
+                    if sim.outstanding_on_eval_date > 0 and sim.schedule:
+                        cur_emi = next((row.emi for row in reversed(sim.schedule) if row.date <= as_of), sim.schedule[0].emi)
+                        tot_monthly_emi += cur_emi
         cat_loans += h_liab
 
         all_portfolio_flows.extend(h_all_flows)
@@ -2039,7 +2149,7 @@ def _compute_dashboard_summary_sync(
         else None
     )
 
-    # Rebalancing suggestions
+    # Rebalancing suggestions (Cash-Flow & Tax-Aware)
     total_alloc_base = tot_equity_val + tot_debt_val + tot_gold_val + tot_cash_val
     buckets_alloc = [
         ("Equity", tot_equity_val, Decimal(str(target_alloc.get("equity_pct", 60)))),
@@ -2047,17 +2157,28 @@ def _compute_dashboard_summary_sync(
         ("Gold", tot_gold_val, Decimal(str(target_alloc.get("gold_pct", 10)))),
         ("Cash", tot_cash_val, Decimal(str(target_alloc.get("cash_pct", 5)))),
     ]
+    raw_deltas = [
+        (label, cur_v, tgt_pct, total_alloc_base * (tgt_pct / Decimal("100")) - cur_v)
+        for label, cur_v, tgt_pct in buckets_alloc
+    ]
+    total_underweight = sum((max(Decimal("0"), d) for _, _, _, d in raw_deltas), Decimal("0"))
     rebalance = []
-    for label, cur_v, tgt_pct in buckets_alloc:
+    for label, cur_v, tgt_pct, delta in raw_deltas:
         cur_pct = (cur_v / total_alloc_base * 100) if total_alloc_base > 0 else Decimal("0")
         tgt_val = total_alloc_base * (tgt_pct / Decimal("100"))
+        sip_routing = (
+            float(round((max(Decimal("0"), delta) / total_underweight) * 100, 1))
+            if total_underweight > 0 and delta > 0
+            else 0.0
+        )
         rebalance.append({
             "bucket": label,
             "current_value": float(round(cur_v, 2)),
             "current_pct": float(round(cur_pct, 2)),
             "target_pct": float(tgt_pct),
             "target_value": float(round(tgt_val, 2)),
-            "delta_inr": float(round(tgt_val - cur_v, 2)),
+            "delta_inr": float(round(delta, 2)),
+            "sip_routing_pct": sip_routing,
         })
 
     # Historical Net Worth Timeline (unified across market assets + FD/PPF/Savings - Loans)
@@ -2260,8 +2381,34 @@ def _compute_dashboard_summary_sync(
         timeline_stats["window_xirr_pct"] = round(w_xirr * 100, 2) if w_xirr is not None else None
 
     monthly_exp = Decimal(str(target_alloc.get("monthly_expenses", 100000)))
-    liquid_cushion = tot_cash_val + max(Decimal("0"), tot_debt_val - cat_ppf)
-    runway = float(round(liquid_cushion / monthly_exp, 1)) if monthly_exp > 0 else 0.0
+    effective_monthly_burn = monthly_exp + tot_monthly_emi + monthly_insurance_burn
+    liquid_cushion = tot_liquid_cash + tot_liquid_debt
+    runway = float(round(liquid_cushion / effective_monthly_burn, 1)) if effective_monthly_burn > 0 else 0.0
+
+    # Financial Independence (FI) Readiness (3.5% Safe Withdrawal Rate)
+    swr = Decimal("0.035")
+    annual_burn = effective_monthly_burn * Decimal("12")
+    fi_target = (annual_burn / swr) if annual_burn > 0 else Decimal("0")
+    investable_net_worth = max(Decimal("0"), (tot_assets - tot_liabilities))
+    fi_progress_pct = float(round(min(Decimal("100"), (investable_net_worth / fi_target) * 100), 1)) if fi_target > 0 else 0.0
+
+    # Concentration & Regular-Plan Leakage Risk Audit
+    amc_concentration = []
+    if cat_mf > 0:
+        for amc, val in sorted(amc_mf_values.items(), key=lambda x: -x[1]):
+            share = float(round((val / cat_mf) * 100, 1))
+            if share >= 25.0:
+                amc_concentration.append({"amc": amc, "value": float(round(val, 2)), "share_pct": share})
+    reg_funds_list = [
+        {
+            "asset_id": item["asset_id"],
+            "name": item["name"],
+            "value": float(round(item["value"], 2)),
+            "est_annual_drag_inr": float(round(item["value"] * Decimal("0.0085"), 2)),
+        }
+        for item in sorted(regular_plan_funds.values(), key=lambda x: -x["value"])
+    ]
+    total_regular_drag = round(sum(f["est_annual_drag_inr"] for f in reg_funds_list), 2)
 
     assets_denom = tot_assets if tot_assets > 0 else Decimal("1")
     category_breakdown = [
@@ -2293,6 +2440,23 @@ def _compute_dashboard_summary_sync(
             "all_time_xirr_1d_change_pct": all_xirr_1d_change_pct,
             "all_time_absolute_return": float(round((tot_current - tot_invested) + tot_realized, 2)),
             "emergency_fund_runway_months": runway,
+            "liquid_cushion": float(round(liquid_cushion, 2)),
+            "effective_monthly_burn": float(round(effective_monthly_burn, 2)),
+            "monthly_living_expenses": float(round(monthly_exp, 2)),
+            "monthly_loan_emi": float(round(tot_monthly_emi, 2)),
+            "monthly_insurance_burn": float(round(monthly_insurance_burn, 2)),
+        },
+        "fi_readiness": {
+            "swr_pct": 3.5,
+            "annual_burn": float(round(annual_burn, 2)),
+            "fi_target_corpus": float(round(fi_target, 2)),
+            "current_net_worth": float(round(investable_net_worth, 2)),
+            "fi_progress_pct": fi_progress_pct,
+        },
+        "risk_audit": {
+            "amc_concentration": amc_concentration,
+            "regular_plan_funds": reg_funds_list,
+            "regular_plan_annual_drag_inr": total_regular_drag,
         },
         "family_summary": family_rows,
         "allocation": rebalance,

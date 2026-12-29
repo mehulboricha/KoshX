@@ -356,20 +356,41 @@ def _compute_slab_tax(taxable_income: float, slabs: list[dict[str, Any]]) -> tup
     return total, breakdown
 
 
-def _compute_surcharge(total_income: float, normal_tax: float, cg_tax: float, regime: str) -> float:
+def _surcharge_rate(total_income: float, regime: str) -> float:
     if total_income <= 5_000_000:
         return 0.0
     if total_income <= 10_000_000:
-        rate = 0.10
-    elif total_income <= 20_000_000:
-        rate = 0.15
-    elif total_income <= 50_000_000:
-        rate = 0.25
-    else:
-        rate = 0.25 if regime == "NEW" else 0.37
+        return 0.10
+    if total_income <= 20_000_000:
+        return 0.15
+    if total_income <= 50_000_000:
+        return 0.25
+    return 0.25 if regime == "NEW" else 0.37
+
+
+def _compute_surcharge(total_income: float, normal_tax: float, cg_tax: float, regime: str) -> float:
+    rate = _surcharge_rate(total_income, regime)
+    if rate <= 0.0:
+        return 0.0
 
     cg_rate = min(rate, 0.15)
-    return (normal_tax * rate) + (cg_tax * cg_rate)
+    raw_surcharge = (normal_tax * rate) + (cg_tax * cg_rate)
+
+    # Marginal Relief at ₹50L, ₹1Cr, ₹2Cr, ₹5Cr surcharge cliffs
+    thresholds = (50_000_000.0, 20_000_000.0, 10_000_000.0, 5_000_000.0)
+    cliff = next((t for t in thresholds if total_income > t), None)
+    if cliff is not None and total_income > 0:
+        excess = total_income - cliff
+        prev_rate = _surcharge_rate(cliff, regime)
+        prev_cg_rate = min(prev_rate, 0.15)
+        scale = cliff / total_income
+        tax_at_cliff = (normal_tax * scale * (1.0 + prev_rate)) + (cg_tax * scale * (1.0 + prev_cg_rate))
+        max_tax_with_surcharge = tax_at_cliff + excess
+        cur_base_tax = normal_tax + cg_tax
+        if cur_base_tax + raw_surcharge > max_tax_with_surcharge:
+            return max(0.0, max_tax_with_surcharge - cur_base_tax)
+
+    return raw_surcharge
 
 
 def _select_old_slabs(reg_cfg: dict[str, Any], holder_type: str, is_senior: bool) -> list[dict[str, Any]]:
@@ -602,6 +623,8 @@ async def compute_holder_tax_summary(
     idcw_income = 0.0
     sgb_interest = 0.0
     sgb_exempt_gain = 0.0
+    # Track cumulative realized CG by date for Sec 234C timing relief
+    cg_realizations: list[tuple[date, str, float]] = []
 
     for (_aid, _folio), (asset, ltx) in buckets.items():
         if asset.asset_class == "SGB":
@@ -646,10 +669,13 @@ async def compute_holder_tax_summary(
                     if ltcg_flag:
                         if r.sell_date < JUL23_2024:
                             non_eq_ltcg_pre_jul23 += float(r.gain)
+                            cg_realizations.append((r.sell_date, "NON_EQ_LTCG_PRE", float(r.gain)))
                         else:
                             non_eq_ltcg += float(r.gain)
+                            cg_realizations.append((r.sell_date, "NON_EQ_LTCG", float(r.gain)))
                     else:
                         non_eq_stcg += float(r.gain)
+                        cg_realizations.append((r.sell_date, "NON_EQ_STCG", float(r.gain)))
             continue
 
         # Gross IDCW within FY (recovers pre-TDS payout when per-unit rate is available)
@@ -675,29 +701,39 @@ async def compute_holder_tax_summary(
                 if r.is_ltcg:
                     if is_pre:
                         eq_ltcg_pre_jul23 += gain
+                        cg_realizations.append((r.sell_date, "EQ_LTCG_PRE", gain))
                     else:
                         eq_ltcg += gain
+                        cg_realizations.append((r.sell_date, "EQ_LTCG", gain))
                 else:
                     if is_pre:
                         eq_stcg_pre_jul23 += gain
+                        cg_realizations.append((r.sell_date, "EQ_STCG_PRE", gain))
                     else:
                         eq_stcg += gain
+                        cg_realizations.append((r.sell_date, "EQ_STCG", gain))
             elif is_listed_gold_etf:
                 if r.is_ltcg:
                     if r.sell_date < JUL23_2024:
                         non_eq_ltcg_pre_jul23 += gain
+                        cg_realizations.append((r.sell_date, "NON_EQ_LTCG_PRE", gain))
                     else:
                         non_eq_ltcg += gain
+                        cg_realizations.append((r.sell_date, "NON_EQ_LTCG", gain))
                 else:
                     non_eq_stcg += gain
+                    cg_realizations.append((r.sell_date, "NON_EQ_STCG", gain))
             else:
                 if _is_non_equity_mf_ltcg(asset, r.buy_date, r.sell_date):
                     if r.sell_date < JUL23_2024:
                         non_eq_ltcg_pre_jul23 += gain
+                        cg_realizations.append((r.sell_date, "NON_EQ_LTCG_PRE", gain))
                     else:
                         non_eq_ltcg += gain
+                        cg_realizations.append((r.sell_date, "NON_EQ_LTCG", gain))
                 else:
                     non_eq_stcg += gain
+                    cg_realizations.append((r.sell_date, "NON_EQ_STCG", gain))
 
     # 2. FD interest accrued during [fy_start, min(fy_end, today, closed_date)]
     fd_interest = 0.0
@@ -832,15 +868,32 @@ async def compute_holder_tax_summary(
     net_non_eq_ltcg_pre, ltcg_rem = _absorb(non_eq_ltcg_pre_jul23, ltcl_pool + stcl_pool)
     net_eq_ltcg, ltcg_rem = _absorb(eq_ltcg, ltcg_rem)
     net_non_eq_ltcg, ltcg_rem = _absorb(non_eq_ltcg, ltcg_rem)
-    net_eq_ltcg_pre, _ = _absorb(eq_ltcg_pre_jul23, ltcg_rem)
+    net_eq_ltcg_pre, ltcg_rem = _absorb(eq_ltcg_pre_jul23, ltcg_rem)
 
+    # Carry-forward capital losses (8-year ITR schedule): STCL absorbed after LTCL
+    used_against_ltcg = (ltcl_pool + stcl_pool) - ltcg_rem
+    cf_ltcl = round(max(0.0, ltcl_pool - used_against_ltcg), 2)
+    stcl_used_in_ltcg = max(0.0, used_against_ltcg - ltcl_pool)
+    cf_stcl = round(max(0.0, stcl_pool - stcl_used_in_ltcg), 2)
+
+    capped_80d = min(100000.0, m_vals["deduction_80d"])
     deductions_old = (
         min(150000.0, m_vals["deduction_80c"])
-        + m_vals["deduction_80d"]
+        + capped_80d
         + min(50000.0, m_vals["deduction_80ccd_1b"])
         + eff_80tta
         + m_vals["other_deductions"]
     )
+
+    tax_warnings: list[str] = []
+    if m_vals["deduction_80c"] > 150000.0:
+        tax_warnings.append("Sec 80C capped at ₹1,50,000 in Old Regime calculation.")
+    if m_vals["deduction_80d"] > 100000.0:
+        tax_warnings.append("Sec 80D capped at statutory maximum ₹1,00,000 (self + senior parents).")
+    if m_vals["deduction_80ccd_1b"] > 50000.0:
+        tax_warnings.append("Sec 80CCD(1B) NPS deduction capped at ₹50,000.")
+    if m_vals["is_house_self_occupied"] and eff_gross_rent == 0 and m_vals["home_loan_interest_24b"] > 200000.0:
+        tax_warnings.append("Sec 24(b) self-occupied home loan interest capped at ₹2,00,000 in Old Regime.")
 
     new_calc = _calculate_regime_liability(
         regime="NEW",
@@ -904,14 +957,13 @@ async def compute_holder_tax_summary(
     total_self = sum(float(p.amount) for p in paid_rows if p.tax_type == "SELF_ASSESSMENT")
     total_paid = total_tds_tcs + total_adv + total_self
 
-    active_tax = (
-        new_calc["total_tax_liability"]
-        if holder.default_tax_regime == "NEW"
-        else old_calc["total_tax_liability"]
-    )
+    active_calc = new_calc if holder.default_tax_regime == "NEW" else old_calc
+    active_tax = active_calc["total_tax_liability"]
     net_payable = round(active_tax - total_paid, 2)
 
-    adv_base = max(0.0, active_tax - total_tds_tcs)
+    # Sec 234C Advance Tax: exclude capital gains realized *after* each installment due date
+    total_cg_tax_est = (active_calc.get("stcg_tax", 0.0) + active_calc.get("ltcg_tax", 0.0)) * 1.04
+    non_cg_tax_base = max(0.0, active_tax - total_cg_tax_est - total_tds_tcs)
     fy_yr = fy_start.year
     milestones_def = [
         ("Jun 15", date(fy_yr, 6, 15), 0.15, 3),
@@ -921,9 +973,14 @@ async def compute_holder_tax_summary(
     ]
     milestones = []
     est_234c = 0.0
-    adv_applicable = adv_base > 10000.0 and not is_senior
+    adv_applicable = max(0.0, active_tax - total_tds_tcs) > 10000.0 and not is_senior
     for label, due_dt, cum_pct, months_factor in milestones_def:
-        req = round(adv_base * cum_pct, 2)
+        # Proportion of positive CG realized on or before due_dt
+        total_pos_cg = sum(max(0.0, g) for _, _, g in cg_realizations)
+        cg_by_due = sum(max(0.0, g) for dt, _, g in cg_realizations if dt <= due_dt)
+        cg_share = (cg_by_due / total_pos_cg) if total_pos_cg > 0 else 1.0
+        eff_adv_base = non_cg_tax_base + (total_cg_tax_est * cg_share)
+        req = round(eff_adv_base * cum_pct, 2)
         paid_by_due = sum(
             float(p.amount) for p in paid_rows if p.tax_type == "ADVANCE_TAX" and p.date <= due_dt
         )
@@ -1001,6 +1058,11 @@ async def compute_holder_tax_summary(
             "net_tax_payable": net_payable,
             "estimated_234c_interest": round(est_234c, 2),
         },
+        "carry_forward": {
+            "stcl": cf_stcl,
+            "ltcl": cf_ltcl,
+        },
+        "warnings": tax_warnings,
         "advance_tax_milestones": milestones,
     }
 

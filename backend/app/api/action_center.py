@@ -162,9 +162,28 @@ async def _compute_action_center_uncached(
     alerts: list[dict[str, Any]] = []
 
     # 1. FD Maturities & DICGC ₹5L Bank Concentration Warnings
+    # Use holder's effective marginal rate if a single holder is scoped, else 30% conservative default
+    eff_fd_tax_rate = 0.30
+    fy = get_fy(as_of)
+    holders = (
+        await db.execute(select(Holder).where(Holder.user_id == current_user.id))
+    ).scalars().all()
+    holder_name_map = {h.id: h.name for h in holders}
+    scoped_holders = [h for h in holders if holder_id is None or h.id == holder_id]
+    tax_summaries: dict[int, dict[str, Any]] = {}
+    for h in scoped_holders:
+        tax_summaries[h.id] = await compute_holder_tax_summary(db, h.id, fy=fy)
+    if holder_id is not None and holder_id in tax_summaries:
+        ts = tax_summaries[holder_id]
+        reg = "new_regime" if ts["holder"]["default_regime"] == "NEW" else "old_regime"
+        bdown = ts.get("comparison", {}).get(reg, {}).get("slab_breakdown", [])
+        top_nonzero = [b["rate_pct"] for b in bdown if b.get("taxable_in_slab", 0) > 0]
+        if top_nonzero:
+            eff_fd_tax_rate = max(top_nonzero) / 100.0
+
     fds_data = await _list_fixed_deposits_uncached(
         holder_id=holder_id,
-        marginal_tax_rate=0.30,
+        marginal_tax_rate=eff_fd_tax_rate,
         current_user=current_user,
         db=db,
     )
@@ -265,14 +284,8 @@ async def _compute_action_center_uncached(
             })
 
     # 5. Advance Tax Due Dates & Missing Nominees
-    fy = get_fy(as_of)
-    holders = (
-        await db.execute(select(Holder).where(Holder.user_id == current_user.id))
-    ).scalars().all()
-    holder_name_map = {h.id: h.name for h in holders}
-    scoped_holders = [h for h in holders if holder_id is None or h.id == holder_id]
     for h in scoped_holders:
-        tax_sum = await compute_holder_tax_summary(db, h.id, fy=fy)
+        tax_sum = tax_summaries[h.id]
         for m in tax_sum.get("advance_tax_milestones", []):
             due_dt = date.fromisoformat(m["due_date"])
             if m["shortfall"] > 0 and (m["status"] == "DUE" or 0 <= (due_dt - as_of).days <= 21):
@@ -291,12 +304,13 @@ async def _compute_action_center_uncached(
 
     nom = await _get_nominee_matrix_uncached(holder_id=holder_id, current_user=current_user, db=db)
     if nom["missing_count"] > 0:
+        unassigned_val = nom.get("total_unassigned_value_inr", 0)
         alerts.append({
             "id": f"nominee_missing:{scope}",
             "category": "NOMINEE_MISSING",
-            "severity": "amber",
+            "severity": "rose" if unassigned_val >= 500000 else "amber",
             "title": f"{nom['missing_count']} Account(s)/Folio(s) Missing Nominee",
-            "detail": "Update nominees in the Nominee Matrix for complete family coverage",
+            "detail": f"₹{unassigned_val:,.0f} exposed without nominee — update top-value accounts in Nominee Matrix",
             "href": "/nominees",
         })
 

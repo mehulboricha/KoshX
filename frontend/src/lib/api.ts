@@ -86,6 +86,23 @@ export interface DashboardSummary {
     all_time_xirr_1d_change_pct?: number | null;
     all_time_absolute_return: number;
     emergency_fund_runway_months: number;
+    liquid_cushion?: number;
+    effective_monthly_burn?: number;
+    monthly_living_expenses?: number;
+    monthly_loan_emi?: number;
+    monthly_insurance_burn?: number;
+  };
+  fi_readiness?: {
+    swr_pct: number;
+    annual_burn: number;
+    fi_target_corpus: number;
+    current_net_worth: number;
+    fi_progress_pct: number;
+  };
+  risk_audit?: {
+    amc_concentration: Array<{ amc: string; value: number; share_pct: number }>;
+    regular_plan_funds: Array<{ asset_id: number; name: string; value: number; est_annual_drag_inr: number }>;
+    regular_plan_annual_drag_inr: number;
   };
   family_summary: Array<{
     holder_id: number;
@@ -112,6 +129,7 @@ export interface DashboardSummary {
     target_pct: number;
     target_value: number;
     delta_inr: number;
+    sip_routing_pct?: number;
   }>;
   category_breakdown?: Array<{
     key: string;
@@ -319,9 +337,19 @@ export interface MfDeepDive {
 export interface LtcgHarvestingData {
   fy: string;
   exemption_limit: number;
+  per_pan_exemption_limit?: number;
   realized_ltcg_in_fy: number;
   remaining_exemption: number;
   total_eligible_ltcg: number;
+  holder_summaries?: Array<{
+    holder_id: number;
+    holder_name: string;
+    exemption_limit: number;
+    realized_ltcg_in_fy: number;
+    realized_ltcl_in_fy: number;
+    realized_stcl_in_fy: number;
+    remaining_exemption: number;
+  }>;
   eligible_lots: Array<{
     holder_id: number;
     holder_name: string;
@@ -340,6 +368,7 @@ export interface LtcgHarvestingData {
     is_elss?: boolean;
     is_elss_locked?: boolean;
     elss_unlock_date?: string | null;
+    exit_load_warning?: boolean;
   }>;
   upcoming_ltcg_lots: Array<{
     holder_id: number;
@@ -354,6 +383,7 @@ export interface LtcgHarvestingData {
     days_until_ltcg: number;
   }>;
   harvest_suggestions: Array<{
+    holder_id?: number;
     holder_name: string;
     scheme_name: string;
     folio: string;
@@ -361,6 +391,7 @@ export interface LtcgHarvestingData {
     units_to_redeem: number;
     redeem_amount: number;
     harvested_ltcg: number;
+    exit_load_warning?: boolean;
   }>;
 }
 
@@ -1227,25 +1258,37 @@ export interface GoalsResponse {
     id: number;
     name: string;
     target_corpus: number;
+    inflation_adjusted_target?: number;
     target_date: string;
     current_funded: number;
     progress_pct: number;
     shortfall: number;
+    required_monthly_sip?: number;
+    required_monthly_sip_inflation_adj?: number;
+    allocations_count?: number;
+  }>;
+  over_allocated_assets?: Array<{
+    allocation_type: string;
+    ref: string;
+    total_pct: number;
   }>;
 }
 
 export interface NomineesResponse {
   entries: Array<{
-    entity_type: "BANK_ACCOUNT" | "FD" | "PPF_EPF" | "TRANSACTION_FOLIO";
+    entity_type: "BANK_ACCOUNT" | "FD" | "PPF_EPF" | "TRANSACTION_FOLIO" | "INSURANCE";
     entity_id: number;
     holder_name: string;
     category: string;
     account_or_folio: string;
     nominee_name: string | null;
+    value_inr?: number;
     is_missing: boolean;
+    read_only?: boolean;
   }>;
   total_count: number;
   missing_count: number;
+  total_unassigned_value_inr?: number;
 }
 
 export interface PanTimelineResponse {
@@ -1323,6 +1366,15 @@ export const fetchPpfEpf = (holderId?: number | null) =>
 
 export const fetchNpsSummary = (holderId?: number | null) =>
   apiFetch<NpsSummaryResponse>(`/nps/summary${holderId ? `?holder_id=${holderId}` : ""}`);
+
+export const fetchNpsAllocation = () =>
+  apiFetch<{ equity_pct: number; debt_pct: number; gold_pct: number }>("/nps/allocation");
+
+export const updateNpsAllocation = (body: { equity_pct: number; debt_pct: number; gold_pct: number }) =>
+  apiFetch<{ equity_pct: number; debt_pct: number; gold_pct: number }>("/nps/allocation", {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
 
 export const createNpsContribution = (body: {
   holder_id: number;
@@ -1505,6 +1557,11 @@ export interface TaxSummaryResponse {
     shortfall: number;
     status: "MET" | "DUE" | "UPCOMING";
   }>;
+  carry_forward?: {
+    stcl: number;
+    ltcl: number;
+  };
+  warnings?: string[];
 }
 
 export interface ActionCenterAlert {
@@ -2362,6 +2419,7 @@ export interface UserUiPreferences {
   mobile_nav_slot4?: string;
   always_blur_values?: boolean;
   post_unlock_page?: string;
+  hide_lifestyle_nav?: boolean;
   veh_service_components?: Array<{
     key: string;
     label: string;

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -431,6 +433,12 @@ async def list_fixed_deposits(
     )
 
 
+def _normalize_bank_name(raw: str | None) -> str:
+    s = re.sub(r"[^A-Z0-9\s]", " ", (raw or "").upper())
+    tokens = [t for t in s.split() if t not in {"BANK", "LTD", "LIMITED", "INDIA", "CORP", "CORPORATION", "CO"}]
+    return " ".join(tokens) or (raw or "").strip().upper()
+
+
 async def _list_fixed_deposits_uncached(
     holder_id: int | None,
     marginal_tax_rate: float,
@@ -466,10 +474,13 @@ async def _list_fixed_deposits_uncached(
             latest_mb[mb.account_id] = Decimal(str(mb.balance))
 
     bank_exposure: dict[tuple[int, str], Decimal] = defaultdict(Decimal)
+    bank_display_names: dict[tuple[int, str], str] = {}
     holder_names: dict[int, str] = {}
     for ba in bank_accts:
         if holder_id is None or ba.holder_id == holder_id:
-            bank_exposure[(ba.holder_id, ba.bank_name.strip().upper())] += latest_mb.get(ba.id, Decimal("0"))
+            norm = _normalize_bank_name(ba.bank_name)
+            bank_exposure[(ba.holder_id, norm)] += latest_mb.get(ba.id, Decimal("0"))
+            bank_display_names.setdefault((ba.holder_id, norm), ba.bank_name.strip().upper())
 
     items = []
     for fd, holder in rows:
@@ -490,7 +501,9 @@ async def _list_fixed_deposits_uncached(
             periodic_payout=fd.periodic_payout,
         )
         if not fd.is_closed:
-            bank_exposure[(fd.holder_id, fd.bank.strip().upper())] += val.current_value
+            norm = _normalize_bank_name(fd.bank)
+            bank_exposure[(fd.holder_id, norm)] += val.current_value
+            bank_display_names.setdefault((fd.holder_id, norm), fd.bank.strip().upper())
 
         days_to_mat = (fd.maturity_date - as_of).days
         tenure_days = max(0, (fd.maturity_date - fd.start_date).days)
@@ -527,11 +540,11 @@ async def _list_fixed_deposits_uncached(
         {
             "holder_id": hid,
             "holder_name": holder_names.get(hid, f"Holder #{hid}"),
-            "bank": bank_name,
+            "bank": bank_display_names.get((hid, norm_bank), norm_bank),
             "total_exposure": float(round(exp, 2)),
             "excess_above_5l": float(round(exp - Decimal("500000"), 2)),
         }
-        for (hid, bank_name), exp in bank_exposure.items()
+        for (hid, norm_bank), exp in bank_exposure.items()
         if exp > Decimal("500000")
     ]
     return {
@@ -1196,6 +1209,46 @@ async def delete_nps_valuation(
     await db.commit()
 
 
+class NpsAllocationPayload(BaseModel):
+    equity_pct: float = Field(default=50.0, ge=0.0, le=100.0)
+    debt_pct: float = Field(default=50.0, ge=0.0, le=100.0)
+    gold_pct: float = Field(default=0.0, ge=0.0, le=100.0)
+
+
+@router.get("/nps/allocation")
+async def get_nps_allocation(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    setting = await db.get(AppSetting, f"nps_allocation:u{current_user.id}")
+    val = setting.value_json if setting and isinstance(setting.value_json, dict) else {}
+    return {
+        "equity_pct": float(val.get("equity_pct", 50.0)),
+        "debt_pct": float(val.get("debt_pct", 50.0)),
+        "gold_pct": float(val.get("gold_pct", 0.0)),
+    }
+
+
+@router.put("/nps/allocation")
+async def update_nps_allocation(
+    payload: NpsAllocationPayload,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    total = payload.equity_pct + payload.debt_pct + payload.gold_pct
+    if abs(total - 100.0) > 0.05:
+        raise HTTPException(status_code=400, detail="NPS Equity + Debt + Gold % must sum to 100%")
+    key = f"nps_allocation:u{current_user.id}"
+    data = {"equity_pct": payload.equity_pct, "debt_pct": payload.debt_pct, "gold_pct": payload.gold_pct}
+    setting = await db.get(AppSetting, key)
+    if setting:
+        setting.value_json = data
+    else:
+        db.add(AppSetting(key=key, value_json=data))
+    await db.commit()
+    return data
+
+
 @router.put("/fy-snapshots/inflation")
 async def update_fy_inflation(
     payload: FyInflationUpdate,
@@ -1612,12 +1665,31 @@ async def _list_goals_uncached(
         _, px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
         folio_values[(aid, folio)] = folio_values.get((aid, folio), Decimal("0")) + (f.total_units * px)
 
+    bank_accts = {
+        ba.id: ba
+        for ba in (await db.execute(select(BankAccount).where(BankAccount.holder_id.in_(user_holders)))).scalars().all()
+    }
+    bank_ids = list(bank_accts.keys()) or [-1]
+    bank_bal: dict[int, Decimal] = {}
+    for mb in (
+        await db.execute(
+            select(ManualBalance).where(ManualBalance.account_id.in_(bank_ids)).order_by(ManualBalance.as_of_date.desc())
+        )
+    ).scalars().all():
+        if mb.as_of_date <= as_of and mb.account_id not in bank_bal:
+            bank_bal[mb.account_id] = Decimal(str(mb.balance))
+
+    # Track total allocation % per asset across all goals to catch >100% over-allocation
+    alloc_sum_by_asset: dict[tuple[str, str], float] = defaultdict(float)
+
     items = []
     for g in goals:
         funded = Decimal("0")
         for al in alloc_by_goal.get(g.id, []):
+            pct_num = float(al.allocation_pct)
             pct = Decimal(str(al.allocation_pct)) / Decimal("100")
             if al.allocation_type == "FD" and al.fixed_deposit_id in fds:
+                alloc_sum_by_asset[("FD", str(al.fixed_deposit_id))] += pct_num
                 fd = fds[al.fixed_deposit_id]
                 val = evaluate_fd(
                     fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, as_of,
@@ -1626,23 +1698,52 @@ async def _list_goals_uncached(
                 )
                 funded += val.current_value * pct
             elif al.allocation_type == "PPF_EPF" and al.ppf_epf_account_id:
+                alloc_sum_by_asset[("PPF_EPF", str(al.ppf_epf_account_id))] += pct_num
                 funded += ppf_bal.get(al.ppf_epf_account_id, Decimal("0")) * pct
+            elif al.allocation_type == "BANK_CASH" and al.bank_account_id:
+                alloc_sum_by_asset[("BANK_CASH", str(al.bank_account_id))] += pct_num
+                funded += bank_bal.get(al.bank_account_id, Decimal("0")) * pct
             elif al.allocation_type == "ASSET_FOLIO" and al.asset_id is not None:
+                alloc_sum_by_asset[("ASSET_FOLIO", f"{al.asset_id}:{al.folio_or_ref or ''}")] += pct_num
                 funded += folio_values.get((al.asset_id, al.folio_or_ref or ""), Decimal("0")) * pct
 
         tgt = Decimal(str(g.target_corpus))
+        years_left = max(0.0, (g.target_date - as_of).days / 365.25)
+        infl_target = tgt * Decimal(str(1.06 ** years_left)) if years_left > 0 else tgt
+        months_left = max(1, int(round(years_left * 12)))
+        shortfall = max(Decimal("0"), tgt - funded)
+        infl_shortfall = max(Decimal("0"), infl_target - funded)
+        # Required monthly SIP assuming 10% p.a. expected return (monthly compounding)
+        r_m = 0.10 / 12.0
+        if shortfall > 0 and months_left > 0:
+            sip_factor = (((1.0 + r_m) ** months_left) - 1.0) / r_m
+            req_sip = float(shortfall) / sip_factor if sip_factor > 0 else float(shortfall) / months_left
+            req_sip_infl = float(infl_shortfall) / sip_factor if sip_factor > 0 else float(infl_shortfall) / months_left
+        else:
+            req_sip = 0.0
+            req_sip_infl = 0.0
+
         pct_done = float(round((funded / tgt) * 100, 1)) if tgt > 0 else 0.0
         items.append({
             "id": g.id,
             "name": g.name,
             "target_corpus": float(round(tgt, 2)),
+            "inflation_adjusted_target": float(round(infl_target, 2)),
             "target_date": g.target_date.isoformat(),
             "current_funded": float(round(funded, 2)),
             "progress_pct": min(100.0, pct_done),
-            "shortfall": float(round(max(Decimal("0"), tgt - funded), 2)),
+            "shortfall": float(round(shortfall, 2)),
+            "required_monthly_sip": round(req_sip, 0),
+            "required_monthly_sip_inflation_adj": round(req_sip_infl, 0),
             "allocations_count": len(alloc_by_goal.get(g.id, [])),
         })
-    return {"goals": items}
+
+    over_allocated = [
+        {"allocation_type": k[0], "ref": k[1], "total_pct": round(v, 1)}
+        for k, v in alloc_sum_by_asset.items()
+        if v > 100.01
+    ]
+    return {"goals": items, "over_allocated_assets": over_allocated}
 
 
 @router.post("/goals", status_code=201)
@@ -1738,13 +1839,25 @@ async def _get_nominee_matrix_uncached(
     db: AsyncSession,
 ) -> dict:
     rows: list[dict[str, Any]] = []
+    as_of = today_ist()
     holders = {
         h.id: h
         for h in (await db.execute(select(Holder).where(Holder.user_id == current_user.id))).scalars().all()
     }
     scoped_holder_ids = list(holders.keys()) or [-1]
 
-    for ba in (await db.execute(select(BankAccount).where(BankAccount.holder_id.in_(scoped_holder_ids)))).scalars().all():
+    bank_accts = (await db.execute(select(BankAccount).where(BankAccount.holder_id.in_(scoped_holder_ids)))).scalars().all()
+    bank_ids = [ba.id for ba in bank_accts] or [-1]
+    latest_bank_bal: dict[int, Decimal] = {}
+    for mb in (
+        await db.execute(
+            select(ManualBalance).where(ManualBalance.account_id.in_(bank_ids)).order_by(ManualBalance.as_of_date.desc())
+        )
+    ).scalars().all():
+        if mb.as_of_date <= as_of and mb.account_id not in latest_bank_bal:
+            latest_bank_bal[mb.account_id] = Decimal(str(mb.balance))
+
+    for ba in bank_accts:
         if holder_id and ba.holder_id != holder_id:
             continue
         rows.append({
@@ -1754,6 +1867,7 @@ async def _get_nominee_matrix_uncached(
             "category": "Bank Account",
             "account_or_folio": f"{ba.bank_name} ({ba.account_number_masked or ba.account_type})",
             "nominee_name": ba.nominee_name,
+            "value_inr": float(round(latest_bank_bal.get(ba.id, Decimal("0")), 2)),
             "is_missing": not bool((ba.nominee_name or "").strip()),
         })
 
@@ -1764,6 +1878,11 @@ async def _get_nominee_matrix_uncached(
     ).scalars().all():
         if holder_id and fd.holder_id != holder_id:
             continue
+        fd_val = evaluate_fd(
+            fd.principal, fd.interest_rate, fd.start_date, fd.maturity_date, as_of,
+            fd.compounding_freq, fd.payout_type, fd.fd_type,
+            monthly_installment=fd.monthly_installment, periodic_payout=fd.periodic_payout,
+        )
         rows.append({
             "entity_type": "FD",
             "entity_id": fd.id,
@@ -1771,10 +1890,17 @@ async def _get_nominee_matrix_uncached(
             "category": fd.fd_type,
             "account_or_folio": f"{fd.bank} ({fd.account_ref or fd.start_date.isoformat()})",
             "nominee_name": fd.nominee,
+            "value_inr": float(round(fd_val.current_value, 2)),
             "is_missing": not bool((fd.nominee or "").strip()),
         })
 
-    for pa in (await db.execute(select(PpfEpfAccount).where(PpfEpfAccount.holder_id.in_(scoped_holder_ids)))).scalars().all():
+    ppf_accts = (await db.execute(select(PpfEpfAccount).where(PpfEpfAccount.holder_id.in_(scoped_holder_ids)))).scalars().all()
+    ppf_ids = [pa.id for pa in ppf_accts] or [-1]
+    ppf_bal: dict[int, Decimal] = defaultdict(Decimal)
+    for e in (await db.execute(select(PpfEpfLedger).where(PpfEpfLedger.account_id.in_(ppf_ids)))).scalars().all():
+        ppf_bal[e.account_id] += -Decimal(str(e.amount)) if e.entry_type == "WITHDRAWAL" else Decimal(str(e.amount))
+
+    for pa in ppf_accts:
         if holder_id and pa.holder_id != holder_id:
             continue
         rows.append({
@@ -1784,11 +1910,11 @@ async def _get_nominee_matrix_uncached(
             "category": pa.account_type,
             "account_or_folio": f"{pa.institution} ({pa.account_number or 'N/A'})",
             "nominee_name": pa.nominee,
+            "value_inr": float(round(ppf_bal.get(pa.id, Decimal("0")), 2)),
             "is_missing": not bool((pa.nominee or "").strip()),
         })
 
     # Distinct active (holder_id, asset_id, folio_or_ref) from transactions (exclude Physical Gold & exited 0-unit folios)
-    as_of = today_ist()
     tx_rows = (
         await db.execute(
             select(Transaction, Asset)
@@ -1798,12 +1924,17 @@ async def _get_nominee_matrix_uncached(
         )
     ).all()
     folio_txs: dict[tuple[int, int, str], list[tuple[Transaction, Asset]]] = defaultdict(list)
+    asset_ids: set[int] = set()
     for tx, asset in tx_rows:
         if holder_id and tx.holder_id != holder_id:
             continue
         if asset.asset_class == "PHYSICAL_GOLD":
             continue
+        asset_ids.add(asset.id)
         folio_txs[(tx.holder_id, asset.id, tx.folio_or_ref)].append((tx, asset))
+
+    price_map = await _load_price_series_map(db, asset_ids)
+    ibja_series = await _get_ibja_999_series(db)
 
     for (h_id, _a_id, folio_ref), pair_list in folio_txs.items():
         asset = pair_list[0][1]
@@ -1822,6 +1953,8 @@ async def _get_nominee_matrix_uncached(
         fifo = run_fifo(ledger, as_of_date=as_of)
         if fifo.total_units <= Decimal("1e-5"):
             continue
+        _, px = _get_asset_price_locf(asset, as_of, price_map, ibja_series)
+        val_inr = float(round(fifo.total_units * px, 2))
         latest_tx = pair_list[-1][0]
         nom = next(
             (t.nominee_name for t, _ in reversed(pair_list) if t.nominee_name and t.nominee_name.strip()),
@@ -1834,6 +1967,7 @@ async def _get_nominee_matrix_uncached(
             "category": asset.asset_class,
             "account_or_folio": f"{asset.name} [{folio_ref or 'Primary'}]",
             "nominee_name": nom,
+            "value_inr": val_inr,
             "is_missing": not bool((nom or "").strip()),
         })
 
@@ -1859,13 +1993,20 @@ async def _get_nominee_matrix_uncached(
             "category": f"INSURANCE ({pol.policy_type})",
             "account_or_folio": f"{pol.policy_name} ({pol.policy_number})",
             "nominee_name": nom_clean,
+            "value_inr": float(round(Decimal(str(pol.sum_insured or 0)), 2)),
             "is_missing": False,
             "read_only": True,
         })
 
-    rows.sort(key=lambda r: (not r["is_missing"], r["holder_name"], r["category"], r["account_or_folio"]))
+    rows.sort(key=lambda r: (not r["is_missing"], -float(r.get("value_inr", 0)), r["holder_name"], r["category"], r["account_or_folio"]))
     missing_count = sum(1 for r in rows if r["is_missing"])
-    return {"entries": rows, "total_count": len(rows), "missing_count": missing_count}
+    total_unassigned_value = round(sum(float(r.get("value_inr", 0)) for r in rows if r["is_missing"]), 2)
+    return {
+        "entries": rows,
+        "total_count": len(rows),
+        "missing_count": missing_count,
+        "total_unassigned_value_inr": total_unassigned_value,
+    }
 
 
 @router.patch("/nominees")

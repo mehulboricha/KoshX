@@ -193,10 +193,22 @@ export default function GoalsPage() {
         </Card>
       )}
 
+      {(goals?.over_allocated_assets ?? []).length > 0 && (
+        <Card className="border-amber-500/40 bg-amber-500/10">
+          <CardContent className="py-2.5 text-xs text-amber-300">
+            <strong>Over-Allocated Goal Assets:</strong>{" "}
+            {(goals?.over_allocated_assets ?? [])
+              .map((o) => `${o.allocation_type} (${o.total_pct}%)`)
+              .join(" • ")}{" "}
+            exceed 100% total allocation across goals.
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader>
           <CardTitle>Financial Goals</CardTitle>
-          <CardDescription>Progress against tagged folios, Fixed Deposits, and PPF/EPF accounts</CardDescription>
+          <CardDescription>Progress against tagged folios, Fixed Deposits, PPF/EPF, and Bank Cash (incl. 6% inflation-adjusted target &amp; required monthly SIP)</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           {(goals?.goals ?? []).length > 0 && ((fds?.deposits ?? []).length > 0 || (ppf?.accounts ?? []).length > 0) && (
@@ -270,10 +282,27 @@ export default function GoalsPage() {
                     <div className="h-2 w-full rounded-full bg-[var(--secondary)] overflow-hidden">
                       <div className="h-full bg-emerald-500" style={{ width: `${g.progress_pct}%` }} />
                     </div>
-                    <div className="flex justify-between font-mono-num">
+                    <div className="flex flex-wrap justify-between gap-2 font-mono-num">
                       <span className={blur}>Funded: {formatINR(g.current_funded)} ({g.progress_pct}%)</span>
-                      <span className={blur}>Target: {formatINR(g.target_corpus)}</span>
+                      <span className={blur}>
+                        Target: {formatINR(g.target_corpus)}
+                        {g.inflation_adjusted_target && g.inflation_adjusted_target > g.target_corpus * 1.01 && (
+                          <span className="ml-1.5 text-[11px] text-amber-400">
+                            (Infl. adj: {formatINR(g.inflation_adjusted_target)})
+                          </span>
+                        )}
+                      </span>
                     </div>
+                    {(g.required_monthly_sip ?? 0) > 0 && (
+                      <div className={cn("text-[11px] text-[var(--muted-foreground)] font-mono-num", blur)}>
+                        Est. Monthly SIP @ 10%: <strong className="text-emerald-500">{formatINR(g.required_monthly_sip ?? 0)}/mo</strong>
+                        {(g.required_monthly_sip_inflation_adj ?? 0) > (g.required_monthly_sip ?? 0) && (
+                          <span className="ml-2">
+                            ({formatINR(g.required_monthly_sip_inflation_adj ?? 0)}/mo inflation-adj.)
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 ),
               )

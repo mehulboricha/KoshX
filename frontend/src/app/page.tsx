@@ -681,34 +681,22 @@ export default function DashboardPage() {
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription>Portfolio XIRR (Cur / All)</CardDescription>
+            <CardDescription>Portfolio XIRR (Current)</CardDescription>
             <CardTitle className="font-mono-num text-lg sm:text-2xl text-emerald-500">
               {formatPercent(k?.current_xirr_pct)}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-1.5 text-[11px] sm:text-xs text-[var(--muted-foreground)]">
             <div className="flex flex-wrap items-center justify-between gap-1">
-              <span>All-Time: {formatPercent(k?.all_time_xirr_pct)}</span>
-              <span className={cn("font-mono-num", blur)}>
-                Abs: {formatINRCompact(k?.all_time_absolute_return ?? 0, true)}
+              <span>All-Time XIRR</span>
+              <span className="font-mono-num font-medium text-[var(--foreground)]">
+                {formatPercent(k?.all_time_xirr_pct)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-1 border-t border-[var(--border)]/60 pt-1">
-              <span className="shrink-0">1D</span>
-              <span
-                className={cn(
-                  "font-mono-num font-medium whitespace-nowrap truncate",
-                  (k?.current_xirr_1d_change_pct ?? 0) > 0
-                    ? "text-emerald-500"
-                    : (k?.current_xirr_1d_change_pct ?? 0) < 0
-                      ? "text-rose-500"
-                      : "text-[var(--muted-foreground)]",
-                )}
-              >
-                {k?.current_xirr_1d_change_pct != null ? `Cur ${formatPercent(k.current_xirr_1d_change_pct)}` : "—"}
-                {k?.all_time_xirr_1d_change_pct != null ? (
-                  <span className="hidden sm:inline"> · All {formatPercent(k.all_time_xirr_1d_change_pct)}</span>
-                ) : null}
+              <span>All-Time Abs Return</span>
+              <span className={cn("font-mono-num font-medium", blur)}>
+                {formatINRCompact(k?.all_time_absolute_return ?? 0, true)}
               </span>
             </div>
           </CardContent>
@@ -721,8 +709,16 @@ export default function DashboardPage() {
               {k ? `${k.emergency_fund_runway_months} mos` : "—"}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-[11px] sm:text-xs text-[var(--muted-foreground)]">
-            Liquid Cash (Bank + FD) + Debt MFs vs. monthly expenses
+          <CardContent className="space-y-1 text-[11px] sm:text-xs text-[var(--muted-foreground)]">
+            <div className={cn("truncate", blur)}>
+              Liquid: {formatINRCompact(k?.liquid_cushion ?? 0)}
+            </div>
+            <div className={cn("truncate border-t border-[var(--border)]/60 pt-1", blur)}>
+              Burn: {formatINRCompact(k?.effective_monthly_burn ?? 0)}/mo
+              {(k?.monthly_loan_emi ?? 0) > 0 || (k?.monthly_insurance_burn ?? 0) > 0
+                ? " (incl. EMI + Ins)"
+                : ""}
+            </div>
           </CardContent>
         </Card>
       </div>
@@ -812,13 +808,18 @@ export default function DashboardPage() {
                   </div>
                   <span
                     className={cn(
-                      "font-mono-num font-medium",
+                      "font-mono-num font-medium text-right",
                       a.delta_inr >= 0 ? "text-emerald-500" : "text-amber-500",
                       blur,
                     )}
                   >
                     {a.delta_inr >= 0 ? "Buy " : "Trim "}
                     {formatINRCompact(Math.abs(a.delta_inr))}
+                    {(a.sip_routing_pct ?? 0) > 0 && (
+                      <span className="ml-1.5 text-[10px] text-emerald-400">
+                        ({a.sip_routing_pct}% SIP)
+                      </span>
+                    )}
                   </span>
                 </div>
               ))}
@@ -827,17 +828,87 @@ export default function DashboardPage() {
         </Card>
       </div>
 
-      {(data?.category_breakdown ?? []).length > 0 && (
+      {(data?.fi_readiness ||
+        (data?.risk_audit?.amc_concentration?.length ?? 0) > 0 ||
+        (data?.risk_audit?.regular_plan_funds?.length ?? 0) > 0) && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {data?.fi_readiness && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle>Financial Independence (FI) Readiness</CardTitle>
+                <CardDescription>
+                  Based on {data.fi_readiness.swr_pct}% Safe Withdrawal Rate &amp; effective annual burn (incl. EMIs &amp; insurance)
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-[var(--muted-foreground)]">FI Target Corpus</span>
+                  <span className={cn("font-mono-num font-semibold", blur)}>
+                    {formatINRCompact(data.fi_readiness.fi_target_corpus)}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--muted)]">
+                  <div
+                    className="h-full bg-emerald-500 transition-all"
+                    style={{ width: `${Math.min(100, data.fi_readiness.fi_progress_pct)}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+                  <span>Progress: <strong className="text-emerald-500 font-mono-num">{data.fi_readiness.fi_progress_pct}%</strong></span>
+                  <span className={blur}>Annual Burn: {formatINRCompact(data.fi_readiness.annual_burn)}/yr</span>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+          {data?.risk_audit && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle>Portfolio Concentration &amp; Fee Audit</CardTitle>
+                <CardDescription>AMC exposure (&ge;25%) and Regular-plan TER drag</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {(data.risk_audit.amc_concentration?.length ?? 0) === 0 &&
+                (data.risk_audit.regular_plan_funds?.length ?? 0) === 0 ? (
+                  <p className="text-emerald-500">No AMC over-concentration or Regular-plan fee drag detected.</p>
+                ) : (
+                  <>
+                    {data.risk_audit.amc_concentration.map((a) => (
+                      <div key={a.amc} className="flex items-center justify-between border-b border-[var(--border)]/60 pb-1">
+                        <span>AMC Concentration: <strong>{a.amc}</strong></span>
+                        <Badge variant="amber">{a.share_pct}%</Badge>
+                      </div>
+                    ))}
+                    {data.risk_audit.regular_plan_funds.length > 0 && (
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-amber-400">
+                          {data.risk_audit.regular_plan_funds.length} Regular MF plan(s) held
+                        </span>
+                        <span className={cn("font-mono-num font-semibold text-rose-400", blur)}>
+                          ~{formatINR(data.risk_audit.regular_plan_annual_drag_inr)}/yr drag
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {(data?.category_breakdown ?? []).filter((c) => Math.abs(c.value) > 0).length > 0 && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle>Net Worth Composition (All Accounts &amp; Assets)</CardTitle>
+            <CardTitle>Net Worth Composition (Active Accounts &amp; Assets)</CardTitle>
             <CardDescription>
-              Direct breakdown across Bank Accounts, FDs, PPF, Mutual Funds, Gold, Equities, NPS, and Loans
+              Direct breakdown across non-zero Bank Accounts, FDs, PPF, Mutual Funds, Gold, Equities, NPS, and Loans
             </CardDescription>
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
-              {(data?.category_breakdown ?? []).map((cat) => (
+              {(data?.category_breakdown ?? [])
+                .filter((cat) => Math.abs(cat.value) > 0)
+                .map((cat) => (
                 <Link
                   key={cat.key}
                   href={cat.href}
@@ -949,128 +1020,58 @@ export default function DashboardPage() {
       </Card>
 
       <Card>
-        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <CardHeader className="flex flex-row items-center justify-between gap-3">
           <div>
             <CardTitle className="flex items-center gap-2">
               <BellRing className="h-4 w-4 text-amber-500" />
-              Smart Action Center ({actionCenter?.count ?? 0})
+              Top Urgent Decisions ({actionCenter?.count ?? 0})
             </CardTitle>
             <CardDescription>
-              FD maturities, SGB 5Y windows, Advance Tax deadlines, DICGC ₹5L alerts &amp; upcoming LTCG lots
+              Highest-priority renewals, maturities, tax deadlines &amp; vehicle reminders
             </CardDescription>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={actionTab === "unread" ? "default" : "outline"}
-              onClick={() => setActionTab("unread")}
-            >
-              Unread ({actionCenter?.count ?? 0})
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={actionTab === "read" ? "default" : "outline"}
-              onClick={() => setActionTab("read")}
-            >
-              Read ({actionCenter?.read_count ?? 0})
-            </Button>
-            {actionTab === "unread" && (actionCenter?.alerts.length ?? 0) > 1 && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={actionBusy}
-                onClick={() => handleActionReadToggle(actionCenter?.alerts ?? [], "read")}
-                className="text-xs"
-              >
-                <Check className="mr-1 h-3.5 w-3.5" />
-                Mark all read
-              </Button>
-            )}
-            {actionTab === "read" && (actionCenter?.read_alerts.length ?? 0) > 1 && (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={actionBusy}
-                onClick={() => handleActionReadToggle(actionCenter?.read_alerts ?? [], "unread")}
-                className="text-xs"
-              >
-                <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                Mark all unread
-              </Button>
-            )}
-          </div>
+          <Link
+            href="/alerts"
+            className="inline-flex h-8 shrink-0 items-center rounded-lg border border-[var(--border)] px-3 text-xs font-medium hover:bg-[var(--muted)] transition-colors"
+          >
+            Open Alerts Center →
+          </Link>
         </CardHeader>
         <CardContent>
-          {(() => {
-            const visibleAlerts =
-              actionTab === "unread" ? (actionCenter?.alerts ?? []) : (actionCenter?.read_alerts ?? []);
-            if (!visibleAlerts.length) {
-              return (
-                <p className="text-xs text-[var(--muted-foreground)]">
-                  {actionTab === "unread"
-                    ? "No unread tax, maturity, or nominee alerts."
-                    : "No alerts marked as read."}
-                </p>
-              );
-            }
-            return (
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                {visibleAlerts.map((al) => (
-                  <div
-                    key={al.id}
-                    className="flex flex-col justify-between rounded-lg border border-[var(--border)] bg-[var(--muted)]/40 p-3 text-xs hover:border-emerald-500/50 transition-colors"
-                  >
-                    <Link href={al.href} className="block flex-1">
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="font-semibold">{al.title}</span>
-                        <Badge variant={al.severity}>{al.category}</Badge>
-                      </div>
-                      <p className="text-[var(--muted-foreground)]">{al.detail}</p>
-                    </Link>
-                    <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-2">
-                      {actionTab === "read" && al.read_at ? (
-                        <span className="text-[11px] text-[var(--muted-foreground)]">
-                          Read {formatDateIN(al.read_at.slice(0, 10))}
-                        </span>
-                      ) : (
-                        <Link
-                          href={al.href}
-                          className="text-[11px] font-medium text-emerald-500 hover:underline"
-                        >
-                          Open →
-                        </Link>
-                      )}
-                      {actionTab === "unread" ? (
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => handleActionReadToggle([al], "read")}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-emerald-500/60 hover:text-emerald-500 disabled:opacity-50 transition-colors"
-                        >
-                          <Check className="h-3 w-3" />
-                          Mark as read
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => handleActionReadToggle([al], "unread")}
-                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-amber-500/60 hover:text-amber-500 disabled:opacity-50 transition-colors"
-                        >
-                          <RotateCcw className="h-3 w-3" />
-                          Mark as unread
-                        </button>
-                      )}
+          {(actionCenter?.alerts ?? []).length === 0 ? (
+            <p className="text-xs text-[var(--muted-foreground)]">No unread alerts — all renewals, taxes, and maturities look good.</p>
+          ) : (
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {(actionCenter?.alerts ?? []).slice(0, 3).map((al) => (
+                <div
+                  key={al.id}
+                  className="flex flex-col justify-between rounded-lg border border-[var(--border)] bg-[var(--muted)]/40 p-3 text-xs hover:border-emerald-500/50 transition-colors"
+                >
+                  <Link href={al.href} className="block flex-1">
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <span className="font-semibold">{al.title}</span>
+                      <Badge variant={al.severity}>{al.category}</Badge>
                     </div>
+                    <p className="text-[var(--muted-foreground)]">{al.detail}</p>
+                  </Link>
+                  <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border)]/60 pt-2">
+                    <Link href={al.href} className="text-[11px] font-medium text-emerald-500 hover:underline">
+                      Open →
+                    </Link>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => handleActionReadToggle([al], "read")}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--card)] px-2 py-1 text-[11px] font-medium text-[var(--foreground)] hover:border-emerald-500/60 hover:text-emerald-500 disabled:opacity-50 transition-colors"
+                    >
+                      <Check className="h-3 w-3" />
+                      Mark read
+                    </button>
                   </div>
-                ))}
-              </div>
-            );
-          })()}
+                </div>
+              ))}
+            </div>
+          )}
         </CardContent>
       </Card>
     </AppShell>

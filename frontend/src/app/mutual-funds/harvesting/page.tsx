@@ -65,7 +65,14 @@ export default function LtcgHarvestingPage() {
       {
         accessorKey: "harvested_ltcg",
         header: "Tax-Free LTCG Harvested",
-        cell: ({ getValue }) => <span className={cn("font-mono-num text-emerald-500 font-semibold", blur)}>{formatINR(Number(getValue()))}</span>,
+        cell: ({ row, getValue }) => (
+          <div className="flex items-center gap-1.5">
+            <span className={cn("font-mono-num text-emerald-500 font-semibold", blur)}>
+              {formatINR(Number(getValue()))}
+            </span>
+            {row.original.exit_load_warning && <Badge variant="amber">≤1Y Exit Load Check</Badge>}
+          </div>
+        ),
       },
     ],
     [blur],
@@ -138,6 +145,33 @@ export default function LtcgHarvestingPage() {
           </CardContent>
         </Card>
       </div>
+
+      {(data?.holder_summaries?.length ?? 0) > 1 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle>Per-PAN Sec 112A Headroom</CardTitle>
+            <CardDescription>
+              Each PAN holder gets an independent {formatINR(data?.per_pan_exemption_limit ?? 125000)} tax-free LTCG exemption per FY
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+            {(data?.holder_summaries ?? []).map((hs) => (
+              <div key={hs.holder_id} className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/20 p-3 space-y-1">
+                <div className="font-semibold">{hs.holder_name}</div>
+                <div className={cn("flex justify-between text-[var(--muted-foreground)] font-mono-num", blur)}>
+                  <span>Realized: {formatINR(hs.realized_ltcg_in_fy)}</span>
+                  <span className="text-emerald-500 font-semibold">Left: {formatINR(hs.remaining_exemption)}</span>
+                </div>
+                {(hs.realized_ltcl_in_fy > 0 || hs.realized_stcl_in_fy > 0) && (
+                  <div className={cn("text-[10px] text-amber-400 font-mono-num", blur)}>
+                    FY Losses: LTCL {formatINR(hs.realized_ltcl_in_fy)} &bull; STCL {formatINR(hs.realized_stcl_in_fy)}
+                  </div>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

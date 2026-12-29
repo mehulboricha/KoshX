@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { Check, Download, Pencil, Plus, Save, Trash2, X } from "lucide-react";
 import { useGlobalFilters } from "@/components/filter-context";
 import { AppShell } from "@/components/layout/app-shell";
@@ -385,6 +386,12 @@ function TaxCenterInner() {
           >
             Income Tax Calculator
           </Button>
+          <Link
+            href="/tax/recurring-incomes"
+            className="inline-flex h-9 md:h-8 items-center rounded-md border border-[var(--border)] px-3 text-xs font-medium hover:bg-[var(--accent)] transition-colors"
+          >
+            Recurring Incomes →
+          </Link>
           {tab === "calculator" && (
             <>
               <select
@@ -999,6 +1006,22 @@ function TaxCenterInner() {
               </CardContent>
             </Card>
           </div>
+
+          {((data?.warnings?.length ?? 0) > 0 || (data?.carry_forward && (data.carry_forward.stcl > 0 || data.carry_forward.ltcl > 0))) && (
+            <Card className="border-amber-500/40 bg-amber-500/10">
+              <CardContent className="py-2.5 text-xs space-y-1 text-amber-300">
+                {data?.carry_forward && (data.carry_forward.stcl > 0 || data.carry_forward.ltcl > 0) && (
+                  <div className={blur}>
+                    <strong>Carry-Forward Capital Losses (8-yr ITR):</strong>{" "}
+                    STCL {formatINR(data.carry_forward.stcl)} &bull; LTCL {formatINR(data.carry_forward.ltcl)}
+                  </div>
+                )}
+                {(data?.warnings ?? []).map((w, i) => (
+                  <div key={i}>&bull; {w}</div>
+                ))}
+              </CardContent>
+            </Card>
+          )}
 
           <div className="grid gap-4 lg:grid-cols-2">
             {(["new_regime", "old_regime"] as const).map((key) => {

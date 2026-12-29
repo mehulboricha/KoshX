@@ -19,9 +19,11 @@ import {
   deleteNpsContribution,
   deleteNpsValuation,
   deleteTransaction,
+  fetchNpsAllocation,
   fetchNpsSummary,
   triggerSyncAll,
   updateAsset,
+  updateNpsAllocation,
   updateNpsContribution,
   updateNpsValuation,
   type JobStatusResponse,
@@ -83,10 +85,22 @@ export default function NpsPage() {
 
   // Legacy unit/NAV scheme edit
   const [editNps, setEditNps] = React.useState<{ asset_id: number; symbol: string; name: string } | null>(null);
+  const [npsAlloc, setNpsAlloc] = React.useState({ equity_pct: "50", debt_pct: "50", gold_pct: "0" });
+  const [savingAlloc, setSavingAlloc] = React.useState(false);
 
   const load = React.useCallback(async () => {
     try {
-      const res = await fetchNpsSummary(selectedHolderId);
+      const [res, allocRes] = await Promise.all([
+        fetchNpsSummary(selectedHolderId),
+        fetchNpsAllocation().catch(() => null),
+      ]);
+      if (allocRes) {
+        setNpsAlloc({
+          equity_pct: String(allocRes.equity_pct),
+          debt_pct: String(allocRes.debt_pct),
+          gold_pct: String(allocRes.gold_pct),
+        });
+      }
       setNps(res);
       const nextDates: Record<string, string> = {};
       const nextAmts: Record<string, string> = {};
@@ -340,6 +354,72 @@ export default function NpsPage() {
       </div>
 
       {statusMsg && <Badge variant="emerald">{statusMsg}</Badge>}
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="text-sm">Manual NPS Asset Allocation (Used in Dashboard Rebalancing)</CardTitle>
+          <CardDescription>
+            Customize your Equity / Corporate &amp; Govt Debt / Gold split for manual PRAN accounts (must sum to 100%)
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSavingAlloc(true);
+              setStatusMsg(null);
+              try {
+                await updateNpsAllocation({
+                  equity_pct: Number(npsAlloc.equity_pct || 0),
+                  debt_pct: Number(npsAlloc.debt_pct || 0),
+                  gold_pct: Number(npsAlloc.gold_pct || 0),
+                });
+                setStatusMsg("NPS allocation split updated for Dashboard rebalancing.");
+              } catch (err) {
+                setStatusMsg(err instanceof Error ? err.message : "Failed to save NPS split");
+              } finally {
+                setSavingAlloc(false);
+              }
+            }}
+            className="flex flex-wrap items-end gap-3 text-xs"
+          >
+            <label className="space-y-1">
+              <span className="text-[var(--muted-foreground)]">Equity % (E)</span>
+              <input
+                type="number"
+                step="0.1"
+                value={npsAlloc.equity_pct}
+                onChange={(e) => setNpsAlloc({ ...npsAlloc, equity_pct: e.target.value })}
+                className="h-8 w-24 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[var(--muted-foreground)]">Debt % (C/G)</span>
+              <input
+                type="number"
+                step="0.1"
+                value={npsAlloc.debt_pct}
+                onChange={(e) => setNpsAlloc({ ...npsAlloc, debt_pct: e.target.value })}
+                className="h-8 w-24 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[var(--muted-foreground)]">Gold %</span>
+              <input
+                type="number"
+                step="0.1"
+                value={npsAlloc.gold_pct}
+                onChange={(e) => setNpsAlloc({ ...npsAlloc, gold_pct: e.target.value })}
+                className="h-8 w-24 rounded border border-[var(--border)] bg-[var(--background)] px-2 font-mono-num"
+              />
+            </label>
+            <Button type="submit" size="sm" disabled={savingAlloc}>
+              <Save className="h-3.5 w-3.5" />
+              {savingAlloc ? "Saving..." : "Save Split"}
+            </Button>
+          </form>
+        </CardContent>
+      </Card>
 
       {(accounts.length > 0 || (nps?.simple_timeline ?? []).length > 1) && (
         <div className="grid gap-4 lg:grid-cols-3">
