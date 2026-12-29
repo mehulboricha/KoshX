@@ -702,6 +702,18 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   return await run;
 }
 
+export function onSwrUpdated(prefixes: string[], cb: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const handler = (ev: Event) => {
+    const path = (ev as CustomEvent<{ path?: string }>).detail?.path;
+    if (typeof path === "string" && prefixes.some((p) => path.startsWith(p))) {
+      cb();
+    }
+  };
+  window.addEventListener("koshx:swr-updated", handler);
+  return () => window.removeEventListener("koshx:swr-updated", handler);
+}
+
 export const fetchHealth = () => apiFetch<HealthResponse>("/health");
 export async function fetchBootstrap(): Promise<AuthMeResponse> {
   const res = await apiFetch<{

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -71,6 +73,24 @@ def _timeframe_cutoff(as_of: date, timeframe: str) -> date | None:
     return None
 
 
+_PRICE_SERIES_CACHE: dict[tuple[int, int], PriceSeries] = {}
+_IBJA_SERIES_CACHE: dict[int, PriceSeries] = {}
+_MAX_PRICE_CACHE_ASSETS = 1024
+
+
+def clear_price_series_cache() -> None:
+    _PRICE_SERIES_CACHE.clear()
+    _IBJA_SERIES_CACHE.clear()
+
+
+def _db_bind_key(db: AsyncSession) -> int:
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    return id(getattr(bind, "engine", bind)) if bind is not None else 0
+
+
 async def _load_price_series_map(
     db: AsyncSession,
     asset_ids: set[int],
@@ -78,16 +98,33 @@ async def _load_price_series_map(
 ) -> dict[int, PriceSeries]:
     if not asset_ids:
         return {}
-    stmt = select(PriceHistory.asset_id, PriceHistory.date, PriceHistory.price).where(
-        PriceHistory.asset_id.in_(list(asset_ids))
-    )
-    if up_to_date is not None:
-        stmt = stmt.where(PriceHistory.date <= up_to_date)
-    rows = (await db.execute(stmt.order_by(PriceHistory.date))).all()
-    grouped: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
-    for aid, dt, price in rows:
-        grouped[aid].append((dt, price if isinstance(price, Decimal) else Decimal(str(price))))
-    return {aid: PriceSeries(pts, assume_sorted=True) for aid, pts in grouped.items()}
+    bkey = _db_bind_key(db)
+    missing = [aid for aid in asset_ids if (bkey, aid) not in _PRICE_SERIES_CACHE]
+    if missing:
+        stmt = (
+            select(PriceHistory.asset_id, PriceHistory.date, PriceHistory.price)
+            .where(PriceHistory.asset_id.in_(missing))
+            .order_by(PriceHistory.date)
+        )
+        rows = (await db.execute(stmt)).all()
+        grouped: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+        for aid, dt, price in rows:
+            grouped[aid].append((dt, price if isinstance(price, Decimal) else Decimal(str(price))))
+        if len(_PRICE_SERIES_CACHE) > _MAX_PRICE_CACHE_ASSETS:
+            _PRICE_SERIES_CACHE.clear()
+        for aid in missing:
+            pts = grouped.get(aid, [])
+            _PRICE_SERIES_CACHE[(bkey, aid)] = PriceSeries(pts, assume_sorted=True)
+
+    out: dict[int, PriceSeries] = {}
+    for aid in asset_ids:
+        ps = _PRICE_SERIES_CACHE[(bkey, aid)]
+        if up_to_date is not None and ps.dates and ps.dates[-1] > up_to_date:
+            idx = bisect_right(ps.dates, up_to_date)
+            out[aid] = PriceSeries(ps.points[:idx], assume_sorted=True)
+        else:
+            out[aid] = ps
+    return out
 
 
 async def _load_latest_price_map(
@@ -122,13 +159,19 @@ async def _load_latest_price_map(
 
 
 async def _get_ibja_999_series(db: AsyncSession) -> PriceSeries:
+    bkey = _db_bind_key(db)
+    cached = _IBJA_SERIES_CACHE.get(bkey)
+    if cached is not None:
+        return cached
     ibja = (
         await db.execute(
             select(Asset).where(Asset.asset_class == "BENCHMARK", Asset.symbol_or_amfi_code == "IBJA_999")
         )
     ).scalar_one_or_none()
     if not ibja:
-        return PriceSeries([])
+        ps = PriceSeries([])
+        _IBJA_SERIES_CACHE[bkey] = ps
+        return ps
     rows = (
         await db.execute(
             select(PriceHistory.date, PriceHistory.price)
@@ -136,7 +179,9 @@ async def _get_ibja_999_series(db: AsyncSession) -> PriceSeries:
             .order_by(PriceHistory.date)
         )
     ).all()
-    return PriceSeries([(dt, Decimal(str(p))) for dt, p in rows])
+    ps = PriceSeries([(dt, Decimal(str(p))) for dt, p in rows], assume_sorted=True)
+    _IBJA_SERIES_CACHE[bkey] = ps
+    return ps
 
 
 def _get_asset_price_locf(
@@ -1551,6 +1596,60 @@ async def compute_dashboard_summary(
     rate_changes = (await db.execute(select(LoanRateChange).where(LoanRateChange.loan_id.in_(loan_ids)))).scalars().all()
     prepays = (await db.execute(select(LoanPrepayment).where(LoanPrepayment.loan_id.in_(loan_ids)))).scalars().all()
 
+    return await asyncio.to_thread(
+        _compute_dashboard_summary_sync,
+        as_of=as_of,
+        holder_id=holder_id,
+        holders=holders,
+        all_tx=all_tx,
+        holder_buckets=holder_buckets,
+        price_map=price_map,
+        ibja_series=ibja_series,
+        target_alloc=target_alloc,
+        bank_accounts=bank_accounts,
+        manual_balances=manual_balances,
+        latest_bank_bal=latest_bank_bal,
+        fds=fds,
+        ppfs=ppfs,
+        ppf_entries=ppf_entries,
+        ppf_bal_by_acct=ppf_bal_by_acct,
+        nps_contribs=nps_contribs,
+        nps_vals=nps_vals,
+        nps_simple_by_holder=nps_simple_by_holder,
+        loans=loans,
+        rate_changes=rate_changes,
+        prepays=prepays,
+        liquid_only=liquid_only,
+        timeframe=timeframe,
+    )
+
+
+def _compute_dashboard_summary_sync(
+    *,
+    as_of: date,
+    holder_id: int | None,
+    holders: list[Holder],
+    all_tx: list[Any],
+    holder_buckets: dict[int, dict[tuple[int, str], tuple[Asset, list[LedgerTx]]]],
+    price_map: dict[int, PriceSeries],
+    ibja_series: PriceSeries,
+    target_alloc: dict[str, Any],
+    bank_accounts: list[BankAccount],
+    manual_balances: list[ManualBalance],
+    latest_bank_bal: dict[int, Decimal],
+    fds: list[FixedDeposit],
+    ppfs: list[PpfEpfAccount],
+    ppf_entries: list[PpfEpfLedger],
+    ppf_bal_by_acct: dict[int, Decimal],
+    nps_contribs: list[NpsContribution],
+    nps_vals: list[NpsValuation],
+    nps_simple_by_holder: dict[int, dict[str, tuple[list[NpsFlowItem], list[NpsValuationPoint]]]],
+    loans: list[Loan],
+    rate_changes: list[LoanRateChange],
+    prepays: list[LoanPrepayment],
+    liquid_only: bool,
+    timeframe: str,
+) -> dict[str, Any]:
     family_rows: list[dict[str, Any]] = []
     tot_invested = Decimal("0")
     tot_current = Decimal("0")

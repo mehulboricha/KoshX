@@ -17,6 +17,7 @@ import {
   deleteCreditCard,
   fetchCreditCardLogsByMonth,
   fetchCreditCardsSummary,
+  onSwrUpdated,
   updateCreditCard,
   type CreditCardItem,
   type CreditCardsSummaryResponse,
@@ -114,6 +115,8 @@ export default function CreditCardsPage() {
   React.useEffect(() => {
     load();
   }, [load]);
+
+  React.useEffect(() => onSwrUpdated(["/credit-cards"], () => void load()), [load]);
 
   React.useEffect(() => {
     if (!cardModalOpen && !deleteTarget && !quickOpen) return;

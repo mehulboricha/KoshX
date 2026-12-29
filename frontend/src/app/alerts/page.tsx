@@ -21,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
   fetchActionCenter,
+  onSwrUpdated,
   markActionCenterRead,
   markActionCenterUnread,
   renewInsurancePolicy,
@@ -88,6 +89,8 @@ export default function AlertsPage() {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => onSwrUpdated(["/action-center"], () => void load()), [load]);
 
   React.useEffect(() => {
     if (!prefsOpen && !odoAlert && !pucAlert && !renewAlert) return;

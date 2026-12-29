@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import gzip
 import hashlib
 import logging
@@ -165,6 +166,9 @@ async def invalidate_response_cache(
         bid = _bind_id(db)
         epochs = await _load_epochs_from_db(db)
         if global_scope or user_id is None:
+            from app.services.portfolio import clear_price_series_cache
+
+            clear_price_series_cache()
             new_g = int(epochs.get("global", 0)) + 1
             epochs["global"] = new_g
             _MEM_EPOCHS[(bid, "global")] = new_g
@@ -266,6 +270,14 @@ async def _get_or_compute_entry(
         if persist:
             row = await db.get(ResponseCacheEntry, db_key)
             if row and isinstance(row.value_json, dict) and row.value_json.get("epoch") == epoch_token:
+                gz_b64 = row.value_json.get("gz_b64")
+                if isinstance(gz_b64, str):
+                    gz_bytes = base64.b64decode(gz_b64)
+                    raw_bytes = gzip.decompress(gz_bytes)
+                    data = orjson.loads(raw_bytes)
+                    if isinstance(data, dict):
+                        _mem_cache_set(mem_key, (epoch_token, data, raw_bytes, gz_bytes, etag))
+                        return data, raw_bytes, gz_bytes, etag
                 data = row.value_json.get("data")
                 if isinstance(data, dict):
                     raw_bytes, gz_bytes = _serialize_payload(data)
@@ -278,7 +290,11 @@ async def _get_or_compute_entry(
 
         if persist:
             try:
-                payload = {"epoch": epoch_token, "data": result}
+                payload = (
+                    {"epoch": epoch_token, "gz_b64": base64.b64encode(gz_bytes).decode("ascii")}
+                    if gz_bytes is not None
+                    else {"epoch": epoch_token, "data": result}
+                )
                 bind = db.get_bind()
                 dialect_name = bind.dialect.name if bind is not None else "sqlite"
                 if dialect_name == "sqlite":
@@ -502,6 +518,37 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
                 user_id=uid,
                 params={"holder_id": None},
                 compute_fn=lambda u=u: _compute_action_center_uncached(None, u, db),
+            )
+            await asyncio.sleep(0)
+            from app.api.credit_cards import get_credit_cards_summary
+            from app.api.insurance import list_insurance_policies
+            from app.api.vehicles import list_vehicles
+
+            await get_credit_cards_summary(
+                request=None,  # type: ignore[arg-type]
+                status="ACTIVE",
+                holder_id=None,
+                include_closed_in_totals=True,
+                current_user=u,
+                db=db,
+            )
+            await asyncio.sleep(0)
+            await list_vehicles(
+                request=None,  # type: ignore[arg-type]
+                include_archived=False,
+                current_user=u,
+                db=db,
+            )
+            await asyncio.sleep(0)
+            await list_insurance_policies(
+                request=None,  # type: ignore[arg-type]
+                status="ACTIVE",
+                policy_type=None,
+                holder_id=None,
+                vehicle_id=None,
+                q="",
+                current_user=u,
+                db=db,
             )
             await asyncio.sleep(0)
             warmed += 1

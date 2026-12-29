@@ -13,6 +13,7 @@ import {
   createVehicle,
   deleteVehicle,
   fetchVehicles,
+  onSwrUpdated,
   updateVehicle,
   updateVehicleOdometer,
   type VehicleSummaryItem,
@@ -110,6 +111,8 @@ export default function VehiclesPage() {
   React.useEffect(() => {
     load();
   }, [load]);
+
+  React.useEffect(() => onSwrUpdated(["/vehicles"], () => void load()), [load]);
 
   React.useEffect(() => {
     if (!vehicleModalOpen && !quickOpen && !compModalOpen && !odoTarget && !deleteTarget) return;

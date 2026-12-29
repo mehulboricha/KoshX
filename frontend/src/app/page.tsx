@@ -16,6 +16,7 @@ import {
   fetchActionCenter,
   fetchDashboardSummary,
   fetchPanTimeline,
+  onSwrUpdated,
   markActionCenterRead,
   markActionCenterUnread,
   updateHolder,
@@ -105,6 +106,11 @@ export default function DashboardPage() {
   React.useEffect(() => {
     loadPan();
   }, [loadPan]);
+
+  React.useEffect(
+    () => onSwrUpdated(["/portfolio/dashboard", "/portfolio/pan-timeline", "/action-center"], () => void load()),
+    [load],
+  );
 
   const handleActionReadToggle = React.useCallback(
     async (alertsToUpdate: ActionCenterAlert[], markAs: "read" | "unread") => {

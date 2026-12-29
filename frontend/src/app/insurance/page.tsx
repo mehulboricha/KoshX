@@ -28,6 +28,7 @@ import {
   deleteInsurancePolicy,
   exportInsuranceCsvUrl,
   fetchInsurancePolicies,
+  onSwrUpdated,
   renewInsurancePolicy,
   updateInsurancePolicy,
   type InsuranceFrequency,
@@ -164,6 +165,8 @@ export default function InsurancePage() {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => onSwrUpdated(["/insurance"], () => void load()), [load]);
 
   React.useEffect(() => {
     if (!modalOpen && !renewTarget) return;
