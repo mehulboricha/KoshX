@@ -11,7 +11,7 @@
     "test:format": "node --test src/lib/format.test.mjs src/lib/calculators.test.mjs"
   },
   "dependencies": {
-    "@fontsource/inter": "^5.3.2",
+    "@fontsource/inter": "^6.0.0",
     "@fontsource/jetbrains-mono": "^5.1.1",
     "@tanstack/react-table": "^8.21.2",
     "class-variance-authority": "^0.7.1",
