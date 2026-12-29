@@ -337,7 +337,7 @@ export default function VehicleDetailPage() {
           return `${it.name}: <b>${privacyMode ? "•••••" : formatINR(it.value)}</b>`;
         },
       },
-      grid: { left: 90, right: 24, top: 14, bottom: 24 },
+      grid: { left: 8, right: 20, top: 14, bottom: 24, containLabel: true },
       xAxis: {
         type: "value" as const,
         axisLabel: { fontSize: 10, formatter: (v: number) => (privacyMode ? "•••" : formatINR(v)) },

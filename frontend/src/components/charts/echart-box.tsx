@@ -95,12 +95,42 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
         ? { confine: true, ...opt.tooltip }
         : opt.tooltip;
 
+    const hasObjectLegend =
+      opt.legend && typeof opt.legend === "object" && !Array.isArray(opt.legend);
+    const rawLegend = hasObjectLegend ? (opt.legend as Record<string, unknown>) : null;
+    const normalizedLegend = rawLegend
+      ? {
+          type: "scroll",
+          left: 4,
+          right: 4,
+          pageIconSize: 10,
+          pageButtonItemGap: 4,
+          pageTextStyle: { fontSize: 10 },
+          ...rawLegend,
+        }
+      : opt.legend;
+
+    const hasObjectGrid =
+      opt.grid && typeof opt.grid === "object" && !Array.isArray(opt.grid);
+    let normalizedGrid = opt.grid;
+    if (hasObjectGrid && rawLegend) {
+      const g = { ...(opt.grid as Record<string, unknown>) };
+      if (rawLegend.bottom !== undefined) {
+        g.bottom = typeof g.bottom === "number" ? Math.max(g.bottom, 44) : g.bottom ?? 44;
+      } else {
+        g.top = typeof g.top === "number" ? Math.max(g.top, 44) : g.top ?? 44;
+      }
+      normalizedGrid = g;
+    }
+
     instance.setOption(
       {
         backgroundColor: "transparent",
         animation: false,
         ...opt,
         ...(mergedTooltip ? { tooltip: mergedTooltip } : {}),
+        ...(normalizedLegend ? { legend: normalizedLegend } : {}),
+        ...(normalizedGrid ? { grid: normalizedGrid } : {}),
         ...(optimizedSeries ? { series: optimizedSeries } : {}),
       },
       { notMerge: true, lazyUpdate: true },

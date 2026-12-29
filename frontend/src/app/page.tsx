@@ -706,7 +706,9 @@ export default function DashboardPage() {
                 )}
               >
                 {k?.current_xirr_1d_change_pct != null ? `Cur ${formatPercent(k.current_xirr_1d_change_pct)}` : "—"}
-                {k?.all_time_xirr_1d_change_pct != null ? ` · All ${formatPercent(k.all_time_xirr_1d_change_pct)}` : ""}
+                {k?.all_time_xirr_1d_change_pct != null ? (
+                  <span className="hidden sm:inline"> · All {formatPercent(k.all_time_xirr_1d_change_pct)}</span>
+                ) : null}
               </span>
             </div>
           </CardContent>

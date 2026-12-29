@@ -103,7 +103,7 @@ export function DataTable<TData extends object>({
                       key={header.id}
                       className={cn(
                         meta?.thClassName ?? "whitespace-nowrap px-3 py-2.5 font-medium",
-                        isSticky && "sticky left-0 z-10 bg-[var(--card)] border-r border-[var(--border)]/60",
+                        isSticky && "sm:sticky sm:left-0 sm:z-10 sm:bg-[var(--card)] sm:border-r sm:border-[var(--border)]/60",
                       )}
                     >
                       {header.isPlaceholder ? null : (
@@ -153,7 +153,7 @@ export function DataTable<TData extends object>({
                         key={cell.id}
                         className={cn(
                           meta?.tdClassName ?? "whitespace-nowrap px-3 py-2.5",
-                          isSticky && "sticky left-0 z-10 bg-[var(--card)] border-r border-[var(--border)]/60",
+                          isSticky && "sm:sticky sm:left-0 sm:z-10 sm:bg-[var(--card)] sm:border-r sm:border-[var(--border)]/60",
                         )}
                       >
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}

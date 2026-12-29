@@ -655,7 +655,7 @@ export default function BankAccountsPage() {
               <table className="w-full text-left text-xs">
                 <thead className="bg-[var(--muted)]/50 text-[var(--muted-foreground)]">
                   <tr>
-                    <th className="sticky left-0 bg-[var(--card)] px-3 py-2 min-w-[200px] border-r border-[var(--border)]">
+                    <th className="sm:sticky sm:left-0 sm:bg-[var(--card)] px-3 py-2 sm:min-w-[200px] sm:border-r sm:border-[var(--border)]">
                       Bank Account / PAN
                     </th>
                     {fyColumns.map((col) => (
@@ -669,7 +669,7 @@ export default function BankAccountsPage() {
                 <tbody className="divide-y divide-[var(--border)]">
                   {accounts.map((a) => (
                     <tr key={a.id} className="hover:bg-[var(--muted)]/10">
-                      <td className="sticky left-0 bg-[var(--card)] px-3 py-2.5 border-r border-[var(--border)]">
+                      <td className="sm:sticky sm:left-0 sm:bg-[var(--card)] px-3 py-2.5 sm:border-r sm:border-[var(--border)]">
                         <div className="font-medium">{a.bank_name}</div>
                         <div className="text-[10px] text-[var(--muted-foreground)]">
                           {a.holder_name} &bull; {a.account_number_masked || "—"}

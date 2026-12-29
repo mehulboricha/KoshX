@@ -388,7 +388,7 @@ export default function CreditCardsPage() {
           ].join("");
         },
       },
-      grid: { left: 130, right: 32, top: 14, bottom: 24 },
+      grid: { left: 8, right: 24, top: 14, bottom: 24, containLabel: true },
       xAxis: {
         type: "value" as const,
         axisLabel: { fontSize: 10, formatter: (v: number) => `${v}%` },

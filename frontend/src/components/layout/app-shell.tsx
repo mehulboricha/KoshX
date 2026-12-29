@@ -29,6 +29,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Target,
   TrendingUp,
@@ -58,11 +59,13 @@ import {
   type JobStatusResponse,
 } from "@/lib/api";
 import { getIndianFY } from "@/lib/format";
+import { useUserPreferences } from "@/lib/user-prefs";
 import { cn } from "@/lib/utils";
 
 interface NavItem {
   href: string;
   label: string;
+  shortLabel?: string;
   icon: React.ComponentType<{ className?: string }>;
   adminOnly?: boolean;
 }
@@ -123,12 +126,34 @@ const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-const MOBILE_PRIMARY_TABS: NavItem[] = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/mutual-funds", label: "MF", icon: TrendingUp },
-  { href: "/alerts", label: "Alerts", icon: Bell },
-  { href: "/tax", label: "Tax", icon: ReceiptIndianRupee },
-];
+const MOBILE_SHORT_LABELS: Record<string, string> = {
+  "/": "Dashboard",
+  "/alerts": "Alerts",
+  "/mutual-funds": "MF",
+  "/gold": "Gold",
+  "/nps": "NPS",
+  "/fixed-deposits": "FD & PPF",
+  "/bank-accounts": "Banks",
+  "/loans": "Loans",
+  "/mutual-funds/explore": "Research",
+  "/calculators": "Calc",
+  "/goals": "Goals",
+  "/nominees": "Nominees",
+  "/credit-cards": "Cards",
+  "/vehicles": "Garage",
+  "/insurance": "Insurance",
+  "/mutual-funds/harvesting": "LTCG",
+  "/tax": "Tax",
+  "/tax/recurring-incomes": "Incomes",
+  "/fy-snapshots": "FY Wealth",
+  "/settings": "Settings",
+};
+
+const DEFAULT_SLOT2_HREF = "/mutual-funds";
+const DEFAULT_SLOT4_HREF = "/tax";
+
+const MOBILE_FIXED_DASHBOARD: NavItem = { href: "/", label: "Dashboard", shortLabel: "Dashboard", icon: LayoutDashboard };
+const MOBILE_FIXED_ALERTS: NavItem = { href: "/alerts", label: "Alerts", shortLabel: "Alerts", icon: Bell };
 
 function isNavHrefActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/";
@@ -155,10 +180,12 @@ export function AppShell({
   const { theme, toggleTheme, privacyMode, togglePrivacyMode } = useAppTheme();
   const { holders, selectedHolderId, setSelectedHolderId, liquidOnly, setLiquidOnly, refreshHolders } =
     useGlobalFilters();
+  const { prefs, updatePrefs } = useUserPreferences();
   const [syncing, setSyncing] = React.useState(false);
   const [syncProgress, setSyncProgress] = React.useState<JobStatusResponse | null>(null);
   const [seeding, setSeeding] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
+  const [customizingNav, setCustomizingNav] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [isOffline, setIsOffline] = React.useState(false);
@@ -338,9 +365,30 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [moreOpen]);
 
+  const selectableMobileTabs = React.useMemo(() => {
+    const items: NavItem[] = [];
+    for (const g of NAV_GROUPS) {
+      for (const item of g.items) {
+        if (item.adminOnly || item.href === "/" || item.href === "/alerts") continue;
+        items.push({ ...item, shortLabel: MOBILE_SHORT_LABELS[item.href] ?? item.label });
+      }
+    }
+    return items;
+  }, []);
+
+  const mobilePrimaryTabs = React.useMemo(() => {
+    const slot2 =
+      selectableMobileTabs.find((t) => t.href === prefs.mobile_nav_slot2) ??
+      selectableMobileTabs.find((t) => t.href === DEFAULT_SLOT2_HREF)!;
+    const slot4 =
+      selectableMobileTabs.find((t) => t.href === prefs.mobile_nav_slot4) ??
+      selectableMobileTabs.find((t) => t.href === DEFAULT_SLOT4_HREF)!;
+    return [MOBILE_FIXED_DASHBOARD, slot2, MOBILE_FIXED_ALERTS, slot4];
+  }, [selectableMobileTabs, prefs.mobile_nav_slot2, prefs.mobile_nav_slot4]);
+
   const isPrimaryTabActive = React.useMemo(
-    () => MOBILE_PRIMARY_TABS.some((t) => isNavHrefActive(pathname, t.href)),
-    [pathname],
+    () => mobilePrimaryTabs.some((t) => isNavHrefActive(pathname, t.href)),
+    [mobilePrimaryTabs, pathname],
   );
 
   const navGroups = React.useMemo(
@@ -712,12 +760,12 @@ export function AppShell({
         className="fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border)] bg-[var(--card)] pb-[env(safe-area-inset-bottom)] md:hidden"
       >
         <div className="grid grid-cols-5 h-14">
-          {MOBILE_PRIMARY_TABS.map((tab) => {
+          {mobilePrimaryTabs.map((tab, idx) => {
             const Icon = tab.icon;
             const active = !moreOpen && isNavHrefActive(pathname, tab.href);
             return (
               <Link
-                key={tab.href}
+                key={`${idx}-${tab.href}`}
                 href={tab.href}
                 onClick={() => setMoreOpen(false)}
                 className={cn(
@@ -738,7 +786,7 @@ export function AppShell({
                     </span>
                   )}
                 </span>
-                <span>{tab.label}</span>
+                <span className="truncate max-w-[64px]">{tab.shortLabel ?? tab.label}</span>
               </Link>
             );
           })}
@@ -779,12 +827,73 @@ export function AppShell({
                   </p>
                 )}
               </div>
-              <Button type="button" size="icon" variant="ghost" onClick={() => setMoreOpen(false)} aria-label="Close menu">
-                <X className="h-4 w-4" />
-              </Button>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={customizingNav ? "secondary" : "outline"}
+                  onClick={() => setCustomizingNav((v) => !v)}
+                  className="h-8 px-2.5 text-[11px]"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  Customize Bar
+                </Button>
+                <Button type="button" size="icon" variant="ghost" onClick={() => setMoreOpen(false)} aria-label="Close menu">
+                  <X className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              {customizingNav && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-emerald-500">Customize Bottom Bar (Tabs 2 &amp; 4)</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePrefs({
+                          mobile_nav_slot2: DEFAULT_SLOT2_HREF,
+                          mobile_nav_slot4: DEFAULT_SLOT4_HREF,
+                        })
+                      }
+                      className="text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-[var(--muted-foreground)]">Tab 2</span>
+                      <select
+                        value={mobilePrimaryTabs[1]?.href ?? DEFAULT_SLOT2_HREF}
+                        onChange={(e) => updatePrefs({ mobile_nav_slot2: e.target.value })}
+                        className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+                      >
+                        {selectableMobileTabs.map((item) => (
+                          <option key={item.href} value={item.href}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-[var(--muted-foreground)]">Tab 4</span>
+                      <select
+                        value={mobilePrimaryTabs[3]?.href ?? DEFAULT_SLOT4_HREF}
+                        onChange={(e) => updatePrefs({ mobile_nav_slot4: e.target.value })}
+                        className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 text-xs"
+                      >
+                        {selectableMobileTabs.map((item) => (
+                          <option key={item.href} value={item.href}>
+                            {item.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"

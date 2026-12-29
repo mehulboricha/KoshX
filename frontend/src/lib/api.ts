@@ -2358,6 +2358,8 @@ export interface UserUiPreferences {
   cc_view_mode?: "cards" | "table";
   cc_group_mode?: "membership_year" | "fy" | "calendar_year";
   veh_summary_mode?: "yearly" | "fy" | "all_time";
+  mobile_nav_slot2?: string;
+  mobile_nav_slot4?: string;
   veh_service_components?: Array<{
     key: string;
     label: string;
