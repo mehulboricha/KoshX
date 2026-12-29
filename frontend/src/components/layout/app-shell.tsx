@@ -21,6 +21,8 @@ import {
   Lock,
   LogOut,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
   ReceiptIndianRupee,
   RefreshCw,
   Scissors,
@@ -157,6 +159,7 @@ export function AppShell({
   const [seeding, setSeeding] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
   const [isOffline, setIsOffline] = React.useState(false);
   const [serverUnreachable, setServerUnreachable] = React.useState(false);
   const [connectivity, setConnectivity] = React.useState<ConnectivityStatus | null>(null);
@@ -180,6 +183,26 @@ export function AppShell({
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
     };
+  }, []);
+
+  React.useEffect(() => {
+    try {
+      setSidebarCollapsed(window.localStorage.getItem("koshx:sidebar_collapsed") === "1");
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const toggleSidebarCollapsed = React.useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("koshx:sidebar_collapsed", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   }, []);
 
   React.useEffect(() => {
@@ -372,30 +395,60 @@ export function AppShell({
 
   return (
     <div className="min-h-screen bg-[var(--background)] text-[var(--foreground)] flex flex-col md:flex-row">
-      <div
-        className="fixed top-0 inset-x-0 z-30 h-[var(--pwa-top-inset)] bg-[var(--card)] md:hidden pointer-events-none"
-        aria-hidden="true"
-      />
-      <aside className="w-full md:w-60 shrink-0 border-b md:border-b-0 md:border-r border-[var(--border)] bg-[var(--card)] flex flex-col pt-[var(--pwa-top-inset)] md:pt-0">
-        <div className="flex items-center justify-between px-4 py-3.5 border-b border-[var(--border)]">
-          <Link href="/" className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1">
+      <aside
+        className={cn(
+          "hidden md:flex md:sticky md:top-0 md:h-screen shrink-0 border-r border-[var(--border)] bg-[var(--card)] flex-col transition-[width] duration-200",
+          sidebarCollapsed ? "md:w-[68px]" : "md:w-60",
+        )}
+      >
+        <div
+          className={cn(
+            "flex items-center border-b border-[var(--border)] py-3.5",
+            sidebarCollapsed ? "justify-center px-2" : "justify-between px-4",
+          )}
+        >
+          <Link href="/" className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1">
               <img src="/logo.png" alt="KoshX" className="h-6 w-6 object-contain" />
             </div>
-            <div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-sm font-semibold tracking-tight">KoshX</span>
-                <Badge variant="emerald">{getIndianFY()}</Badge>
+            {!sidebarCollapsed && (
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-semibold tracking-tight">KoshX</span>
+                  <Badge variant="emerald">{getIndianFY()}</Badge>
+                </div>
+                <p className="text-[10px] text-[var(--muted-foreground)]">Family Wealth OS</p>
               </div>
-              <p className="text-[10px] text-[var(--muted-foreground)]">Family Wealth OS</p>
-            </div>
+            )}
           </Link>
+          {!sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              className="rounded-md p-1.5 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        <nav className="hidden md:flex md:flex-col gap-1 p-2.5 flex-1">
+        <nav className="flex-1 overflow-y-auto overflow-x-hidden overscroll-contain flex flex-col gap-1 p-2.5">
+          {sidebarCollapsed && (
+            <button
+              type="button"
+              onClick={toggleSidebarCollapsed}
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+              className="mb-1 flex items-center justify-center rounded-lg py-2 text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors cursor-pointer"
+            >
+              <PanelLeftOpen className="h-4 w-4" />
+            </button>
+          )}
           {navGroups.map((group, gi) => (
-            <div key={group.section ?? `group-${gi}`} className="flex md:flex-col gap-1 shrink-0">
-              {group.section && (
+            <div key={group.section ?? `group-${gi}`} className="flex flex-col gap-1 shrink-0">
+              {group.section && !sidebarCollapsed && (
                 <div className="px-3 pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--muted-foreground)]/75">
                   {group.section}
                 </div>
@@ -408,18 +461,20 @@ export function AppShell({
                   <Link
                     key={item.href}
                     href={item.href}
+                    title={sidebarCollapsed ? item.label : undefined}
                     className={cn(
-                      "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors select-none",
+                      "relative flex items-center rounded-lg py-2 text-xs font-medium whitespace-nowrap transition-colors select-none",
+                      sidebarCollapsed ? "justify-center px-2" : "justify-between gap-2 px-3",
                       active
                         ? "bg-emerald-500/15 text-emerald-500"
                         : "text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)]",
                     )}
                   >
-                    <span className="flex items-center gap-2.5">
+                    <span className={cn("flex items-center", sidebarCollapsed ? "justify-center" : "gap-2.5")}>
                       <Icon className="h-4 w-4 shrink-0" />
-                      {item.label}
+                      {!sidebarCollapsed && item.label}
                     </span>
-                    {item.href === "/alerts" && totalAlertCount > 0 && (
+                    {item.href === "/alerts" && totalAlertCount > 0 && !sidebarCollapsed && (
                       <span
                         className={cn(
                           "rounded-full px-1.5 py-0.5 text-[10px] font-mono-num font-semibold",
@@ -431,6 +486,14 @@ export function AppShell({
                         {totalAlertCount}
                       </span>
                     )}
+                    {item.href === "/alerts" && totalAlertCount > 0 && sidebarCollapsed && (
+                      <span
+                        className={cn(
+                          "absolute top-1.5 right-2 h-2 w-2 rounded-full",
+                          urgentAlertCount > 0 ? "bg-rose-500" : "bg-amber-500",
+                        )}
+                      />
+                    )}
                   </Link>
                 );
               })}
@@ -439,24 +502,42 @@ export function AppShell({
         </nav>
 
         {user && (
-          <div className="hidden md:flex flex-col gap-2 border-t border-[var(--border)] p-3 text-xs">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <div className="min-w-0">
-                <p className="font-medium truncate">{user.name}</p>
-                <p className="text-[11px] text-[var(--muted-foreground)] truncate font-mono-num">{user.email}</p>
+          <div className="flex flex-col gap-2 border-t border-[var(--border)] p-3 text-xs shrink-0">
+            {!sidebarCollapsed && (
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="min-w-0">
+                  <p className="font-medium truncate">{user.name}</p>
+                  <p className="text-[11px] text-[var(--muted-foreground)] truncate font-mono-num">{user.email}</p>
+                </div>
+                <Badge variant={user.role === "ADMIN" ? "amber" : "outline"}>{user.role}</Badge>
               </div>
-              <Badge variant={user.role === "ADMIN" ? "amber" : "outline"}>{user.role}</Badge>
-            </div>
-            <div className="flex items-center gap-1.5">
+            )}
+            <div className={cn("flex items-center gap-1.5", sidebarCollapsed && "flex-col")}>
               {user.pin_enabled && !impersonating && (
-                <Button type="button" size="sm" variant="outline" className="flex-1 justify-start" onClick={lockNow}>
+                <Button
+                  type="button"
+                  size={sidebarCollapsed ? "icon" : "sm"}
+                  variant="outline"
+                  className={sidebarCollapsed ? "h-8 w-8" : "flex-1 justify-start"}
+                  onClick={lockNow}
+                  title="Lock"
+                  aria-label="Lock"
+                >
                   <Lock className="h-3.5 w-3.5" />
-                  Lock
+                  {!sidebarCollapsed && "Lock"}
                 </Button>
               )}
-              <Button type="button" size="sm" variant="outline" className="flex-1 justify-start" onClick={signOut}>
+              <Button
+                type="button"
+                size={sidebarCollapsed ? "icon" : "sm"}
+                variant="outline"
+                className={sidebarCollapsed ? "h-8 w-8" : "flex-1 justify-start"}
+                onClick={signOut}
+                title="Sign Out"
+                aria-label="Sign Out"
+              >
                 <LogOut className="h-3.5 w-3.5" />
-                Sign Out
+                {!sidebarCollapsed && "Sign Out"}
               </Button>
             </div>
           </div>
@@ -474,16 +555,23 @@ export function AppShell({
             </Button>
           </div>
         )}
-        <header className="sticky top-[var(--pwa-top-inset)] md:top-0 z-20 border-b border-[var(--border)] bg-[var(--card)]">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-            <div className="flex flex-wrap items-center gap-2">
+        <header className="sticky top-0 z-20 border-b border-[var(--border)] bg-[var(--card)] pt-[var(--pwa-top-inset)] md:pt-0">
+          <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-6 md:py-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <Link
+                href="/"
+                className="md:hidden flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1"
+                aria-label="KoshX Home"
+              >
+                <img src="/logo.png" alt="KoshX" className="h-6 w-6 object-contain" />
+              </Link>
               <select
                 aria-label="Filter by PAN Holder"
                 value={selectedHolderId ?? ""}
                 onChange={(e) => setSelectedHolderId(e.target.value ? Number(e.target.value) : null)}
-                className="h-8 rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs outline-none focus:border-emerald-500"
+                className="h-9 md:h-8 min-w-0 max-w-[175px] sm:max-w-[260px] truncate rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 text-xs outline-none focus:border-emerald-500"
               >
-                <option value="">Consolidated Family ({holders.length} PAN)</option>
+                <option value="">Family ({holders.length} PAN)</option>
                 {holders.map((h) => (
                   <option key={h.id} value={h.id}>
                     {h.name} ({h.pan})
@@ -495,7 +583,7 @@ export function AppShell({
                 type="button"
                 onClick={() => setLiquidOnly(!liquidOnly)}
                 className={cn(
-                  "h-8 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                  "hidden md:inline-flex items-center h-8 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer shrink-0",
                   liquidOnly
                     ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-500"
                     : "border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]",
@@ -505,14 +593,14 @@ export function AppShell({
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <Link
                 href="/alerts"
-                className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors select-none"
+                className="relative inline-flex h-9 w-9 md:h-8 md:w-8 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--muted-foreground)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors select-none"
                 title="Alerts Center"
                 aria-label="Alerts Center"
               >
-                <Bell className="h-3.5 w-3.5" />
+                <Bell className="h-4 w-4 md:h-3.5 md:w-3.5" />
                 {totalAlertCount > 0 && (
                   <span
                     className={cn(
@@ -524,37 +612,29 @@ export function AppShell({
                   </span>
                 )}
               </Link>
-              <Button variant="outline" size="sm" onClick={() => setCmdOpen(true)} title="Quick Jump (⌘K)">
-                <Search className="h-3.5 w-3.5" />
+              <Button variant="outline" size="sm" onClick={() => setCmdOpen(true)} title="Quick Jump (⌘K)" className="px-2.5">
+                <Search className="h-4 w-4 md:h-3.5 md:w-3.5" />
                 <span className="hidden lg:inline text-[var(--muted-foreground)]">Quick Jump</span>
                 <kbd className="hidden xl:inline rounded border border-[var(--border)] px-1 text-[10px] font-mono-num text-[var(--muted-foreground)]">⌘K</kbd>
               </Button>
               {holders.length === 0 && (
-                <Button variant="secondary" size="sm" onClick={handleSeed} disabled={seeding}>
+                <Button variant="secondary" size="sm" onClick={handleSeed} disabled={seeding} className="hidden md:inline-flex">
                   <Database className="h-3.5 w-3.5" />
                   {seeding ? "Seeding..." : "Seed Demo Family"}
                 </Button>
               )}
-              <Button variant="outline" size="sm" onClick={handleSync} disabled={syncing}>
+              <Button variant="outline" size="sm" onClick={handleSync} disabled={syncing} className="hidden md:inline-flex">
                 <RefreshCw className={cn("h-3.5 w-3.5", syncing && "animate-spin")} />
-                <span className="hidden sm:inline">
+                <span>
                   {syncing ? `Syncing (${syncProgress?.percent ?? 0}%)...` : "Sync Prices"}
                 </span>
               </Button>
-              <Button variant="outline" size="sm" onClick={togglePrivacyMode}>
-                {privacyMode ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <Button variant="outline" size="sm" onClick={togglePrivacyMode} className="px-2.5" aria-label={privacyMode ? "Show amounts" : "Blur amounts"}>
+                {privacyMode ? <Eye className="h-4 w-4 md:h-3.5 md:w-3.5" /> : <EyeOff className="h-4 w-4 md:h-3.5 md:w-3.5" />}
                 <span className="hidden sm:inline">{privacyMode ? "Show ₹" : "Blur ₹"}</span>
               </Button>
-              <Button variant="outline" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
+              <Button variant="outline" size="icon" onClick={toggleTheme} aria-label="Toggle theme" className="hidden md:inline-flex md:h-8 md:w-8">
                 {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </Button>
-              {user?.pin_enabled && !impersonating && (
-                <Button variant="outline" size="icon" onClick={lockNow} className="md:hidden" aria-label="Lock app">
-                  <Lock className="h-4 w-4" />
-                </Button>
-              )}
-              <Button variant="outline" size="icon" onClick={signOut} className="md:hidden" aria-label="Sign out">
-                <LogOut className="h-4 w-4" />
               </Button>
             </div>
           </div>
@@ -702,6 +782,56 @@ export function AppShell({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLiquidOnly(!liquidOnly)}
+                  className={cn(
+                    "flex flex-col items-center justify-center gap-1 rounded-xl border p-2.5 text-[11px] font-medium transition-colors cursor-pointer",
+                    liquidOnly
+                      ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-500"
+                      : "border-[var(--border)] bg-[var(--background)]/60 text-[var(--foreground)]",
+                  )}
+                >
+                  <Wallet className="h-4 w-4" />
+                  <span className="truncate">{liquidOnly ? "Liquid Only" : "Total NW"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => {
+                    void handleSync();
+                    setMoreOpen(false);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-2.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--muted)] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={cn("h-4 w-4", syncing && "animate-spin")} />
+                  <span className="truncate">{syncing ? `${syncProgress?.percent ?? 0}%` : "Sync Prices"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[var(--border)] bg-[var(--background)]/60 p-2.5 text-[11px] font-medium text-[var(--foreground)] hover:bg-[var(--muted)] transition-colors cursor-pointer"
+                >
+                  {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                  <span>{theme === "dark" ? "Light Mode" : "Dark Mode"}</span>
+                </button>
+              </div>
+              {holders.length === 0 && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="w-full"
+                  disabled={seeding}
+                  onClick={() => {
+                    void handleSeed();
+                    setMoreOpen(false);
+                  }}
+                >
+                  <Database className="h-4 w-4" />
+                  {seeding ? "Seeding Demo Family..." : "Seed Demo Family"}
+                </Button>
+              )}
               {navGroups
                 .filter((g) => g.section)
                 .map((group) => (

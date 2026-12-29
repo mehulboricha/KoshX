@@ -618,15 +618,15 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       )}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4">
         <Card>
           <CardHeader className="pb-1">
             <CardDescription>{liquidOnly ? "Liquid Net Worth" : "Total Net Worth"}</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
               {formatINR(k?.total_net_worth ?? 0)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+          <CardContent className="flex flex-wrap items-center justify-between gap-1 text-[11px] sm:text-xs text-[var(--muted-foreground)]">
             <span className={blur}>Assets: {formatINRCompact(k?.total_assets ?? 0)}</span>
             <span className={cn("text-rose-500", blur)}>Liab: {formatINRCompact(k?.total_liabilities ?? 0)}</span>
           </CardContent>
@@ -634,13 +634,13 @@ export default function DashboardPage() {
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription>Invested vs. Current Value</CardDescription>
-            <CardTitle className={cn("font-mono-num text-2xl", blur)}>
+            <CardDescription>Invested vs. Current</CardDescription>
+            <CardTitle className={cn("font-mono-num text-lg sm:text-2xl truncate", blur)}>
               {formatINR(k?.current_value ?? 0)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-1.5 text-xs">
-            <div className="flex items-center justify-between">
+          <CardContent className="space-y-1.5 text-[11px] sm:text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-1">
               <span className={cn("text-[var(--muted-foreground)] font-mono-num", blur)}>
                 Cost: {formatINRCompact(k?.invested_value ?? 0)}
               </span>
@@ -659,11 +659,11 @@ export default function DashboardPage() {
                 {formatINRCompact(k?.unrealized_gain ?? 0, true)}
               </span>
             </div>
-            <div className="flex items-center justify-between border-t border-[var(--border)]/60 pt-1 text-[var(--muted-foreground)]">
-              <span>1D Change</span>
+            <div className="flex items-center justify-between gap-1 border-t border-[var(--border)]/60 pt-1 text-[var(--muted-foreground)]">
+              <span className="shrink-0">1D Change</span>
               <span
                 className={cn(
-                  "font-mono-num font-medium",
+                  "font-mono-num font-medium truncate",
                   (k?.current_value_1d_change ?? 0) > 0
                     ? "text-emerald-500"
                     : (k?.current_value_1d_change ?? 0) < 0
@@ -681,23 +681,23 @@ export default function DashboardPage() {
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription>Portfolio XIRR (Current / All-Time)</CardDescription>
-            <CardTitle className="font-mono-num text-2xl text-emerald-500">
+            <CardDescription>Portfolio XIRR (Cur / All)</CardDescription>
+            <CardTitle className="font-mono-num text-lg sm:text-2xl text-emerald-500">
               {formatPercent(k?.current_xirr_pct)}
             </CardTitle>
           </CardHeader>
-          <CardContent className="space-y-1.5 text-xs text-[var(--muted-foreground)]">
-            <div className="flex items-center justify-between">
-              <span>All-Time XIRR: {formatPercent(k?.all_time_xirr_pct)}</span>
+          <CardContent className="space-y-1.5 text-[11px] sm:text-xs text-[var(--muted-foreground)]">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span>All-Time: {formatPercent(k?.all_time_xirr_pct)}</span>
               <span className={cn("font-mono-num", blur)}>
                 Abs: {formatINRCompact(k?.all_time_absolute_return ?? 0, true)}
               </span>
             </div>
-            <div className="flex items-center justify-between border-t border-[var(--border)]/60 pt-1">
-              <span>1D Change</span>
+            <div className="flex items-center justify-between gap-1 border-t border-[var(--border)]/60 pt-1">
+              <span className="shrink-0">1D</span>
               <span
                 className={cn(
-                  "font-mono-num font-medium",
+                  "font-mono-num font-medium whitespace-nowrap truncate",
                   (k?.current_xirr_1d_change_pct ?? 0) > 0
                     ? "text-emerald-500"
                     : (k?.current_xirr_1d_change_pct ?? 0) < 0
@@ -705,8 +705,8 @@ export default function DashboardPage() {
                       : "text-[var(--muted-foreground)]",
                 )}
               >
-                {k?.current_xirr_1d_change_pct != null ? `Cur: ${formatPercent(k.current_xirr_1d_change_pct)}` : "—"}
-                {k?.all_time_xirr_1d_change_pct != null ? ` • All: ${formatPercent(k.all_time_xirr_1d_change_pct)}` : ""}
+                {k?.current_xirr_1d_change_pct != null ? `Cur ${formatPercent(k.current_xirr_1d_change_pct)}` : "—"}
+                {k?.all_time_xirr_1d_change_pct != null ? ` · All ${formatPercent(k.all_time_xirr_1d_change_pct)}` : ""}
               </span>
             </div>
           </CardContent>
@@ -714,54 +714,16 @@ export default function DashboardPage() {
 
         <Card>
           <CardHeader className="pb-1">
-            <CardDescription>Emergency Fund Runway</CardDescription>
-            <CardTitle className="font-mono-num text-2xl">
+            <CardDescription>Emergency Runway</CardDescription>
+            <CardTitle className="font-mono-num text-lg sm:text-2xl">
               {k ? `${k.emergency_fund_runway_months} mos` : "—"}
             </CardTitle>
           </CardHeader>
-          <CardContent className="text-xs text-[var(--muted-foreground)]">
+          <CardContent className="text-[11px] sm:text-xs text-[var(--muted-foreground)]">
             Liquid Cash (Bank + FD) + Debt MFs vs. monthly expenses
           </CardContent>
         </Card>
       </div>
-
-      {(data?.category_breakdown ?? []).length > 0 && (
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle>Net Worth Composition (All Accounts &amp; Assets)</CardTitle>
-            <CardDescription>
-              Direct breakdown across Bank Accounts, FDs, PPF, Mutual Funds, Gold, Equities, NPS, and Loans
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-              {(data?.category_breakdown ?? []).map((cat) => (
-                <Link
-                  key={cat.key}
-                  href={cat.href}
-                  className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/20 p-3 hover:border-emerald-500/50 transition-colors"
-                >
-                  <div className="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
-                    <span>{cat.label}</span>
-                    <Badge variant={cat.is_liability ? "rose" : "outline"}>
-                      {cat.is_liability ? "Liability" : `${cat.pct}%`}
-                    </Badge>
-                  </div>
-                  <div
-                    className={cn(
-                      "mt-1 font-mono-num text-lg font-semibold",
-                      cat.is_liability && cat.value > 0 ? "text-rose-500" : "",
-                      blur,
-                    )}
-                  >
-                    {cat.is_liability && cat.value > 0 ? `-${formatINR(cat.value)}` : formatINR(cat.value)}
-                  </div>
-                </Link>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -862,6 +824,44 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {(data?.category_breakdown ?? []).length > 0 && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle>Net Worth Composition (All Accounts &amp; Assets)</CardTitle>
+            <CardDescription>
+              Direct breakdown across Bank Accounts, FDs, PPF, Mutual Funds, Gold, Equities, NPS, and Loans
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:grid-cols-4">
+              {(data?.category_breakdown ?? []).map((cat) => (
+                <Link
+                  key={cat.key}
+                  href={cat.href}
+                  className="rounded-lg border border-[var(--border)] bg-[var(--muted)]/20 p-2.5 sm:p-3 hover:border-emerald-500/50 transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[11px] sm:text-xs text-[var(--muted-foreground)]">
+                    <span className="truncate">{cat.label}</span>
+                    <Badge variant={cat.is_liability ? "rose" : "outline"} className="shrink-0">
+                      {cat.is_liability ? "Liability" : `${cat.pct}%`}
+                    </Badge>
+                  </div>
+                  <div
+                    className={cn(
+                      "mt-1 font-mono-num text-sm sm:text-lg font-semibold truncate",
+                      cat.is_liability && cat.value > 0 ? "text-rose-500" : "",
+                      blur,
+                    )}
+                  >
+                    {cat.is_liability && cat.value > 0 ? `-${formatINR(cat.value)}` : formatINR(cat.value)}
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3">

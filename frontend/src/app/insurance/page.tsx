@@ -336,7 +336,7 @@ export default function InsurancePage() {
         <div className="flex items-center gap-2">
           <a
             href={exportInsuranceCsvUrl()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-medium hover:bg-[var(--muted)] transition-colors"
+            className="inline-flex h-9 md:h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] px-3 text-xs font-medium hover:bg-[var(--muted)] transition-colors"
           >
             <Download className="h-3.5 w-3.5" />
             Export CSV
@@ -355,11 +355,11 @@ export default function InsurancePage() {
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
         <Card>
-          <CardContent className="p-4">
+          <CardContent className="p-3.5 sm:p-4">
             <p className="text-[11px] text-[var(--muted-foreground)]">Active Policies</p>
-            <p className="mt-1 text-2xl font-bold font-mono-num">{kpis?.active_count ?? 0}</p>
+            <p className="mt-1 text-lg sm:text-2xl font-bold font-mono-num">{kpis?.active_count ?? 0}</p>
             <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">
               {kpis?.expiring_90d_count ? (
                 <span className="text-amber-400 font-medium">{kpis.expiring_90d_count} expiring within 90d</span>
@@ -370,27 +370,27 @@ export default function InsurancePage() {
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4">
+          <CardContent className="p-3.5 sm:p-4">
             <p className="text-[11px] text-[var(--muted-foreground)]">Annualized Premium</p>
-            <p className={cn("mt-1 text-2xl font-bold font-mono-num", privacyMode && "privacy-blur")}>
+            <p className={cn("mt-1 text-lg sm:text-2xl font-bold font-mono-num truncate", privacyMode && "privacy-blur")}>
               {formatINR(kpis?.annualized_premium ?? 0)}
             </p>
             <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">Across active policies</p>
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4">
+          <CardContent className="p-3.5 sm:p-4">
             <p className="text-[11px] text-[var(--muted-foreground)]">Health Cover Total</p>
-            <p className={cn("mt-1 text-2xl font-bold font-mono-num text-emerald-500", privacyMode && "privacy-blur")}>
+            <p className={cn("mt-1 text-lg sm:text-2xl font-bold font-mono-num text-emerald-500 truncate", privacyMode && "privacy-blur")}>
               {formatINRCompact(kpis?.health_cover_total ?? 0)}
             </p>
             <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">Sum insured (Health)</p>
           </CardContent>
         </Card>
         <Card>
-          <CardContent className="p-4">
+          <CardContent className="p-3.5 sm:p-4">
             <p className="text-[11px] text-[var(--muted-foreground)]">Term Life Cover</p>
-            <p className={cn("mt-1 text-2xl font-bold font-mono-num text-sky-400", privacyMode && "privacy-blur")}>
+            <p className={cn("mt-1 text-lg sm:text-2xl font-bold font-mono-num text-sky-400 truncate", privacyMode && "privacy-blur")}>
               {formatINRCompact(kpis?.term_cover_total ?? 0)}
             </p>
             <p className="mt-1 text-[11px] text-[var(--muted-foreground)]">Sum assured (Term)</p>

@@ -19,10 +19,10 @@ const buttonVariants = cva(
           "bg-rose-600 text-white hover:bg-rose-700",
       },
       size: {
-        default: "h-9 px-4 py-2",
-        sm: "h-8 rounded-md px-3 text-xs",
-        lg: "h-10 rounded-lg px-6",
-        icon: "h-9 w-9",
+        default: "h-10 md:h-9 px-4 py-2",
+        sm: "h-9 md:h-8 rounded-md px-3 text-xs",
+        lg: "h-11 md:h-10 rounded-lg px-6",
+        icon: "h-10 w-10 md:h-9 md:w-9",
       },
     },
     defaultVariants: {

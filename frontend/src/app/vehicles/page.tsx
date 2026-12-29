@@ -297,9 +297,16 @@ export default function VehiclesPage() {
 
       {vehicles.length === 0 ? (
         <Card>
-          <CardContent className="py-10 text-center text-xs text-[var(--muted-foreground)] space-y-2">
-            <Car className="mx-auto h-7 w-7 opacity-40" />
-            <p>No vehicles in your Garage yet. Click &ldquo;Add Vehicle&rdquo; to start logging fuel, FASTag &amp; service history.</p>
+          <CardContent className="py-10 text-center text-xs text-[var(--muted-foreground)] space-y-3">
+            <Car className="mx-auto h-8 w-8 opacity-40" />
+            <div className="space-y-1">
+              <p className="text-sm font-medium text-[var(--foreground)]">No vehicles in your Garage yet</p>
+              <p>Track fuel mileage, FASTag tolls, service intervals, PUC expiry &amp; odometer readings.</p>
+            </div>
+            <Button size="sm" onClick={openAddVehicle}>
+              <Plus className="h-3.5 w-3.5" />
+              Add First Vehicle
+            </Button>
           </CardContent>
         </Card>
       ) : (
