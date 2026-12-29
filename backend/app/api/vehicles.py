@@ -4,7 +4,7 @@ import csv
 import datetime as dt
 import io
 from collections import defaultdict
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -1429,8 +1429,8 @@ async def import_vehicle_fuel_csv(
                 "missed_previous_fill": missed,
                 "notes": (row.get("notes") or "").strip() or None,
             })
-        except Exception as exc:
-            errors.append(f"Row {idx}: {exc}")
+        except (ValueError, InvalidOperation, KeyError):
+            errors.append(f"Row {idx}: invalid date or numeric value")
 
     if not dry_run and preview:
         for p in preview:
