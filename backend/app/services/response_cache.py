@@ -31,7 +31,7 @@ _GZIP_MIN_BYTES = 1024
 
 EP_KEY_PREFIX = "rcache:"
 EPOCH_SETTING_KEY = "perf_cache_epochs"
-RESPONSE_CACHE_SCHEMA_VERSION = "v3"
+RESPONSE_CACHE_SCHEMA_VERSION = "v4"
 
 _NAMESPACE_DOMAIN: dict[str, str] = {
     "dashboard_summary": "portfolio",
