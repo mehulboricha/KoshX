@@ -236,6 +236,25 @@ def _get_singleflight_lock(mem_key: tuple[int, str, int | None, str]) -> asyncio
     return lock
 
 
+_PENDING_L2_TASKS: set[asyncio.Task[None]] = set()
+
+
+async def _persist_l2_background(db_key: str, payload: dict[str, Any]) -> None:
+    try:
+        from app.database import AsyncSessionLocal
+
+        async with AsyncSessionLocal() as bg_db:
+            stmt = sqlite_insert(ResponseCacheEntry).values(key=db_key, value_json=payload)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=[ResponseCacheEntry.key],
+                set_={"value_json": payload},
+            )
+            await bg_db.execute(stmt)
+            await bg_db.commit()
+    except Exception:
+        logger.debug("Background L2 cache persist skipped for %s:%s", CACHE_SCHEMA, db_key, exc_info=True)
+
+
 async def _get_or_compute_entry(
     db: AsyncSession,
     *,
@@ -289,28 +308,36 @@ async def _get_or_compute_entry(
         _mem_cache_set(mem_key, (epoch_token, result, raw_bytes, gz_bytes, etag))
 
         if persist:
+            payload = (
+                {"epoch": epoch_token, "gz_b64": base64.b64encode(gz_bytes).decode("ascii")}
+                if gz_bytes is not None
+                else {"epoch": epoch_token, "data": result}
+            )
             try:
-                payload = (
-                    {"epoch": epoch_token, "gz_b64": base64.b64encode(gz_bytes).decode("ascii")}
-                    if gz_bytes is not None
-                    else {"epoch": epoch_token, "data": result}
-                )
+                from app.database import engine as main_engine
+
                 bind = db.get_bind()
                 dialect_name = bind.dialect.name if bind is not None else "sqlite"
-                if dialect_name == "sqlite":
-                    stmt = sqlite_insert(ResponseCacheEntry).values(key=db_key, value_json=payload)
-                    stmt = stmt.on_conflict_do_update(
-                        index_elements=[ResponseCacheEntry.key],
-                        set_={"value_json": payload},
-                    )
-                    await db.execute(stmt)
+                is_main_sqlite = dialect_name == "sqlite" and getattr(bind, "engine", bind) is main_engine.sync_engine
+                if is_main_sqlite:
+                    task = asyncio.create_task(_persist_l2_background(db_key, payload))
+                    _PENDING_L2_TASKS.add(task)
+                    task.add_done_callback(_PENDING_L2_TASKS.discard)
                 else:
-                    existing = await db.get(ResponseCacheEntry, db_key)
-                    if existing:
-                        existing.value_json = payload
+                    if dialect_name == "sqlite":
+                        stmt = sqlite_insert(ResponseCacheEntry).values(key=db_key, value_json=payload)
+                        stmt = stmt.on_conflict_do_update(
+                            index_elements=[ResponseCacheEntry.key],
+                            set_={"value_json": payload},
+                        )
+                        await db.execute(stmt)
                     else:
-                        db.add(ResponseCacheEntry(key=db_key, value_json=payload))
-                await db.commit()
+                        existing = await db.get(ResponseCacheEntry, db_key)
+                        if existing:
+                            existing.value_json = payload
+                        else:
+                            db.add(ResponseCacheEntry(key=db_key, value_json=payload))
+                    await db.commit()
             except Exception:
                 await db.rollback()
                 logger.debug("Response cache persist skipped for %s:%s", CACHE_SCHEMA, db_key, exc_info=True)

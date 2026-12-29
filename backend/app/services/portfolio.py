@@ -293,6 +293,30 @@ async def _compute_mf_holdings_internal(
     else:
         price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
+    return await asyncio.to_thread(
+        _compute_mf_holdings_sync,
+        as_of=as_of,
+        buckets=buckets,
+        meta_map=meta_map,
+        price_map=price_map,
+        ibja_series=ibja_series,
+        include_exited=include_exited,
+        include_timeline=include_timeline,
+        timeframe=timeframe,
+    )
+
+
+def _compute_mf_holdings_sync(
+    *,
+    as_of: date,
+    buckets: dict[tuple[int, int, str], list[LedgerTx]],
+    meta_map: dict[tuple[int, int, str], tuple[Holder, Asset, date]],
+    price_map: dict[int, PriceSeries],
+    ibja_series: PriceSeries,
+    include_exited: bool,
+    include_timeline: bool,
+    timeframe: str,
+) -> dict[str, Any]:
     holdings: list[dict[str, Any]] = []
     group_acc: dict[tuple[int, bool], dict[str, Any]] = {}
 

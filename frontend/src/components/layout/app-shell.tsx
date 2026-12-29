@@ -270,6 +270,8 @@ export function AppShell({
       if (cancelled || document.hidden) return;
       const targets = [
         "/action-center?status=active",
+        "/portfolio/mf-holdings?include_exited=true&include_equity=true&timeframe=ALL",
+        "/portfolio/gold?timeframe=ALL",
         "/insurance?status=ACTIVE",
         "/credit-cards/summary?include_closed=true",
         "/vehicles",

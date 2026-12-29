@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -643,6 +644,52 @@ async def compute_fy_end_snapshots(db: AsyncSession, user_id: int | None = None)
     asset_ids = {a.id for _, a in tx_rows} | bench_ids
     price_map = await _load_price_series_map(db, asset_ids)
     ibja_series = await _get_ibja_999_series(db)
+    return await asyncio.to_thread(
+        _compute_fy_end_snapshots_sync,
+        as_of=as_of,
+        holders=holders,
+        tx_rows=tx_rows,
+        bank_accts=bank_accts,
+        manual_balances=manual_balances,
+        fds=fds,
+        ppfs=ppfs,
+        ppf_entries=ppf_entries,
+        loans=loans,
+        rate_changes=rate_changes,
+        prepays=prepays,
+        nps_contribs=nps_contribs,
+        nps_vals=nps_vals,
+        nps_simple_by_holder=nps_simple_by_holder,
+        fys=fys,
+        bench_by_sym=bench_by_sym,
+        cpi_map=cpi_map,
+        price_map=price_map,
+        ibja_series=ibja_series,
+    )
+
+
+def _compute_fy_end_snapshots_sync(
+    *,
+    as_of: date,
+    holders: list[Holder],
+    tx_rows: list[Any],
+    bank_accts: list[BankAccount],
+    manual_balances: list[ManualBalance],
+    fds: list[FixedDeposit],
+    ppfs: list[PpfEpfAccount],
+    ppf_entries: list[PpfEpfLedger],
+    loans: list[Loan],
+    rate_changes: list[LoanRateChange],
+    prepays: list[LoanPrepayment],
+    nps_contribs: list[NpsContribution],
+    nps_vals: list[NpsValuation],
+    nps_simple_by_holder: dict[int, dict[str, tuple[list[NpsFlowItem], list[NpsValuationPoint]]]],
+    fys: list[str],
+    bench_by_sym: dict[str, int],
+    cpi_map: dict[str, float],
+    price_map: dict[int, Any],
+    ibja_series: Any,
+) -> dict[str, Any]:
     sensex_series = price_map.get(bench_by_sym.get("^BSESN", -1))
     nifty_series = price_map.get(bench_by_sym.get("^NSEI", -1))
 
