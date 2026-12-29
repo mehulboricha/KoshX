@@ -90,11 +90,17 @@ export function EChartBox({ option, height = 320, className, onLegendSelectChang
         })
       : undefined;
 
+    const mergedTooltip =
+      opt.tooltip && typeof opt.tooltip === "object" && !Array.isArray(opt.tooltip)
+        ? { confine: true, ...opt.tooltip }
+        : opt.tooltip;
+
     instance.setOption(
       {
         backgroundColor: "transparent",
         animation: false,
         ...opt,
+        ...(mergedTooltip ? { tooltip: mergedTooltip } : {}),
         ...(optimizedSeries ? { series: optimizedSeries } : {}),
       },
       { notMerge: true, lazyUpdate: true },

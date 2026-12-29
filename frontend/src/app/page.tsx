@@ -941,6 +941,7 @@ export default function DashboardPage() {
             columns={familyCols}
             searchPlaceholder="Search family member or PAN..."
             exportFilename="koshx-family-summary.csv"
+            stickyFirstColumn
           />
         </CardContent>
       </Card>

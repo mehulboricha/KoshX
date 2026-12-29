@@ -45,6 +45,7 @@ import { CommandPalette } from "@/components/layout/command-palette";
 import { PinLockScreen } from "@/components/layout/pin-lock-screen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ToastHost } from "@/components/ui/toast";
 import {
   apiFetch,
   checkConnectivityNow,
@@ -700,8 +701,10 @@ export function AppShell({
           )}
         </header>
 
-        <main className="flex-1 p-4 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6 sm:p-6 space-y-6 max-w-[1440px] 2xl:max-w-[1840px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-3 pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-6 sm:p-6 space-y-4 sm:space-y-6 max-w-[1440px] 2xl:max-w-[1840px] w-full mx-auto">{children}</main>
       </div>
+
+      <ToastHost />
 
       {/* Mobile Fixed Bottom Tab Bar & "More" Drawer */}
       <nav

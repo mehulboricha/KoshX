@@ -1161,6 +1161,7 @@ function MutualFundsInner() {
                 searchPlaceholder="Search scheme, AMC, folio, or PAN..."
                 exportFilename={viewMode === "exited" ? "koshx-mf-exited.csv" : "koshx-mf-active.csv"}
                 onRowClick={(row) => router.push(`/mutual-funds/${row.asset_id}`)}
+                stickyFirstColumn
               />
             </div>
           ) : (

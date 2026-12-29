@@ -12,6 +12,7 @@ import {
 } from "@tanstack/react-table";
 import { ArrowUpDown, Download, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 interface DataTableProps<TData> {
   data: TData[];
@@ -19,6 +20,7 @@ interface DataTableProps<TData> {
   searchPlaceholder?: string;
   exportFilename?: string;
   onRowClick?: (row: TData) => void;
+  stickyFirstColumn?: boolean;
 }
 
 export function DataTable<TData extends object>({
@@ -27,6 +29,7 @@ export function DataTable<TData extends object>({
   searchPlaceholder = "Search rows...",
   exportFilename = "koshx-export.csv",
   onRowClick,
+  stickyFirstColumn = false,
 }: DataTableProps<TData>) {
   const [sorting, setSorting] = React.useState<SortingState>([]);
   const [globalFilter, setGlobalFilter] = React.useState("");
@@ -69,9 +72,9 @@ export function DataTable<TData extends object>({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative w-full max-w-xs">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--muted-foreground)]" />
+      <div className="flex items-center justify-between gap-2">
+        <div className="relative flex-1 min-w-0 sm:max-w-xs">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--muted-foreground)]" />
           <input
             type="text"
             value={globalFilter}
@@ -80,9 +83,10 @@ export function DataTable<TData extends object>({
             className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] pl-9 pr-3 text-xs outline-none focus:border-emerald-500"
           />
         </div>
-        <Button variant="outline" size="sm" onClick={handleExportCsv}>
+        <Button variant="outline" size="sm" onClick={handleExportCsv} className="shrink-0">
           <Download className="h-3.5 w-3.5" />
-          Export CSV
+          <span className="hidden sm:inline">Export CSV</span>
+          <span className="sm:hidden">CSV</span>
         </Button>
       </div>
 
@@ -91,10 +95,17 @@ export function DataTable<TData extends object>({
           <thead className="bg-[var(--muted)]/60 text-[var(--muted-foreground)]">
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id} className="border-b border-[var(--border)]">
-                {hg.headers.map((header) => {
+                {hg.headers.map((header, idx) => {
                   const meta = header.column.columnDef.meta as { thClassName?: string } | undefined;
+                  const isSticky = stickyFirstColumn && idx === 0;
                   return (
-                    <th key={header.id} className={meta?.thClassName ?? "whitespace-nowrap px-3 py-2.5 font-medium"}>
+                    <th
+                      key={header.id}
+                      className={cn(
+                        meta?.thClassName ?? "whitespace-nowrap px-3 py-2.5 font-medium",
+                        isSticky && "sticky left-0 z-10 bg-[var(--card)] border-r border-[var(--border)]/60",
+                      )}
+                    >
                       {header.isPlaceholder ? null : (
                         <button
                           type="button"
@@ -134,10 +145,17 @@ export function DataTable<TData extends object>({
                       : "transition-colors hover:bg-[var(--muted)]/30"
                   }
                 >
-                  {row.getVisibleCells().map((cell) => {
+                  {row.getVisibleCells().map((cell, idx) => {
                     const meta = cell.column.columnDef.meta as { tdClassName?: string } | undefined;
+                    const isSticky = stickyFirstColumn && idx === 0;
                     return (
-                      <td key={cell.id} className={meta?.tdClassName ?? "whitespace-nowrap px-3 py-2.5"}>
+                      <td
+                        key={cell.id}
+                        className={cn(
+                          meta?.tdClassName ?? "whitespace-nowrap px-3 py-2.5",
+                          isSticky && "sticky left-0 z-10 bg-[var(--card)] border-r border-[var(--border)]/60",
+                        )}
+                      >
                         {flexRender(cell.column.columnDef.cell, cell.getContext())}
                       </td>
                     );

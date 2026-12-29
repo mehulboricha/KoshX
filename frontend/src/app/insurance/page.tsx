@@ -23,6 +23,8 @@ import { useAppTheme } from "@/components/theme-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Modal } from "@/components/ui/modal";
+import { KpiSkeletonGrid } from "@/components/ui/skeleton";
 import {
   createInsurancePolicy,
   deleteInsurancePolicy,
@@ -455,11 +457,7 @@ export default function InsurancePage() {
 
       {/* Policies List */}
       {loading && !data ? (
-        <Card>
-          <CardContent className="p-8 text-center text-xs text-[var(--muted-foreground)]">
-            Loading insurance policies...
-          </CardContent>
-        </Card>
+        <KpiSkeletonGrid count={4} />
       ) : policies.length === 0 ? (
         <Card>
           <CardContent className="p-10 text-center space-y-2">
@@ -605,18 +603,12 @@ export default function InsurancePage() {
       )}
 
       {/* Add / Edit Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl my-8">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-semibold">
-                {editingPolicy ? "Edit Insurance Policy" : "Add Insurance Policy"}
-              </h2>
-              <button type="button" onClick={() => setModalOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
+      <Modal
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title={editingPolicy ? "Edit Insurance Policy" : "Add Insurance Policy"}
+        maxWidthClass="sm:max-w-2xl"
+      >
             <form onSubmit={handleSave} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -843,23 +835,17 @@ export default function InsurancePage() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+      </Modal>
 
       {/* Renew Modal */}
-      {renewTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-3">
-              <h2 className="text-base font-semibold">Renew Policy</h2>
-              <button type="button" onClick={() => setRenewTarget(null)} className="rounded p-1 hover:bg-[var(--muted)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs text-[var(--muted-foreground)] mb-4">
-              {renewTarget.policy_name} ({renewTarget.insurer})
-            </p>
+      <Modal
+        open={Boolean(renewTarget)}
+        onClose={() => setRenewTarget(null)}
+        title="Renew Policy"
+        subtitle={renewTarget ? `${renewTarget.policy_name} (${renewTarget.insurer})` : undefined}
+        maxWidthClass="sm:max-w-md"
+      >
+        {renewTarget && (
             <form onSubmit={handleRenew} className="space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -937,9 +923,8 @@ export default function InsurancePage() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        )}
+      </Modal>
     </AppShell>
   );
 }

@@ -19,6 +19,8 @@ import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Modal } from "@/components/ui/modal";
+import { showToast } from "@/components/ui/toast";
 import {
   fetchActionCenter,
   onSwrUpdated,
@@ -455,261 +457,263 @@ export default function AlertsPage() {
       )}
 
       {/* Alert Preferences Modal */}
-      {prefsOpen && prefs && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-semibold">Alert Lead Windows</h2>
-              <button type="button" onClick={() => setPrefsOpen(false)} className="rounded p-1 hover:bg-[var(--muted)]">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSavingPrefs(true);
-                try {
-                  const updated = await updateAlertPreferences(prefs);
-                  setPrefs(updated);
-                  setPrefsOpen(false);
-                  await load();
-                } finally {
-                  setSavingPrefs(false);
-                }
-              }}
-              className="space-y-3 text-xs"
-            >
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block mb-1 text-[var(--muted-foreground)]">Vehicle PUC (days)</label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    value={prefs.puc_alert_days}
-                    onChange={(e) => setPrefs({ ...prefs, puc_alert_days: Number(e.target.value || 90) })}
-                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 text-[var(--muted-foreground)]">FASTag Pass (days)</label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    value={prefs.fastag_alert_days}
-                    onChange={(e) => setPrefs({ ...prefs, fastag_alert_days: Number(e.target.value || 90) })}
-                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 text-[var(--muted-foreground)]">FD Maturity (days)</label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    value={prefs.fd_alert_days}
-                    onChange={(e) => setPrefs({ ...prefs, fd_alert_days: Number(e.target.value || 30) })}
-                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 text-[var(--muted-foreground)]">LTCG Window (days)</label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    value={prefs.ltcg_alert_days}
-                    onChange={(e) => setPrefs({ ...prefs, ltcg_alert_days: Number(e.target.value || 60) })}
-                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="block mb-1 text-[var(--muted-foreground)]">Card Waiver Window (days)</label>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    value={prefs.cc_alert_days}
-                    onChange={(e) => setPrefs({ ...prefs, cc_alert_days: Number(e.target.value || 60) })}
-                    className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
-                  />
-                </div>
-              </div>
-              <label className="flex items-center gap-2 pt-1">
-                <input
-                  type="checkbox"
-                  checked={prefs.include_credit_cards}
-                  onChange={(e) => setPrefs({ ...prefs, include_credit_cards: e.target.checked })}
-                />
-                <span>Show credit card fee waiver pacing alerts</span>
-              </label>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button type="button" variant="outline" onClick={() => setPrefsOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={savingPrefs}>
-                  {savingPrefs ? "Saving..." : "Save Preferences"}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Quick Action: Update Odometer */}
-      {odoAlert && odoAlert.entity_id && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <h2 className="text-base font-semibold mb-1">Update Current Odometer</h2>
-            <p className="text-xs text-[var(--muted-foreground)] mb-3">{odoAlert.title}</p>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSubmittingAction(true);
-                try {
-                  await updateVehicleOdometer(odoAlert.entity_id!, {
-                    odometer: Number(odoVal),
-                    updated_at: getTodayIST(),
-                  });
-                  setOdoAlert(null);
-                  await load();
-                } finally {
-                  setSubmittingAction(false);
-                }
-              }}
-              className="space-y-3 text-xs"
-            >
-              <input
-                type="number"
-                step="0.1"
-                inputMode="decimal"
-                required
-                value={odoVal}
-                onChange={(e) => setOdoVal(e.target.value)}
-                placeholder="Current odometer (km)"
-                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
-              />
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setOdoAlert(null)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={submittingAction}>
-                  {submittingAction ? "Saving..." : "Save Odometer"}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Quick Action: Update PUC */}
-      {pucAlert && pucAlert.entity_id && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <h2 className="text-base font-semibold mb-1">Update PUC Expiry</h2>
-            <p className="text-xs text-[var(--muted-foreground)] mb-3">{pucAlert.title}</p>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSubmittingAction(true);
-                try {
-                  await updateVehiclePuc(pucAlert.entity_id!, {
-                    puc_expiry_date: pucDate,
-                    puc_number: pucNumber.trim() || null,
-                  });
-                  setPucAlert(null);
-                  await load();
-                } finally {
-                  setSubmittingAction(false);
-                }
-              }}
-              className="space-y-3 text-xs"
-            >
+      <Modal open={Boolean(prefsOpen && prefs)} onClose={() => setPrefsOpen(false)} title="Alert Lead Windows" maxWidthClass="sm:max-w-md">
+        {prefs && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSavingPrefs(true);
+              try {
+                const updated = await updateAlertPreferences(prefs);
+                setPrefs(updated);
+                setPrefsOpen(false);
+                showToast("Alert windows updated", "success");
+                await load();
+              } finally {
+                setSavingPrefs(false);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block mb-1 text-[var(--muted-foreground)]">New PUC Expiry Date</label>
-                <input
-                  type="date"
-                  required
-                  value={pucDate}
-                  onChange={(e) => setPucDate(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block mb-1 text-[var(--muted-foreground)]">PUC Certificate # (Optional)</label>
-                <input
-                  value={pucNumber}
-                  onChange={(e) => setPucNumber(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
-                />
-              </div>
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setPucAlert(null)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={submittingAction}>
-                  {submittingAction ? "Saving..." : "Save PUC"}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Quick Action: Renew Insurance */}
-      {renewAlert && renewAlert.entity_id && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-2xl">
-            <h2 className="text-base font-semibold mb-1">Renew Insurance Policy</h2>
-            <p className="text-xs text-[var(--muted-foreground)] mb-3">{renewAlert.title}</p>
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSubmittingAction(true);
-                try {
-                  await renewInsurancePolicy(renewAlert.entity_id!, {
-                    renewal_date: getTodayIST(),
-                    new_expiry_date: renewExpiry,
-                    premium_paid: Number(renewPremium || 0),
-                  });
-                  setRenewAlert(null);
-                  await load();
-                } finally {
-                  setSubmittingAction(false);
-                }
-              }}
-              className="space-y-3 text-xs"
-            >
-              <div>
-                <label className="block mb-1 text-[var(--muted-foreground)]">New Expiry Date</label>
-                <input
-                  type="date"
-                  required
-                  value={renewExpiry}
-                  onChange={(e) => setRenewExpiry(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block mb-1 text-[var(--muted-foreground)]">Premium Paid (₹)</label>
+                <label className="block mb-1 text-[var(--muted-foreground)]">Vehicle PUC (days)</label>
                 <input
                   type="number"
-                  step="0.01"
-                  inputMode="decimal"
-                  required
-                  value={renewPremium}
-                  onChange={(e) => setRenewPremium(e.target.value)}
-                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+                  inputMode="numeric"
+                  value={prefs.puc_alert_days}
+                  onChange={(e) => setPrefs({ ...prefs, puc_alert_days: Number(e.target.value || 90) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
                 />
               </div>
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="outline" onClick={() => setRenewAlert(null)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={submittingAction}>
-                  {submittingAction ? "Renewing..." : "Confirm Renewal"}
-                </Button>
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">FASTag Pass (days)</label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={prefs.fastag_alert_days}
+                  onChange={(e) => setPrefs({ ...prefs, fastag_alert_days: Number(e.target.value || 90) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">FD Maturity (days)</label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={prefs.fd_alert_days}
+                  onChange={(e) => setPrefs({ ...prefs, fd_alert_days: Number(e.target.value || 30) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 text-[var(--muted-foreground)]">LTCG Window (days)</label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={prefs.ltcg_alert_days}
+                  onChange={(e) => setPrefs({ ...prefs, ltcg_alert_days: Number(e.target.value || 60) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block mb-1 text-[var(--muted-foreground)]">Card Waiver Window (days)</label>
+                <input
+                  type="number"
+                  inputMode="numeric"
+                  value={prefs.cc_alert_days}
+                  onChange={(e) => setPrefs({ ...prefs, cc_alert_days: Number(e.target.value || 60) })}
+                  className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2.5 font-mono-num"
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 pt-1">
+              <input
+                type="checkbox"
+                checked={prefs.include_credit_cards}
+                onChange={(e) => setPrefs({ ...prefs, include_credit_cards: e.target.checked })}
+              />
+              <span>Show credit card fee waiver pacing alerts</span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setPrefsOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingPrefs}>
+                {savingPrefs ? "Saving..." : "Save Preferences"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Quick Action: Update Odometer */}
+      <Modal
+        open={Boolean(odoAlert && odoAlert.entity_id)}
+        onClose={() => setOdoAlert(null)}
+        title="Update Current Odometer"
+        subtitle={odoAlert?.title}
+        maxWidthClass="sm:max-w-sm"
+      >
+        {odoAlert && odoAlert.entity_id && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSubmittingAction(true);
+              try {
+                await updateVehicleOdometer(odoAlert.entity_id!, {
+                  odometer: Number(odoVal),
+                  updated_at: getTodayIST(),
+                });
+                setOdoAlert(null);
+                showToast("Odometer updated", "success");
+                await load();
+              } finally {
+                setSubmittingAction(false);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            <input
+              type="number"
+              step="0.1"
+              inputMode="decimal"
+              required
+              value={odoVal}
+              onChange={(e) => setOdoVal(e.target.value)}
+              placeholder="Current odometer (km)"
+              className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+            />
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setOdoAlert(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingAction}>
+                {submittingAction ? "Saving..." : "Save Odometer"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Quick Action: Update PUC */}
+      <Modal
+        open={Boolean(pucAlert && pucAlert.entity_id)}
+        onClose={() => setPucAlert(null)}
+        title="Update PUC Expiry"
+        subtitle={pucAlert?.title}
+        maxWidthClass="sm:max-w-sm"
+      >
+        {pucAlert && pucAlert.entity_id && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSubmittingAction(true);
+              try {
+                await updateVehiclePuc(pucAlert.entity_id!, {
+                  puc_expiry_date: pucDate,
+                  puc_number: pucNumber.trim() || null,
+                });
+                setPucAlert(null);
+                showToast("PUC expiry updated", "success");
+                await load();
+              } finally {
+                setSubmittingAction(false);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            <div>
+              <label className="block mb-1 text-[var(--muted-foreground)]">New PUC Expiry Date</label>
+              <input
+                type="date"
+                required
+                value={pucDate}
+                onChange={(e) => setPucDate(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block mb-1 text-[var(--muted-foreground)]">PUC Certificate # (Optional)</label>
+              <input
+                value={pucNumber}
+                onChange={(e) => setPucNumber(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setPucAlert(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingAction}>
+                {submittingAction ? "Saving..." : "Save PUC"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Quick Action: Renew Insurance */}
+      <Modal
+        open={Boolean(renewAlert && renewAlert.entity_id)}
+        onClose={() => setRenewAlert(null)}
+        title="Renew Insurance Policy"
+        subtitle={renewAlert?.title}
+        maxWidthClass="sm:max-w-sm"
+      >
+        {renewAlert && renewAlert.entity_id && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSubmittingAction(true);
+              try {
+                await renewInsurancePolicy(renewAlert.entity_id!, {
+                  renewal_date: getTodayIST(),
+                  new_expiry_date: renewExpiry,
+                  premium_paid: Number(renewPremium || 0),
+                });
+                setRenewAlert(null);
+                showToast("Policy renewed", "success");
+                await load();
+              } finally {
+                setSubmittingAction(false);
+              }
+            }}
+            className="space-y-3 text-xs"
+          >
+            <div>
+              <label className="block mb-1 text-[var(--muted-foreground)]">New Expiry Date</label>
+              <input
+                type="date"
+                required
+                value={renewExpiry}
+                onChange={(e) => setRenewExpiry(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block mb-1 text-[var(--muted-foreground)]">Premium Paid (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                inputMode="decimal"
+                required
+                value={renewPremium}
+                onChange={(e) => setRenewPremium(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 font-mono-num"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setRenewAlert(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={submittingAction}>
+                {submittingAction ? "Renewing..." : "Confirm Renewal"}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </AppShell>
   );
 }
