@@ -664,20 +664,20 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     if (inflight) {
       return (await inflight) as T;
     }
-    if (!staleIdbEntry && _ACTIVE_CACHE_USER_ID !== null) {
+  }
+
+  const reqEpoch = _API_CACHE_EPOCH;
+  const run = (async (): Promise<T> => {
+    if (ttlMs > 0 && !staleIdbEntry && _ACTIVE_CACHE_USER_ID !== null) {
       const idbHit = await idbGet(_ACTIVE_CACHE_USER_ID, path);
       if (idbHit) {
-        if (Date.now() - idbHit.savedAt < ttlMs) {
+        if (Date.now() - idbHit.savedAt < ttlMs && reqEpoch === _API_CACHE_EPOCH) {
           _setClientCache(path, idbHit.data, ttlMs - (Date.now() - idbHit.savedAt), idbHit.etag);
           return idbHit.data as T;
         }
         staleIdbEntry = idbHit;
       }
     }
-  }
-
-  const reqEpoch = _API_CACHE_EPOCH;
-  const run = (async (): Promise<T> => {
     const isForm = typeof FormData !== "undefined" && init?.body instanceof FormData;
     const extraHeaders: Record<string, string> = {};
     if (ttlMs > 0 && staleIdbEntry?.etag) {

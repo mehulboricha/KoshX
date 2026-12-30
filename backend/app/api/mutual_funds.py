@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_holder_owned, get_current_user
 from app.database import get_db
-from app.models import User
+from app.models import Asset, User
 from app.services.portfolio import (
     compute_ltcg_harvesting,
     compute_mf_deep_dive,
     compute_mf_holdings_with_groups,
 )
-from app.services.response_cache import get_or_compute_cached, serve_cached_json
+from app.services.response_cache import serve_cached_json
 
 router = APIRouter(prefix="/mutual-funds", tags=["mutual-funds"])
 
@@ -77,15 +78,20 @@ async def get_ltcg_harvesting(
 
 @router.get("/{asset_id}/deep-dive")
 async def get_mf_deep_dive(
+    request: Request,
     asset_id: int,
     holder_id: int | None = Query(default=None),
     benchmark: str = Query(default="^NSEI"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict:
+) -> Response:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    data = await get_or_compute_cached(
+    exists_id = (await db.execute(select(Asset.id).where(Asset.id == asset_id))).scalar_one_or_none()
+    if exists_id is None:
+        raise HTTPException(status_code=404, detail="Mutual fund asset not found")
+    return await serve_cached_json(
+        request,
         db,
         namespace="mf_deep_dive",
         user_id=current_user.id,
@@ -97,8 +103,5 @@ async def get_mf_deep_dive(
             benchmark_symbol=benchmark,
             user_id=current_user.id,
         ),
-        persist=False,
+        persist=True,
     )
-    if not data:
-        raise HTTPException(status_code=404, detail="Mutual fund asset not found")
-    return data

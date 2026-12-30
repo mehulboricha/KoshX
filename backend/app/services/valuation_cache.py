@@ -32,9 +32,15 @@ from app.models import (
     PpfEpfLedger,
     Transaction,
 )
-from app.services.cpu_pool import run_cpu_chunks
+from app.services.cpu_pool import run_cpu_chunks, run_cpu_task
 from app.services.defaults import DEFAULT_INDIA_CPI_BY_FY
-from app.services.portfolio import _get_asset_price_locf, _get_ibja_999_series, _load_price_series_map
+from app.services.portfolio import (
+    _get_asset_price_locf,
+    _get_ibja_999_series,
+    _load_price_series_map,
+    snap_orm_list,
+    snap_orm_tuples,
+)
 
 
 async def invalidate_valuation_cache(
@@ -340,6 +346,29 @@ async def compute_pan_timeline(
             .order_by(Transaction.date, Transaction.id)
         )
     ).scalars().all()
+
+    if len(rows) >= 50:
+        scache: dict[Any, Any] = {}
+        return await run_cpu_task(
+            _compute_pan_timeline_sync,
+            as_of=as_of,
+            start_date=start_date,
+            timeframe=timeframe,
+            holders=snap_orm_list(list(holders), scache),
+            rows=[tuple(r) for r in rows],
+            bank_accts=snap_orm_list(list(bank_accts), scache),
+            manual_balances=snap_orm_list(list(manual_balances), scache),
+            fds=snap_orm_list(list(fds), scache),
+            ppfs=snap_orm_list(list(ppfs), scache),
+            ppf_entries=snap_orm_list(list(ppf_entries), scache),
+            loans=snap_orm_list(list(loans), scache),
+            rate_changes=snap_orm_list(list(rate_changes), scache),
+            prepays=snap_orm_list(list(prepays), scache),
+            nps_contribs=snap_orm_list(list(nps_contribs), scache),
+            nps_vals=snap_orm_list(list(nps_vals), scache),
+            nps_simple_by_holder=nps_simple_by_holder,
+            all_tx=snap_orm_list(list(all_tx), scache),
+        )
 
     return await asyncio.to_thread(
         _compute_pan_timeline_sync,
@@ -687,6 +716,31 @@ async def compute_fy_end_snapshots(db: AsyncSession, user_id: int | None = None)
     asset_ids = {a.id for _, a in tx_rows} | bench_ids
     price_map = await _load_price_series_map(db, asset_ids)
     ibja_series = await _get_ibja_999_series(db)
+    if len(tx_rows) >= 12:
+        scache: dict[Any, Any] = {}
+        return await run_cpu_task(
+            _compute_fy_end_snapshots_sync,
+            as_of=as_of,
+            holders=snap_orm_list(list(holders), scache),
+            tx_rows=snap_orm_tuples(list(tx_rows), scache),
+            bank_accts=snap_orm_list(list(bank_accts), scache),
+            manual_balances=snap_orm_list(list(manual_balances), scache),
+            fds=snap_orm_list(list(fds), scache),
+            ppfs=snap_orm_list(list(ppfs), scache),
+            ppf_entries=snap_orm_list(list(ppf_entries), scache),
+            loans=snap_orm_list(list(loans), scache),
+            rate_changes=snap_orm_list(list(rate_changes), scache),
+            prepays=snap_orm_list(list(prepays), scache),
+            nps_contribs=snap_orm_list(list(nps_contribs), scache),
+            nps_vals=snap_orm_list(list(nps_vals), scache),
+            nps_simple_by_holder=nps_simple_by_holder,
+            fys=fys,
+            bench_by_sym=bench_by_sym,
+            cpi_map=cpi_map,
+            price_map=price_map,
+            ibja_series=ibja_series,
+        )
+
     return await asyncio.to_thread(
         _compute_fy_end_snapshots_sync,
         as_of=as_of,

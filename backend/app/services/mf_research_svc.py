@@ -1159,19 +1159,25 @@ async def compare_schemes_service(
         return {"error": "Could not load NAV history for at least 2 selected schemes"}
 
     bench = await _get_benchmark_series(db, "^NSEI")
-    profiles: list[dict[str, Any]] = []
-
-    for row in rows:
-        s = series_map[row.scheme_code]
-        st = analyze_scheme_quant(
-            s,
-            bench,
-            expense_ratio=row.expense_ratio,
-            broad_category=row.broad_category,
-            is_direct=(row.plan == "DIRECT"),
+    stats_list = await asyncio.gather(
+        *(
+            run_cpu_task(
+                analyze_scheme_quant,
+                series_map[row.scheme_code],
+                bench,
+                expense_ratio=row.expense_ratio,
+                broad_category=row.broad_category,
+                is_direct=(row.plan == "DIRECT"),
+            )
+            for row in rows
         )
+    )
+    profiles: list[dict[str, Any]] = []
+    now_iso = datetime.now(UTC).isoformat()
+
+    for row, st in zip(rows, stats_list, strict=True):
         row.quant_score = st.quant_score["total"]
-        row.details_json = {**(row.details_json or {}), "quant_computed_at": datetime.now(UTC).isoformat()}
+        row.details_json = {**(row.details_json or {}), "quant_computed_at": now_iso}
         profiles.append({
             **_serialize_catalog_row(row),
             "trailing_returns": st.trailing_returns,

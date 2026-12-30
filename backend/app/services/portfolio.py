@@ -87,6 +87,28 @@ def _snap_asset(a: Asset) -> SimpleNamespace:
     )
 
 
+def snap_orm_obj(obj: Any, cache: dict[tuple[type, int], SimpleNamespace] | None = None) -> SimpleNamespace:
+    """Convert an in-memory SQLAlchemy ORM model into a picklable SimpleNamespace."""
+    obj_id = getattr(obj, "id", None)
+    if cache is not None and obj_id is not None:
+        ckey = (type(obj), int(obj_id))
+        hit = cache.get(ckey)
+        if hit is not None:
+            return hit
+        snap = SimpleNamespace(**{k: v for k, v in obj.__dict__.items() if not k.startswith("_")})
+        cache[ckey] = snap
+        return snap
+    return SimpleNamespace(**{k: v for k, v in obj.__dict__.items() if not k.startswith("_")})
+
+
+def snap_orm_list(items: list[Any], cache: dict[tuple[type, int], SimpleNamespace] | None = None) -> list[SimpleNamespace]:
+    return [snap_orm_obj(item, cache) for item in items]
+
+
+def snap_orm_tuples(rows: list[Any], cache: dict[tuple[type, int], SimpleNamespace] | None = None) -> list[tuple[Any, ...]]:
+    return [tuple(snap_orm_obj(col, cache) if hasattr(col, "__dict__") and "_sa_instance_state" in col.__dict__ else col for col in row) for row in rows]
+
+
 def _timeframe_cutoff(as_of: date, timeframe: str) -> date | None:
     tf = (timeframe or "ALL").upper()
     if tf == "1M":
@@ -1271,6 +1293,16 @@ async def compute_gold_summary(
     asset_ids = {asset.id for _, asset, _ in rows}
     price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
+    if len(rows) >= 12:
+        scache: dict[tuple[type, int], SimpleNamespace] = {}
+        return await run_cpu_task(
+            _compute_gold_summary_sync,
+            as_of=as_of,
+            timeframe=timeframe,
+            rows=snap_orm_tuples(rows, scache),
+            price_map=price_map,
+            ibja_series=ibja_series,
+        )
     return await asyncio.to_thread(
         _compute_gold_summary_sync,
         as_of=as_of,
@@ -1816,6 +1848,37 @@ async def compute_dashboard_summary(
         ),
         Decimal("0"),
     ) / Decimal("12")
+
+    if len(all_tx) >= 20:
+        scache: dict[tuple[type, int], SimpleNamespace] = {}
+        return await run_cpu_task(
+            _compute_dashboard_summary_sync,
+            as_of=as_of,
+            holder_id=holder_id,
+            holders=snap_orm_list(list(holders), scache),
+            all_tx=snap_orm_tuples(list(all_tx), scache),
+            holder_buckets=dict(holder_buckets),
+            price_map=price_map,
+            ibja_series=ibja_series,
+            target_alloc=target_alloc,
+            nps_split=nps_split,
+            monthly_insurance_burn=monthly_ins_burn,
+            bank_accounts=snap_orm_list(list(bank_accounts), scache),
+            manual_balances=snap_orm_list(list(manual_balances), scache),
+            latest_bank_bal=latest_bank_bal,
+            fds=snap_orm_list(list(fds), scache),
+            ppfs=snap_orm_list(list(ppfs), scache),
+            ppf_entries=snap_orm_list(list(ppf_entries), scache),
+            ppf_bal_by_acct=ppf_bal_by_acct,
+            nps_contribs=snap_orm_list(list(nps_contribs), scache),
+            nps_vals=snap_orm_list(list(nps_vals), scache),
+            nps_simple_by_holder=nps_simple_by_holder,
+            loans=snap_orm_list(list(loans), scache),
+            rate_changes=snap_orm_list(list(rate_changes), scache),
+            prepays=snap_orm_list(list(prepays), scache),
+            liquid_only=liquid_only,
+            timeframe=timeframe,
+        )
 
     return await asyncio.to_thread(
         _compute_dashboard_summary_sync,

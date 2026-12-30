@@ -3,9 +3,9 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import case, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import assert_holder_owned, get_current_user, require_admin
@@ -30,7 +30,7 @@ from app.services.mf_research_svc import (
     sync_mf_research_catalog,
 )
 from app.services.portfolio import _load_price_series_map
-from app.services.response_cache import get_or_compute_cached, invalidate_response_cache
+from app.services.response_cache import get_or_compute_cached, invalidate_response_cache, serve_cached_json
 
 router = APIRouter(prefix="/mf-research", tags=["mf-research"])
 
@@ -313,13 +313,19 @@ async def list_screener_schemes(
         held_only=held_only,
         holder_id=holder_id,
         exclude_closed_segregated=exclude_closed_segregated,
-        columns=(MfCatalog.id,),
+        columns=(MfCatalog.id, MfCatalog.quant_score),
     )
-    total = int((await db.execute(select(func.count()).select_from(count_stmt.subquery()))).scalar() or 0)
-    scored_count = int(
-        (await db.execute(select(func.count()).select_from(count_stmt.where(MfCatalog.quant_score.is_not(None)).subquery()))).scalar()
-        or 0
-    )
+    count_subq = count_stmt.subquery()
+    total_row = (
+        await db.execute(
+            select(
+                func.count(),
+                func.coalesce(func.sum(case((count_subq.c.quant_score.is_not(None), 1), else_=0)), 0),
+            ).select_from(count_subq)
+        )
+    ).one()
+    total = int(total_row[0] or 0)
+    scored_count = int(total_row[1] or 0)
 
     sort_col_map = {
         "return_1y": MfCatalog.return_1y,
@@ -536,52 +542,64 @@ async def compare_schemes(
 
 @router.get("/portfolio-overlap")
 async def get_held_portfolio_overlap(
+    request: Request,
     holder_id: int | None = Query(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-) -> dict[str, Any]:
+) -> Response:
     if holder_id is not None:
         await assert_holder_owned(db, holder_id, current_user.id)
-    held_assets = await get_current_held_mf_assets(db, current_user.id, holder_id=holder_id)
-    if len(held_assets) < 2:
-        return {"schemes": [], "correlation": {"keys": [], "matrix": []}, "stock_overlap_matrix": []}
 
-    pmap = await _load_price_series_map(db, {a.id for a in held_assets})
-    series_by_code: dict[str, Any] = {}
-    schemes: list[dict[str, Any]] = []
-    for a in held_assets[:10]:
-        s = pmap.get(a.id)
-        if s and s.dates:
-            series_by_code[a.symbol_or_amfi_code] = s
-            schemes.append({"scheme_code": a.symbol_or_amfi_code, "scheme_name": a.name})
+    async def _compute() -> dict[str, Any]:
+        held_assets = await get_current_held_mf_assets(db, current_user.id, holder_id=holder_id)
+        if len(held_assets) < 2:
+            return {"schemes": [], "correlation": {"keys": [], "matrix": []}, "stock_overlap_matrix": []}
 
-    corr = compute_correlation_matrix(series_by_code)
-    cats = {
-        c.scheme_code: c
-        for c in (
-            await db.execute(
-                select(MfCatalog).where(MfCatalog.scheme_code.in_([s["scheme_code"] for s in schemes]))
-            )
-        ).scalars().all()
-    }
-    ov_mat: list[list[float | None]] = []
-    for s1 in schemes:
-        row_ov: list[float | None] = []
-        c1 = cats.get(s1["scheme_code"])
-        h1 = (c1.holdings_json or {}).get("holdings") or [] if c1 else []
-        for s2 in schemes:
-            if s1["scheme_code"] == s2["scheme_code"]:
-                row_ov.append(100.0 if h1 else None)
-                continue
-            c2 = cats.get(s2["scheme_code"])
-            h2 = (c2.holdings_json or {}).get("holdings") or [] if c2 else []
-            if h1 and h2:
-                row_ov.append(compute_stock_overlap(h1, h2)["overlap_pct"])
-            else:
-                row_ov.append(None)
-        ov_mat.append(row_ov)
+        pmap = await _load_price_series_map(db, {a.id for a in held_assets})
+        series_by_code: dict[str, Any] = {}
+        schemes: list[dict[str, Any]] = []
+        for a in held_assets[:10]:
+            s = pmap.get(a.id)
+            if s and s.dates:
+                series_by_code[a.symbol_or_amfi_code] = s
+                schemes.append({"scheme_code": a.symbol_or_amfi_code, "scheme_name": a.name})
 
-    return {"schemes": schemes, "correlation": corr, "stock_overlap_matrix": ov_mat}
+        corr = compute_correlation_matrix(series_by_code)
+        cats = {
+            c.scheme_code: c
+            for c in (
+                await db.execute(
+                    select(MfCatalog).where(MfCatalog.scheme_code.in_([s["scheme_code"] for s in schemes]))
+                )
+            ).scalars().all()
+        }
+        ov_mat: list[list[float | None]] = []
+        for s1 in schemes:
+            row_ov: list[float | None] = []
+            c1 = cats.get(s1["scheme_code"])
+            h1 = (c1.holdings_json or {}).get("holdings") or [] if c1 else []
+            for s2 in schemes:
+                if s1["scheme_code"] == s2["scheme_code"]:
+                    row_ov.append(100.0 if h1 else None)
+                    continue
+                c2 = cats.get(s2["scheme_code"])
+                h2 = (c2.holdings_json or {}).get("holdings") or [] if c2 else []
+                if h1 and h2:
+                    row_ov.append(compute_stock_overlap(h1, h2)["overlap_pct"])
+                else:
+                    row_ov.append(None)
+            ov_mat.append(row_ov)
+
+        return {"schemes": schemes, "correlation": corr, "stock_overlap_matrix": ov_mat}
+
+    return await serve_cached_json(
+        request,
+        db,
+        namespace="mf_portfolio_overlap",
+        user_id=current_user.id,
+        params={"holder_id": holder_id},
+        compute_fn=_compute,
+    )
 
 
 @router.post("/watchlist/{scheme_code}")

@@ -87,6 +87,8 @@ function loadOrReloadTls() {
       httpsServer = https.createServer({ key, cert }, (req, res) => {
         proxyToNext(req, res, "https");
       });
+      httpsServer.keepAliveTimeout = 65_000;
+      httpsServer.headersTimeout = 66_000;
       httpsServer.listen(HTTPS_PORT, "0.0.0.0", () => {
         console.log(`KoshX HTTPS listener ready on https://0.0.0.0:${HTTPS_PORT}`);
       });
@@ -130,6 +132,8 @@ const httpServer = http.createServer((req, res) => {
   }
   proxyToNext(req, res, "http");
 });
+httpServer.keepAliveTimeout = 65_000;
+httpServer.headersTimeout = 66_000;
 
 httpServer.listen(HTTP_PORT, "0.0.0.0", () => {
   console.log(`KoshX HTTP listener ready on http://0.0.0.0:${HTTP_PORT}`);
