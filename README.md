@@ -124,11 +124,11 @@ Built with **FastAPI + SQLAlchemy 2.0 (async) + SQLite (WAL mode)** on the backe
 - **Income Tax Calculator & Ledger:** Auto-aggregates Capital Gains, IDCW, SGB interest, and FD interest alongside manual inputs (Salary, Pension, Rental with 30% Std Deduction & Sec 24b, Savings Interest with auto `80TTA/80TTB`, Old Regime deductions, brought-forward losses) for side-by-side **Old vs. New Regime** comparisons, **Advance Tax Milestone Tracking** (`15% / 45% / 75% / 100%`), and a **Taxes Paid Ledger** (`TDS / TCS / Advance / Self-Assessment`).
 - **Nominee Registry:** Cross-asset audit highlighting missing nominations across bank accounts, folios, FDs, PPF/EPF, and SGBs with active/exited filtering and inline editing.
 
-### 8. Multi-User Security, 2FA & Administration (`/users`, `/settings`, `/login`)
+### 8. Multi-User Security, 2FA & Administration (`/manage`, `/settings`, `/login`)
 - **Cookie-Session Auth & Role Access:** Secure `PBKDF2-SHA256` password hashing (`600,000` iterations), HttpOnly signed session cookies, login IP/account rate limiting, and full user data isolation across holders, assets ledger, goals, and exports.
 - **Google Authenticator (TOTP 2FA):** Per-user QR provisioning, single-use recovery backup codes, and Admin 2FA reset.
-- **Admin Console (`/users`):** Create/edit/enable/disable users, **Impersonate** any user without their password/2FA to inspect their view, and review an immutable **Audit Log** of sign-ins, 2FA events, impersonations, exports, and backups.
-- **Shared Market Price Sync, Configurable Gzipped Backups & Storage Diagnostics:** Background APScheduler nightly sync (`23:00 IST`) + shared market price cache with 30-minute multi-user cooldown across `mfapi.in`, AMFI, Yahoo Finance, and IBJA 999. Configurable automated SQLite `.db.gz` backups (Daily / Weekly / Every N Hours, default `23:15 IST`, with automatic `PRAGMA integrity_check` verification, 90-day `audit_logs`/`sync_logs` pruning, and on-demand `Run Backup Now` / `Verify Latest`), Admin Storage Diagnostics (`Optimize & Trim Cache`), per-user JSON export/import/delete (`/api/system/export/my-data`), and full Admin JSON/SQLite backup & restore.
+- **Admin Console (`/manage`):** Unified admin workspace (`/users` redirects to `/manage?tab=users`) to create/edit/enable/disable users, **Impersonate** any user without their password/2FA to inspect their view, configure **Audit & Sync Log Retention** (`30/90/180/365` days or Keep Forever), manage **SQLite/JSON Backups**, generate **2-Tier Local PKI HTTPS Certs** & toggle **HTTPS-Only**, and monitor **Price Sync Logs**.
+- **Shared Market Price Sync, Configurable Gzipped Backups & Storage Diagnostics:** Background APScheduler nightly sync (`23:00 IST`) + shared market price cache with 30-minute multi-user cooldown across `mfapi.in`, AMFI, Yahoo Finance, and IBJA 999. Configurable automated SQLite `.db.gz` backups (Daily / Weekly / Every N Hours, default `23:15 IST`, with automatic `PRAGMA integrity_check` verification, independent `00:15 IST` configurable `audit_logs`/`sync_logs` pruning, and on-demand `Run Backup Now` / `Verify Latest`), Admin Storage Diagnostics (`Optimize & Trim Cache`), per-user JSON export/import/delete (`/api/system/export/my-data`), and full Admin JSON/SQLite backup & restore.
 - **Quick Navigation (`⌘K` / `Ctrl+K`):** Global Command Palette for instant keyboard navigation across all wealth, tax, calculator, card, and vehicle pages.
 
 ### 9. Credit Cards ("Cards" — `/credit-cards`), Vehicles ("Garage" — `/vehicles`) & Insurance Vault (`/insurance`)
@@ -248,7 +248,7 @@ All backend settings use the `KOSHX_` prefix (see [`.env.example`](.env.example)
 Automated CI runs on every push/PR to `main` via `.github/workflows/docker-ghcr.yml`, and publishes multi-arch (`linux/amd64`, `linux/arm64`) `:latest` images to GHCR on `main`:
 
 ```bash
-# Backend static checks + full pytest suite inside Docker (86 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles & Predictive Service, Insurance Vault, Alerts Center, WAN Circuit Breaker, ETag Caching, Multi-User Auth, Split DB Migration, Backup Integrity)
+# Backend static checks + full pytest suite inside Docker (90 tests covering XIRR, FIFO, LTCG, LOCF, CAS, MF Quant Lab, Tax, Recurring Incomes, Credit Cards, Vehicles & Predictive Service, Insurance Vault, Alerts Center, WAN Circuit Breaker, ETag Caching, Multi-User Auth, Split DB Migration, Backup Integrity, HTTPS PKI)
 docker build --target test -t koshx-backend-test ./backend && docker run --rm koshx-backend-test sh -c "ruff check app tests && pytest -v"
 
 # Frontend formatting/calculator tests (13 tests), TypeScript check, and Next.js production build inside Docker
@@ -271,10 +271,10 @@ koshx/
 │   │   ├── models/           # SQLAlchemy 2.0 async models
 │   │   ├── services/         # CAS parser, Price Sync engine, Connectivity circuit breaker, MF Research, Valuation Cache, Response Cache (ETag/singleflight), Tax Center, Auth, Demo Seed
 │   │   └── main.py           # App lifespan, scheduler (APScheduler IST), auth guard middleware
-│   └── tests/                # Pytest suite (86 unit + integration tests)
+│   └── tests/                # Pytest suite (90 unit + integration tests)
 ├── frontend/
 │   └── src/
-│       ├── app/              # Next.js App Router pages (Dashboard, Alerts, MFs, MF Research Lab, Gold, NPS, FDs, Loans, Cards, Garage, Insurance, Tax, Calculators, Users)
+│       ├── app/              # Next.js App Router pages (Dashboard, Alerts, MFs, MF Research Lab, Gold, NPS, FDs, Loans, Cards, Garage, Insurance, Tax, Calculators, Settings, Manage)
 │       ├── components/       # AppShell, Apache ECharts wrappers, Auth & Filter contexts, PwaRegister, UI primitives
 │       ├── lib/              # Indian INR/FY formatters, Calculator & XIRR math, User Prefs, IndexedDB cache, URL state, typed API client
 │       └── middleware.ts     # Runtime /api/* proxy to KOSHX_BACKEND_URL (bridge + host-network compatible)
