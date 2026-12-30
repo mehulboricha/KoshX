@@ -31,6 +31,6 @@ FROM base AS runtime
 LABEL org.opencontainers.image.source="https://github.com/mehulboricha/KoshX" \
       org.opencontainers.image.description="KoshX Backend API — Self-hosted Indian Family Wealth, Investment & Tax OS" \
       org.opencontainers.image.licenses="MIT"
-EXPOSE 8002
+EXPOSE 8003
 
-CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8002 --workers 1 --no-access-log"]
+CMD ["sh", "-c", "python -m app.services.tls_certs --ensure-default && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8003 --ssl-keyfile /data/config/certs/server.key --ssl-certfile /data/config/certs/server.crt --workers 1 --no-access-log"]

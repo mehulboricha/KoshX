@@ -41,6 +41,7 @@ const STATIC_PAGES: QuickTarget[] = [
   { id: "p-mng", label: "Manage", sublabel: "Admin: Users, Backups & Sync Logs", href: "/manage", kind: "page", adminOnly: true },
   { id: "p-mng-u", label: "Manage → Users & Access", sublabel: "Create Users, Impersonate & Audit Log", href: "/manage?tab=users", kind: "page", adminOnly: true },
   { id: "p-mng-b", label: "Manage → Backups & Storage", sublabel: "SQLite/JSON Backups & Schedule", href: "/manage?tab=backups", kind: "page", adminOnly: true },
+  { id: "p-mng-h", label: "Manage → HTTPS / TLS", sublabel: "Local Root CA, SAN URLs & HTTPS-Only", href: "/manage?tab=https", kind: "page", adminOnly: true },
   { id: "p-mng-s", label: "Manage → Sync & System", sublabel: "Price Sync Engine Logs & Trigger", href: "/manage?tab=system", kind: "page", adminOnly: true },
 ];
 

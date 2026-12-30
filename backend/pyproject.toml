@@ -21,6 +21,7 @@ dependencies = [
     "pyotp>=2.9.0",
     "segno>=1.6.1",
     "orjson>=3.10.0",
+    "cryptography>=43.0.0",
 ]
 
 [project.optional-dependencies]

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { KeyRound, Lock, Mail, Smartphone } from "lucide-react";
 import { useAuth } from "@/components/auth-context";
+import { HttpsCertCard } from "@/components/https-cert-card";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { loginWithPassword, setupFirstAdmin, verifyLogin2fa } from "@/lib/api";
@@ -222,6 +223,9 @@ export default function LoginPage() {
           )}
         </CardContent>
       </Card>
+      <div className="w-full max-w-md">
+        <HttpsCertCard compact />
+      </div>
     </div>
   );
 }

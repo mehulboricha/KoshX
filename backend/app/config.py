@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     cors_origins: list[str] = [
         "http://localhost:8001",
         "http://127.0.0.1:8001",
+        "https://localhost:8002",
+        "https://127.0.0.1:8002",
     ]
     enable_scheduler: bool = True
     sync_cooldown_minutes: int = 30

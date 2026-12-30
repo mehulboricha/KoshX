@@ -2,16 +2,17 @@
 
 import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Activity, DatabaseBackup, ShieldAlert, SlidersHorizontal, Users } from "lucide-react";
+import { Activity, DatabaseBackup, ShieldAlert, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
 import { useAuth } from "@/components/auth-context";
 import { AppShell } from "@/components/layout/app-shell";
 import { BackupsTab } from "@/components/manage/backups-tab";
+import { HttpsTab } from "@/components/manage/https-tab";
 import { SystemTab } from "@/components/manage/system-tab";
 import { UsersTab } from "@/components/manage/users-tab";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 
-type ManageTabKey = "users" | "backups" | "system";
+type ManageTabKey = "users" | "backups" | "https" | "system";
 
 function ManageContent() {
   const { user } = useAuth();
@@ -19,7 +20,7 @@ function ManageContent() {
   const searchParams = useSearchParams();
   const rawTab = searchParams.get("tab");
   const activeTab: ManageTabKey =
-    rawTab === "backups" || rawTab === "system" ? rawTab : "users";
+    rawTab === "backups" || rawTab === "https" || rawTab === "system" ? rawTab : "users";
 
   const [msg, setMsg] = React.useState<string | null>(null);
   const [errMsg, setErrMsg] = React.useState<string | null>(null);
@@ -46,6 +47,7 @@ function ManageContent() {
   const tabs: { key: ManageTabKey; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { key: "users", label: "Users & Access", icon: Users },
     { key: "backups", label: "Backups & Storage", icon: DatabaseBackup },
+    { key: "https", label: "HTTPS / TLS", icon: ShieldCheck },
     { key: "system", label: "Sync & System", icon: Activity },
   ];
 
@@ -91,6 +93,7 @@ function ManageContent() {
 
         {activeTab === "users" && <UsersTab onMessage={setMsg} onError={setErrMsg} />}
         {activeTab === "backups" && <BackupsTab onMessage={setMsg} onError={setErrMsg} />}
+        {activeTab === "https" && <HttpsTab onMessage={setMsg} onError={setErrMsg} />}
         {activeTab === "system" && <SystemTab onMessage={setMsg} onError={setErrMsg} />}
       </div>
     </AppShell>

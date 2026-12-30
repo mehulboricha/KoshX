@@ -1875,3 +1875,117 @@ async def get_system_bootstrap(
         "preferences": prefs,
         "connectivity": connectivity,
     }
+
+
+TLS_CERT_CONFIG_KEY = "tls_cert_config"
+
+
+class HttpsGenerateRequest(BaseModel):
+    urls: str = Field(default="", max_length=2000)
+
+
+class HttpsSettingsRequest(BaseModel):
+    https_only: bool = False
+
+
+@router.get("/https/status")
+async def get_https_status(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from app.api.deps import resolve_session_users
+    from app.services.tls_certs import get_tls_status
+
+    status = await asyncio.to_thread(get_tls_status)
+    row = await db.get(AppSetting, TLS_CERT_CONFIG_KEY)
+    cfg = dict(row.value_json or {}) if row and isinstance(row.value_json, dict) else {}
+    https_only = bool(cfg.get("https_only", status["https_only"]))
+    user, _ = await resolve_session_users(request, db)
+    is_admin = bool(user and user.role == "ADMIN")
+    return {
+        **status,
+        "https_only": https_only,
+        "urls_input": str(cfg.get("urls_input", "")) if is_admin else None,
+    }
+
+
+@router.get("/https/ca-cert")
+async def download_https_ca_cert() -> FileResponse:
+    from app.services.tls_certs import ROOT_CA_CERT_NAME, ensure_root_ca, get_certs_dir
+
+    await asyncio.to_thread(ensure_root_ca)
+    ca_path = get_certs_dir() / ROOT_CA_CERT_NAME
+    if not ca_path.exists():
+        raise HTTPException(status_code=404, detail="Root CA certificate not found.")
+    return FileResponse(
+        path=str(ca_path),
+        media_type="application/x-x509-ca-cert",
+        filename=ROOT_CA_CERT_NAME,
+    )
+
+
+@router.post("/https/generate")
+async def generate_https_certificate(
+    payload: HttpsGenerateRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.tls_certs import generate_server_cert
+
+    status = await asyncio.to_thread(generate_server_cert, payload.urls)
+    row = await db.get(AppSetting, TLS_CERT_CONFIG_KEY)
+    cfg = dict(row.value_json or {}) if row and isinstance(row.value_json, dict) else {}
+    cfg["urls_input"] = payload.urls.strip()
+    if row:
+        row.value_json = cfg
+    else:
+        db.add(AppSetting(key=TLS_CERT_CONFIG_KEY, value_json=cfg))
+    await record_audit_log(
+        db,
+        "ADMIN_GENERATE_HTTPS_CERT",
+        actor=admin,
+        request=request,
+        details=f"Generated HTTPS cert with SANs: {', '.join(status['sans'][:10])}",
+    )
+    await db.commit()
+    return {
+        **status,
+        "https_only": bool(cfg.get("https_only", status["https_only"])),
+        "urls_input": cfg["urls_input"],
+    }
+
+
+@router.put("/https/settings")
+async def update_https_settings(
+    payload: HttpsSettingsRequest,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    from app.services.tls_certs import ensure_default_certs, get_tls_status, sync_https_only_flag
+
+    if payload.https_only:
+        await asyncio.to_thread(ensure_default_certs)
+    await asyncio.to_thread(sync_https_only_flag, payload.https_only)
+    row = await db.get(AppSetting, TLS_CERT_CONFIG_KEY)
+    cfg = dict(row.value_json or {}) if row and isinstance(row.value_json, dict) else {}
+    cfg["https_only"] = bool(payload.https_only)
+    if row:
+        row.value_json = cfg
+    else:
+        db.add(AppSetting(key=TLS_CERT_CONFIG_KEY, value_json=cfg))
+    await record_audit_log(
+        db,
+        "ADMIN_UPDATE_HTTPS_SETTINGS",
+        actor=admin,
+        request=request,
+        details=f"Updated HTTPS-Only mode: enabled={bool(payload.https_only)}",
+    )
+    await db.commit()
+    status = await asyncio.to_thread(get_tls_status)
+    return {
+        **status,
+        "https_only": bool(payload.https_only),
+        "urls_input": str(cfg.get("urls_input", "")),
+    }

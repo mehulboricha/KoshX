@@ -140,18 +140,18 @@ jobs:
             mkdir -p "$TMP_DIR/config" "$TMP_DIR/cache"
             chmod -R 777 "$TMP_DIR"
             trap 'docker rm -f koshx-smoke-backend >/dev/null 2>&1 || true; rm -rf "$TMP_DIR"' EXIT
-            docker run -d --name koshx-smoke-backend -p 18002:8002 \
+            docker run -d --name koshx-smoke-backend -p 18003:8003 \
               -v "$TMP_DIR/config:/data/config" \
               -v "$TMP_DIR/cache:/data/cache" \
               -e KOSHX_ENABLE_SCHEDULER=false \
               "koshx-backend:verify-${{ matrix.arch }}"
             for i in $(seq 1 30); do
-              if curl -fsS http://127.0.0.1:18002/api/health >/dev/null 2>&1; then
+              if curl -fsSk https://127.0.0.1:18003/api/health >/dev/null 2>&1; then
                 break
               fi
               sleep 1
             done
-            curl -fsS http://127.0.0.1:18002/api/health
+            curl -fsSk https://127.0.0.1:18003/api/health
             echo ""
             LOGS=$(docker logs koshx-smoke-backend 2>&1)
             echo "$LOGS"
@@ -162,7 +162,7 @@ jobs:
           else
             trap 'docker rm -f koshx-smoke-frontend >/dev/null 2>&1 || true' EXIT
             docker run -d --name koshx-smoke-frontend -p 18001:8001 \
-              -e KOSHX_BACKEND_URL=http://127.0.0.1:18002 \
+              -e KOSHX_BACKEND_URL=https://127.0.0.1:18003 \
               "koshx-frontend:verify-${{ matrix.arch }}"
             for i in $(seq 1 30); do
               if curl -fsS -o /dev/null http://127.0.0.1:18001/login 2>/dev/null; then

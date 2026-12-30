@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/auth-context";
 import { useGlobalFilters } from "@/components/filter-context";
+import { HttpsCertCard } from "@/components/https-cert-card";
 import { AppShell } from "@/components/layout/app-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -838,6 +839,8 @@ function SettingsContent() {
                 )}
               </CardContent>
             </Card>
+
+            <HttpsCertCard />
           </div>
         )}
 

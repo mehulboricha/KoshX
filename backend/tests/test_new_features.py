@@ -875,6 +875,49 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
             assert prune_30.status_code == 200
             assert prune_30.json()["audit_deleted"] >= 1
 
+            # Test HTTPS 2-tier PKI generation, SAN parsing, public CA download & HTTPS-Only flag
+            from app.services.tls_certs import parse_san_entries
+
+            parsed_sans = parse_san_entries("https://koshx.local:8002, 192.168.1.50, pi.tailnet.ts.net")
+            assert "koshx.local" in parsed_sans
+            assert "192.168.1.50" in parsed_sans
+            assert "pi.tailnet.ts.net" in parsed_sans
+            assert "localhost" in parsed_sans
+            assert "backend" in parsed_sans
+
+            gen_https = await client.post(
+                "/api/system/https/generate",
+                json={"urls": "https://koshx.local:8002, 192.168.1.50"},
+            )
+            assert gen_https.status_code == 200
+            gen_body = gen_https.json()
+            assert gen_body["configured"] is True
+            assert "koshx.local" in gen_body["sans"]
+            assert "192.168.1.50" in gen_body["sans"]
+            assert gen_body["ca_fingerprint_sha256"]
+
+            https_on = await client.put("/api/system/https/settings", json={"https_only": True})
+            assert https_on.status_code == 200
+            assert https_on.json()["https_only"] is True
+
+            https_off = await client.put("/api/system/https/settings", json={"https_only": False})
+            assert https_off.status_code == 200
+            assert https_off.json()["https_only"] is False
+
+            # Public endpoints (no auth needed for /ca-cert & /status)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as anon_client:
+                pub_status = await anon_client.get("/api/system/https/status")
+                assert pub_status.status_code == 200
+                assert pub_status.json()["configured"] is True
+                assert pub_status.json()["urls_input"] is None
+
+                ca_dl = await anon_client.get("/api/system/https/ca-cert")
+                assert ca_dl.status_code == 200
+                assert "BEGIN CERTIFICATE" in ca_dl.text
+
+                anon_gen = await anon_client.post("/api/system/https/generate", json={"urls": "evil.com"})
+                assert anon_gen.status_code == 401
+
             # Test AuthRateLimiter stale key cleanup
             import time
 

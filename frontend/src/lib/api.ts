@@ -3063,6 +3063,31 @@ export const pruneLogsNow = () =>
     { method: "POST" },
   );
 
+export interface HttpsStatusResponse {
+  configured: boolean;
+  https_only: boolean;
+  sans: string[];
+  leaf_expires_at: string | null;
+  ca_expires_at: string | null;
+  ca_fingerprint_sha256: string | null;
+  urls_input?: string | null;
+}
+
+export const fetchHttpsStatus = () =>
+  apiFetch<HttpsStatusResponse>("/system/https/status");
+
+export const generateHttpsCert = (urls: string) =>
+  apiFetch<HttpsStatusResponse>("/system/https/generate", {
+    method: "POST",
+    body: JSON.stringify({ urls }),
+  });
+
+export const updateHttpsSettings = (https_only: boolean) =>
+  apiFetch<HttpsStatusResponse>("/system/https/settings", {
+    method: "PUT",
+    body: JSON.stringify({ https_only }),
+  });
+
 export const deleteVehicleNote = (vehicleId: number, noteId: number) =>
   apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "DELETE" });
 
