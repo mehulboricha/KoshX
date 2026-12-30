@@ -67,7 +67,7 @@ async def run_cpu_chunks(
     if pool is None:
         return await asyncio.to_thread(fn, items, *extra_args)
 
-    workers = min(2, len(items))
+    workers = min(3, max(1, (os.cpu_count() or 2) - 1), len(items))
     mid = (len(items) + workers - 1) // workers
     chunks = [items[i : i + mid] for i in range(0, len(items), mid)]
     loop = asyncio.get_running_loop()

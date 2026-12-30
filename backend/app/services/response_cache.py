@@ -5,6 +5,7 @@ import base64
 import gzip
 import hashlib
 import logging
+import os
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -494,73 +495,97 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
             pref_tf = str(prefs.get("dashboard_timeframe") or "ALL").upper()
             pref_liq = bool(prefs.get("liquidOnly", False))
 
-            await get_or_compute_cached(
-                db,
-                namespace="dashboard_summary",
-                user_id=uid,
-                params={"holder_id": None, "liquid_only": pref_liq, "timeframe": pref_tf},
-                compute_fn=lambda uid=uid, pref_liq=pref_liq, pref_tf=pref_tf: compute_dashboard_summary(
-                    db, holder_id=None, liquid_only=pref_liq, timeframe=pref_tf, user_id=uid
-                ),
-            )
-            await asyncio.sleep(0)
-            if pref_tf != "ALL" or pref_liq:
-                await get_or_compute_cached(
-                    db,
-                    namespace="dashboard_summary",
-                    user_id=uid,
-                    params={"holder_id": None, "liquid_only": False, "timeframe": "ALL"},
-                    compute_fn=lambda uid=uid: compute_dashboard_summary(
-                        db, holder_id=None, liquid_only=False, timeframe="ALL", user_id=uid
+            heavy_specs: list[tuple[str, dict[str, Any], Callable[[AsyncSession], Awaitable[dict[str, Any]]]]] = [
+                (
+                    "dashboard_summary",
+                    {"holder_id": None, "liquid_only": pref_liq, "timeframe": pref_tf},
+                    lambda s, uid=uid, pref_liq=pref_liq, pref_tf=pref_tf: compute_dashboard_summary(
+                        s, holder_id=None, liquid_only=pref_liq, timeframe=pref_tf, user_id=uid
                     ),
-                )
-                await asyncio.sleep(0)
-            await get_or_compute_cached(
-                db,
-                namespace="pan_timeline",
-                user_id=uid,
-                params={"start_date": None, "end_date": None, "timeframe": "ALL"},
-                compute_fn=lambda uid=uid: compute_pan_timeline(
-                    db, start_date=None, end_date=None, timeframe="ALL", user_id=uid
                 ),
-            )
-            await asyncio.sleep(0)
-            await get_or_compute_cached(
-                db,
-                namespace="mf_holdings",
-                user_id=uid,
-                params={"holder_id": None, "include_exited": True, "include_equity": True, "timeframe": "ALL"},
-                compute_fn=lambda uid=uid: compute_mf_holdings_with_groups(
-                    db, holder_id=None, include_exited=True, include_equity=True, timeframe="ALL", user_id=uid
+            ]
+            if pref_tf != "ALL" or pref_liq:
+                heavy_specs.append((
+                    "dashboard_summary",
+                    {"holder_id": None, "liquid_only": False, "timeframe": "ALL"},
+                    lambda s, uid=uid: compute_dashboard_summary(
+                        s, holder_id=None, liquid_only=False, timeframe="ALL", user_id=uid
+                    ),
+                ))
+            heavy_specs.extend([
+                (
+                    "pan_timeline",
+                    {"start_date": None, "end_date": None, "timeframe": "ALL"},
+                    lambda s, uid=uid: compute_pan_timeline(
+                        s, start_date=None, end_date=None, timeframe="ALL", user_id=uid
+                    ),
                 ),
-            )
-            await asyncio.sleep(0)
-            await get_or_compute_cached(
-                db,
-                namespace="gold_summary",
-                user_id=uid,
-                params={"holder_id": None, "timeframe": "ALL"},
-                compute_fn=lambda uid=uid: compute_gold_summary(
-                    db, holder_id=None, timeframe="ALL", user_id=uid
+                (
+                    "mf_holdings",
+                    {"holder_id": None, "include_exited": True, "include_equity": True, "timeframe": "ALL"},
+                    lambda s, uid=uid: compute_mf_holdings_with_groups(
+                        s, holder_id=None, include_exited=True, include_equity=True, timeframe="ALL", user_id=uid
+                    ),
                 ),
+                (
+                    "gold_summary",
+                    {"holder_id": None, "timeframe": "ALL"},
+                    lambda s, uid=uid: compute_gold_summary(
+                        s, holder_id=None, timeframe="ALL", user_id=uid
+                    ),
+                ),
+                (
+                    "fy_snapshots",
+                    {},
+                    lambda s, uid=uid: compute_fy_end_snapshots(s, user_id=uid),
+                ),
+                (
+                    "ltcg_harvesting",
+                    {"holder_id": None},
+                    lambda s, uid=uid: compute_ltcg_harvesting(s, holder_id=None, user_id=uid),
+                ),
+            ])
+
+            from app.database import AsyncSessionLocal
+            from app.database import engine as main_engine
+
+            bind = db.get_bind()
+            is_main_sqlite = (
+                bind is not None
+                and bind.dialect.name == "sqlite"
+                and getattr(bind, "engine", bind) is main_engine.sync_engine
             )
-            await asyncio.sleep(0)
-            await get_or_compute_cached(
-                db,
-                namespace="fy_snapshots",
-                user_id=uid,
-                params={},
-                compute_fn=lambda uid=uid: compute_fy_end_snapshots(db, user_id=uid),
-            )
-            await asyncio.sleep(0)
-            await get_or_compute_cached(
-                db,
-                namespace="ltcg_harvesting",
-                user_id=uid,
-                params={"holder_id": None},
-                compute_fn=lambda uid=uid: compute_ltcg_harvesting(db, holder_id=None, user_id=uid),
-            )
-            await asyncio.sleep(0)
+            if is_main_sqlite and (os.cpu_count() or 1) >= 2:
+                sem = asyncio.Semaphore(min(3, max(2, (os.cpu_count() or 2) - 1)))
+
+                async def _warm_one(
+                    ns: str,
+                    prms: dict[str, Any],
+                    fn: Callable[[AsyncSession], Awaitable[dict[str, Any]]],
+                    target_uid: int = uid,
+                    target_sem: asyncio.Semaphore = sem,
+                ) -> None:
+                    async with target_sem:
+                        async with AsyncSessionLocal() as s_db:
+                            await get_or_compute_cached(
+                                s_db,
+                                namespace=ns,
+                                user_id=target_uid,
+                                params=prms,
+                                compute_fn=lambda: fn(s_db),
+                            )
+
+                await asyncio.gather(*(_warm_one(ns, prms, fn) for ns, prms, fn in heavy_specs))
+            else:
+                for ns, prms, fn in heavy_specs:
+                    await get_or_compute_cached(
+                        db,
+                        namespace=ns,
+                        user_id=uid,
+                        params=prms,
+                        compute_fn=lambda fn=fn: fn(db),
+                    )
+                    await asyncio.sleep(0)
             await get_or_compute_cached(
                 db,
                 namespace="wealth_loans",
