@@ -1,5 +1,8 @@
-const CACHE_NAME = "koshx-static-v6";
+const CACHE_NAME = "koshx-static-v7";
+const PAGE_CACHE_NAME = "koshx-pages-v1";
 const MAX_IMMUTABLE_ENTRIES = 160;
+const MAX_PAGE_ENTRIES = 25;
+const NAV_NETWORK_TIMEOUT_MS = 750;
 const STATIC_ASSETS = new Set([
   "/offline.html",
   "/manifest.json",
@@ -10,16 +13,19 @@ const STATIC_ASSETS = new Set([
   "/apple-touch-icon.png",
 ]);
 
-async function trimStaticCache(cache) {
+async function trimCache(cache, maxEntries) {
   const keys = await cache.keys();
-  if (keys.length <= MAX_IMMUTABLE_ENTRIES) return;
-  const excess = keys.length - MAX_IMMUTABLE_ENTRIES;
+  if (keys.length <= maxEntries) return;
+  const excess = keys.length - maxEntries;
   await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
 }
 
 self.addEventListener("message", (event) => {
-  if (event.data && event.data.type === "SKIP_WAITING") {
+  if (!event.data) return;
+  if (event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
+  } else if (event.data.type === "CLEAR_USER_CACHES") {
+    event.waitUntil(caches.delete(PAGE_CACHE_NAME).catch(() => undefined));
   }
 });
 
@@ -38,7 +44,9 @@ self.addEventListener("activate", (event) => {
         .keys()
         .then((keys) =>
           Promise.all(
-            keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)),
+            keys
+              .filter((key) => key !== CACHE_NAME && key !== PAGE_CACHE_NAME)
+              .map((key) => caches.delete(key)),
           ),
         ),
       self.registration.navigationPreload?.enable?.().catch(() => undefined),
@@ -55,17 +63,56 @@ self.addEventListener("fetch", (event) => {
   // Never cache financial/auth API responses or the Service Worker script itself
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
-  // Navigation requests: use navigationPreload if available, falling back to precached offline shell
+  // Navigation requests: fast NetworkFirst (750ms race) backed by bounded app-shell page cache
   if (request.mode === "navigate") {
+    if (url.pathname === "/login") {
+      event.respondWith(
+        (async () => {
+          try {
+            const preloaded = await event.preloadResponse;
+            if (preloaded) return preloaded;
+            return await fetch(request);
+          } catch {
+            const cache = await caches.open(CACHE_NAME);
+            return (await cache.match("/offline.html")) || Response.error();
+          }
+        })(),
+      );
+      return;
+    }
+
     event.respondWith(
       (async () => {
-        try {
+        const pageCache = await caches.open(PAGE_CACHE_NAME);
+        const cachedPage = await pageCache.match(request);
+
+        const networkPromise = (async () => {
           const preloaded = await event.preloadResponse;
-          if (preloaded) return preloaded;
-          return await fetch(request);
+          const resp = preloaded || (await fetch(request));
+          if (resp && resp.ok && resp.type === "basic" && !resp.redirected) {
+            void pageCache.put(request, resp.clone()).then(() => trimCache(pageCache, MAX_PAGE_ENTRIES));
+          }
+          return resp;
+        })();
+
+        if (cachedPage) {
+          try {
+            const winner = await Promise.race([
+              networkPromise,
+              new Promise((resolve) => setTimeout(() => resolve(null), NAV_NETWORK_TIMEOUT_MS)),
+            ]);
+            if (winner) return winner;
+            return cachedPage;
+          } catch {
+            return cachedPage;
+          }
+        }
+
+        try {
+          return await networkPromise;
         } catch {
-          const cache = await caches.open(CACHE_NAME);
-          return (await cache.match("/offline.html")) || Response.error();
+          const staticCache = await caches.open(CACHE_NAME);
+          return (await staticCache.match("/offline.html")) || Response.error();
         }
       })(),
     );
@@ -106,7 +153,7 @@ self.addEventListener("fetch", (event) => {
               const copy = response.clone();
               caches.open(CACHE_NAME).then(async (cache) => {
                 await cache.put(request, copy);
-                await trimStaticCache(cache);
+                await trimCache(cache, MAX_IMMUTABLE_ENTRIES);
               });
             }
             return response;

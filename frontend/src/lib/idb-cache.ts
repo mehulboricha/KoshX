@@ -2,7 +2,7 @@
 
 const DB_NAME = "koshx_api_cache_v1";
 const STORE_NAME = "entries";
-const MAX_IDB_ENTRIES = 240;
+const MAX_IDB_ENTRIES = 400;
 
 export interface IdbCacheEntry {
   key: string; // u{userId}:{path}

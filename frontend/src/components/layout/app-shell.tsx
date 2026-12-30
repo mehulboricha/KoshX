@@ -263,6 +263,20 @@ export function AppShell({
   React.useEffect(() => {
     if (!authenticated || pinLocked) return;
     prefetchCommonRoutes();
+    const connInfo = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (!connInfo?.saveData && typeof document !== "undefined" && !document.hidden) {
+      const warmRoutes = () => {
+        for (const r of ["/alerts", "/mutual-funds", "/tax", "/insurance", "/credit-cards", "/vehicles"]) {
+          router.prefetch(r);
+        }
+      };
+      const w = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number };
+      if (typeof w.requestIdleCallback === "function") {
+        w.requestIdleCallback(warmRoutes, { timeout: 3000 });
+      } else {
+        setTimeout(warmRoutes, 1500);
+      }
+    }
     let cancelled = false;
     const poll = async () => {
       if (typeof document !== "undefined" && document.hidden) return;

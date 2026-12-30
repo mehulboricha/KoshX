@@ -4,6 +4,7 @@ import * as React from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
   clearApiClientCache,
+  clearSwUserCaches,
   fetchBootstrap,
   logoutUser,
   setApiCacheUser,
@@ -143,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const onUnauth = () => {
       setApiCacheUser(null);
       clearApiClientCache();
+      clearSwUserCaches();
       resetUserPrefsMemory();
       setAuthenticated(false);
       setUser(null);
@@ -224,6 +226,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setApiCacheUser(null);
       clearApiClientCache();
+      clearSwUserCaches();
       resetUserPrefsMemory();
       if (user?.id) {
         writePinUnlockedAt(user.id, null);
@@ -248,6 +251,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setApiCacheUser(null);
       clearApiClientCache();
+      clearSwUserCaches();
       resetUserPrefsMemory();
       if (typeof navigator !== "undefined" && "clearAppBadge" in navigator) {
         void (navigator as Navigator & { clearAppBadge?: () => Promise<void> })

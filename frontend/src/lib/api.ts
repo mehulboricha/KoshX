@@ -519,11 +519,49 @@ export function setApiCacheUser(userId: number | null): void {
   _API_INFLIGHT_GETS.clear();
 }
 
+let _CACHE_SYNC_CHANNEL: BroadcastChannel | null = null;
+if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
+  try {
+    _CACHE_SYNC_CHANNEL = new BroadcastChannel("koshx_cache_sync");
+    _CACHE_SYNC_CHANNEL.onmessage = (ev: MessageEvent<{ type?: string; userId?: number | null; prefix?: string }>) => {
+      const msg = ev.data;
+      if (!msg || msg.type !== "INVALIDATE") return;
+      if (msg.userId !== _ACTIVE_CACHE_USER_ID) return;
+      _API_CACHE_EPOCH += 1;
+      if (!msg.prefix) {
+        _API_GET_CACHE.clear();
+        _API_INFLIGHT_GETS.clear();
+      } else {
+        for (const key of _API_GET_CACHE.keys()) {
+          if (key.startsWith(msg.prefix)) _API_GET_CACHE.delete(key);
+        }
+        for (const key of _API_INFLIGHT_GETS.keys()) {
+          if (key.startsWith(msg.prefix)) _API_INFLIGHT_GETS.delete(key);
+        }
+      }
+    };
+  } catch {
+    _CACHE_SYNC_CHANNEL = null;
+  }
+}
+
+export function clearSwUserCaches(): void {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  try {
+    navigator.serviceWorker.controller?.postMessage({ type: "CLEAR_USER_CACHES" });
+  } catch {
+    // ignore SW messaging failures
+  }
+}
+
 export async function clearApiClientCacheAsync(prefix?: string): Promise<void> {
   _API_CACHE_EPOCH += 1;
   if (!prefix) {
     _API_GET_CACHE.clear();
     _API_INFLIGHT_GETS.clear();
+    try {
+      _CACHE_SYNC_CHANNEL?.postMessage({ type: "INVALIDATE", userId: _ACTIVE_CACHE_USER_ID });
+    } catch {}
     await idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID);
     return;
   }
@@ -537,6 +575,9 @@ export async function clearApiClientCacheAsync(prefix?: string): Promise<void> {
       _API_INFLIGHT_GETS.delete(key);
     }
   }
+  try {
+    _CACHE_SYNC_CHANNEL?.postMessage({ type: "INVALIDATE", userId: _ACTIVE_CACHE_USER_ID, prefix });
+  } catch {}
   await idbDeleteByPrefix(_ACTIVE_CACHE_USER_ID, prefix);
 }
 

@@ -26,6 +26,11 @@ export function PwaRegister() {
     };
 
     if ("serviceWorker" in navigator && process.env.NODE_ENV === "production") {
+      if (window.isSecureContext && navigator.storage?.persist) {
+        void navigator.storage.persisted?.().then((already) => {
+          if (!already) void navigator.storage.persist().catch(() => undefined);
+        }).catch(() => undefined);
+      }
       navigator.serviceWorker.addEventListener("controllerchange", onControllerChange);
       document.addEventListener("visibilitychange", onVisibilityUpdate);
       navigator.serviceWorker
