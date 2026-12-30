@@ -24,8 +24,11 @@ import {
   deleteAdminUser,
   fetchAdminAuditLogs,
   fetchAdminUsers,
+  fetchLogRetention,
   impersonateUser,
+  pruneLogsNow,
   updateAdminUser,
+  updateLogRetention,
   type AdminUserItem,
   type AuditLogItem,
 } from "@/lib/api";
@@ -41,6 +44,9 @@ export function UsersTab({ onMessage, onError }: UsersTabProps) {
   const [users, setUsers] = React.useState<AdminUserItem[]>([]);
   const [auditLogs, setAuditLogs] = React.useState<AuditLogItem[]>([]);
   const [auditActionFilter, setAuditActionFilter] = React.useState("");
+  const [retentionDays, setRetentionDays] = React.useState<number>(90);
+  const [savingRetention, setSavingRetention] = React.useState(false);
+  const [pruningLogs, setPruningLogs] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
 
   const [name, setName] = React.useState("");
@@ -61,12 +67,14 @@ export function UsersTab({ onMessage, onError }: UsersTabProps) {
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const [list, logs] = await Promise.all([
+      const [list, logs, ret] = await Promise.all([
         fetchAdminUsers(),
         fetchAdminAuditLogs(100, auditActionFilter || undefined),
+        fetchLogRetention().catch(() => ({ retention_days: 90 })),
       ]);
       setUsers(list);
       setAuditLogs(logs);
+      setRetentionDays(ret.retention_days);
     } catch (e) {
       onError(e instanceof Error ? e.message : "Failed to load users");
     } finally {
@@ -507,7 +515,67 @@ export function UsersTab({ onMessage, onError }: UsersTabProps) {
               Recent logins, rate limits, 2FA events, impersonations, exports, and admin actions
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+              <span>Keep</span>
+              <select
+                value={retentionDays}
+                disabled={savingRetention}
+                onChange={async (e) => {
+                  const next = Number(e.target.value);
+                  setRetentionDays(next);
+                  setSavingRetention(true);
+                  onError(null);
+                  onMessage(null);
+                  try {
+                    const saved = await updateLogRetention(next);
+                    setRetentionDays(saved.retention_days);
+                    onMessage(
+                      saved.retention_days === 0
+                        ? "Audit & sync logs set to keep forever."
+                        : `Audit & sync log retention updated to ${saved.retention_days} days.`,
+                    );
+                    await load();
+                  } catch (err) {
+                    onError(err instanceof Error ? err.message : "Failed to update retention");
+                  } finally {
+                    setSavingRetention(false);
+                  }
+                }}
+                className="h-8 rounded border border-[var(--border)] bg-[var(--background)] px-2 text-xs text-[var(--foreground)]"
+              >
+                <option value={30}>30 Days</option>
+                <option value={90}>90 Days</option>
+                <option value={180}>180 Days</option>
+                <option value={365}>1 Year</option>
+                <option value={0}>Keep Forever</option>
+              </select>
+            </label>
+            {retentionDays > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pruningLogs}
+                onClick={async () => {
+                  setPruningLogs(true);
+                  onError(null);
+                  onMessage(null);
+                  try {
+                    const res = await pruneLogsNow();
+                    onMessage(
+                      `Pruned ${res.audit_deleted} audit and ${res.sync_deleted} sync logs older than ${res.retention_days} days.`,
+                    );
+                    await load();
+                  } catch (err) {
+                    onError(err instanceof Error ? err.message : "Failed to prune logs");
+                  } finally {
+                    setPruningLogs(false);
+                  }
+                }}
+              >
+                {pruningLogs ? "Pruning..." : "Prune Now"}
+              </Button>
+            )}
             <select
               value={auditActionFilter}
               onChange={(e) => setAuditActionFilter(e.target.value)}

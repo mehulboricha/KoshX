@@ -3044,6 +3044,25 @@ export const runBackupNow = () =>
     method: "POST",
   });
 
+export interface SystemLogRetentionConfig {
+  retention_days: number;
+}
+
+export const fetchLogRetention = () =>
+  apiFetch<SystemLogRetentionConfig>("/system/log-retention");
+
+export const updateLogRetention = (retention_days: number) =>
+  apiFetch<SystemLogRetentionConfig>("/system/log-retention", {
+    method: "PUT",
+    body: JSON.stringify({ retention_days }),
+  });
+
+export const pruneLogsNow = () =>
+  apiFetch<{ retention_days: number; audit_deleted: number; sync_deleted: number }>(
+    "/system/log-retention/prune-now",
+    { method: "POST" },
+  );
+
 export const deleteVehicleNote = (vehicleId: number, noteId: number) =>
   apiFetch(`/vehicles/${vehicleId}/notes/${noteId}`, { method: "DELETE" });
 

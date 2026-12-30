@@ -162,6 +162,25 @@ def normalize_backup_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     return cfg
 
 
+LOG_RETENTION_CONFIG_KEY = "audit_log_retention_config"
+DEFAULT_LOG_RETENTION_CONFIG: dict[str, Any] = {"retention_days": 90}
+
+
+def normalize_log_retention_config(raw: dict[str, Any] | None) -> dict[str, Any]:
+    cfg = dict(DEFAULT_LOG_RETENTION_CONFIG)
+    if isinstance(raw, dict) and "retention_days" in raw:
+        try:
+            days = int(raw["retention_days"])
+            cfg["retention_days"] = 0 if days <= 0 else max(7, min(3650, days))
+        except (TypeError, ValueError):
+            pass
+    return cfg
+
+
+class LogRetentionConfigUpdate(BaseModel):
+    retention_days: int = Field(default=90, ge=0, le=3650)
+
+
 class BackupConfigUpdate(BaseModel):
     enabled: bool = True
     frequency: str = Field(default="DAILY", pattern="^(DAILY|WEEKLY|INTERVAL_HOURS)$")
@@ -304,8 +323,11 @@ async def record_backup_verification(
 
 
 async def prune_old_logs(db: AsyncSession, retention_days: int = 90) -> dict[str, int]:
-    """Prune audit_logs and sync_logs older than retention_days."""
-    cutoff = datetime.now(UTC) - timedelta(days=max(1, int(retention_days)))
+    """Prune audit_logs and sync_logs older than retention_days (0 = keep forever)."""
+    days = int(retention_days)
+    if days <= 0:
+        return {"audit_deleted": 0, "sync_deleted": 0}
+    cutoff = datetime.now(UTC) - timedelta(days=max(1, days))
     res_audit = await db.execute(delete(AuditLog).where(AuditLog.created_at < cutoff))
     res_sync = await db.execute(delete(SyncLog).where(SyncLog.started_at < cutoff))
     return {
@@ -1619,6 +1641,60 @@ async def update_backup_config(
         from app.main import apply_backup_schedule
         apply_backup_schedule(sched, cfg)
     return cfg
+
+
+@router.get("/log-retention")
+async def get_log_retention_config(
+    _admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await db.get(AppSetting, LOG_RETENTION_CONFIG_KEY)
+    return normalize_log_retention_config(row.value_json if row and isinstance(row.value_json, dict) else None)
+
+
+@router.put("/log-retention")
+async def update_log_retention_config(
+    payload: LogRetentionConfigUpdate,
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    cfg = normalize_log_retention_config(payload.model_dump())
+    row = await db.get(AppSetting, LOG_RETENTION_CONFIG_KEY)
+    if row:
+        row.value_json = cfg
+    else:
+        db.add(AppSetting(key=LOG_RETENTION_CONFIG_KEY, value_json=cfg))
+    label = "forever (never prune)" if cfg["retention_days"] == 0 else f"{cfg['retention_days']} days"
+    await record_audit_log(
+        db,
+        "ADMIN_UPDATE_LOG_RETENTION",
+        actor=admin,
+        request=request,
+        details=f"Updated audit & sync log retention to {label}",
+    )
+    await db.commit()
+    return cfg
+
+
+@router.post("/log-retention/prune-now")
+async def prune_logs_now(
+    request: Request,
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = await db.get(AppSetting, LOG_RETENTION_CONFIG_KEY)
+    cfg = normalize_log_retention_config(row.value_json if row and isinstance(row.value_json, dict) else None)
+    counts = await prune_old_logs(db, retention_days=cfg["retention_days"])
+    await record_audit_log(
+        db,
+        "ADMIN_PRUNE_LOGS",
+        actor=admin,
+        request=request,
+        details=f"Pruned logs (retention={cfg['retention_days']}d): audit={counts['audit_deleted']}, sync={counts['sync_deleted']}",
+    )
+    await db.commit()
+    return {"retention_days": cfg["retention_days"], **counts}
 
 
 @router.post("/backup/run-now")

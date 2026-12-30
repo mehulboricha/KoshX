@@ -34,8 +34,10 @@ from app.api import (
 )
 from app.api.system import (
     DEFAULT_BACKUP_CONFIG,
+    LOG_RETENTION_CONFIG_KEY,
     SESSION_COOKIE_NAME,
     normalize_backup_config,
+    normalize_log_retention_config,
     prune_old_logs,
     record_backup_verification,
     run_automated_nightly_backup,
@@ -161,7 +163,6 @@ async def _nightly_backup_job() -> None:
                 logger.warning("Nightly SQLite backup %s failed integrity check: %s", dest.name, detail)
             async with AsyncSessionLocal() as db:
                 await record_backup_verification(db, dest.name, ok, detail)
-                await prune_old_logs(db, retention_days=90)
                 await db.commit()
     except Exception:
         logger.exception("Nightly SQLite backup failed")
@@ -170,6 +171,18 @@ async def _nightly_backup_job() -> None:
             await conn.run_sync(run_sqlite_optimize_sync)
     except Exception:
         logger.debug("Nightly SQLite PRAGMA optimize skipped", exc_info=True)
+
+
+async def _nightly_log_prune_job() -> None:
+    try:
+        async with AsyncSessionLocal() as db:
+            row = await db.get(AppSetting, LOG_RETENTION_CONFIG_KEY)
+            cfg = normalize_log_retention_config(row.value_json if row and isinstance(row.value_json, dict) else None)
+            if cfg["retention_days"] > 0:
+                await prune_old_logs(db, retention_days=cfg["retention_days"])
+                await db.commit()
+    except Exception:
+        logger.exception("Nightly log pruning failed")
 
 
 def apply_backup_schedule(scheduler: AsyncIOScheduler | None, raw_cfg: dict | None) -> None:
@@ -252,6 +265,12 @@ async def lifespan(app_instance: FastAPI):
             _nightly_mf_research_prewarm_job,
             trigger=CronTrigger(hour=23, minute=30, timezone=IST),
             id="nightly_mf_research_prewarm",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            _nightly_log_prune_job,
+            trigger=CronTrigger(hour=0, minute=15, timezone=IST),
+            id="nightly_log_prune",
             replace_existing=True,
         )
         scheduler.add_job(

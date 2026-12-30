@@ -849,6 +849,32 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
                 assert pruned["audit_deleted"] >= 1
                 assert pruned["sync_deleted"] >= 1
 
+                # Keep forever (0) should not delete old logs
+                s.add(AuditLog(action="FOREVER_TEST", created_at=datetime.now(UTC) - timedelta(days=400)))
+                await s.commit()
+                kept = await prune_old_logs(s, retention_days=0)
+                assert kept["audit_deleted"] == 0
+                assert kept["sync_deleted"] == 0
+
+            # Test configurable log-retention endpoints
+            lret = await client.get("/api/system/log-retention")
+            assert lret.status_code == 200
+            assert lret.json()["retention_days"] == 90
+
+            lret_forever = await client.put("/api/system/log-retention", json={"retention_days": 0})
+            assert lret_forever.status_code == 200
+            assert lret_forever.json()["retention_days"] == 0
+            prune_forever = await client.post("/api/system/log-retention/prune-now")
+            assert prune_forever.status_code == 200
+            assert prune_forever.json()["audit_deleted"] == 0
+
+            lret_30 = await client.put("/api/system/log-retention", json={"retention_days": 30})
+            assert lret_30.status_code == 200
+            assert lret_30.json()["retention_days"] == 30
+            prune_30 = await client.post("/api/system/log-retention/prune-now")
+            assert prune_30.status_code == 200
+            assert prune_30.json()["audit_deleted"] >= 1
+
             # Test AuthRateLimiter stale key cleanup
             import time
 
