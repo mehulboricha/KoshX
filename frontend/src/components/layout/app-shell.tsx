@@ -420,13 +420,11 @@ export function AppShell({
 
   const navGroups = React.useMemo(
     () =>
-      NAV_GROUPS.filter((g) => !(prefs.hide_lifestyle_nav && g.section === "Lifestyle"))
-        .map((g) => ({
-          ...g,
-          items: g.items.filter((item) => !item.adminOnly || user?.role === "ADMIN"),
-        }))
-        .filter((g) => g.items.length > 0),
-    [user?.role, prefs.hide_lifestyle_nav],
+      NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.filter((item) => !item.adminOnly || user?.role === "ADMIN"),
+      })).filter((g) => g.items.length > 0),
+    [user?.role],
   );
 
   if (authLoading || !authenticated) {
@@ -1024,19 +1022,6 @@ export function AppShell({
                         setAlwaysBlur(next);
                         updatePrefs({ always_blur_values: next });
                       }}
-                    />
-                  </label>
-                  <label className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--background)]/60 px-2.5 py-2 cursor-pointer">
-                    <div>
-                      <div className="font-medium text-[var(--foreground)]">Hide Lifestyle Section</div>
-                      <div className="text-[10px] text-[var(--muted-foreground)]">
-                        Hide Cards &amp; Garage from navigation menus
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(prefs.hide_lifestyle_nav)}
-                      onChange={(e) => updatePrefs({ hide_lifestyle_nav: e.target.checked })}
                     />
                   </label>
                 </div>
