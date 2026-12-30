@@ -88,7 +88,19 @@ def _is_quant_fresh_ts(
 
 def _is_quant_fresh(row: MfCatalog, ttl_days: int = QUANT_REFRESH_INTERVAL_DAYS) -> bool:
     details = row.details_json or {}
-    return _is_quant_fresh_ts(row.quant_score, details.get("quant_computed_at"), ttl_days=ttl_days)
+    if _is_quant_fresh_ts(row.quant_score, details.get("quant_computed_at"), ttl_days=ttl_days):
+        return True
+    no_data_ts = details.get("quant_no_data_at")
+    if no_data_ts:
+        try:
+            dt = datetime.fromisoformat(str(no_data_ts))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            if (datetime.now(UTC) - dt) < timedelta(days=ttl_days):
+                return True
+        except Exception:
+            pass
+    return False
 
 _STOP_WORDS = frozenset({
     "FUND",
@@ -596,45 +608,59 @@ async def _ensure_mfapi_and_kuvera_meta(
             need_meta = True
 
     parsed_pts: list[tuple[date, Decimal]] = []
-    if nav_pts_raw and not need_nav:
+    if nav_pts_raw:
         for d_str, px_val in nav_pts_raw:
-            parsed_pts.append((date.fromisoformat(d_str), Decimal(str(px_val))))
+            try:
+                parsed_pts.append((date.fromisoformat(d_str), Decimal(str(px_val))))
+            except Exception:
+                continue
 
     if is_wan_circuit_open():
-        total = int((await db.execute(select(func.count(MfCatalog.id)))).scalar() or 0)
-        return {"status": "SKIPPED_OFFLINE", "catalog_count": total, "message": "WAN offline (using local catalog)"}
+        need_nav = False
+        need_meta = False
 
-    own_client = http_client is None
-    client = http_client or httpx.AsyncClient(headers=HEADERS, follow_redirects=True, timeout=18.0)
+    own_client = http_client is None and (need_nav or need_meta)
+    client = http_client or (httpx.AsyncClient(headers=HEADERS, follow_redirects=True, timeout=18.0) if (need_nav or need_meta) else None)
     changed = False
     try:
-        if need_nav:
-            try:
-                resp = await client.get(MFAPI_URL.format(code=row.scheme_code))
-                if resp.status_code == 200:
-                    payload = resp.json()
-                    pts = parse_mfapi_response(payload)
-                    if pts:
-                        pts_sorted = sorted({d: p for d, p in pts}.items(), key=lambda x: x[0])
-                        parsed_pts = pts_sorted
-                        details["nav_points"] = [[d.isoformat(), float(p)] for d, p in pts_sorted]
-                        details["nav_cached_at"] = now.isoformat()
-                        row.latest_nav = pts_sorted[-1][1]
-                        row.nav_date = pts_sorted[-1][0]
-                        meta = payload.get("meta") or {}
-                        if meta.get("scheme_name"):
-                            details["full_scheme_name"] = str(meta["scheme_name"])
-                        if meta.get("fund_house") and not row.amc:
-                            row.amc = str(meta["fund_house"])
-                        if meta.get("isin_growth") and not row.isin_growth:
-                            row.isin_growth = str(meta["isin_growth"])
-                        if meta.get("scheme_category") and not row.sebi_category:
-                            row.sebi_category = str(meta["scheme_category"])
-                        changed = True
-            except Exception as exc:
-                logger.warning("MFapi fetch failed for %s: %s", row.scheme_code, exc)
+        if need_nav and client is not None:
+            for attempt in range(2):
+                try:
+                    resp = await client.get(MFAPI_URL.format(code=row.scheme_code))
+                    if resp.status_code == 200:
+                        payload = resp.json()
+                        pts = parse_mfapi_response(payload)
+                        if pts:
+                            pts_sorted = sorted({d: p for d, p in pts}.items(), key=lambda x: x[0])
+                            parsed_pts = pts_sorted
+                            details["nav_points"] = [[d.isoformat(), float(p)] for d, p in pts_sorted]
+                            details["nav_cached_at"] = now.isoformat()
+                            details.pop("quant_no_data_at", None)
+                            row.latest_nav = pts_sorted[-1][1]
+                            row.nav_date = pts_sorted[-1][0]
+                            meta = payload.get("meta") or {}
+                            if meta.get("scheme_name"):
+                                details["full_scheme_name"] = str(meta["scheme_name"])
+                            if meta.get("fund_house") and not row.amc:
+                                row.amc = str(meta["fund_house"])
+                            if meta.get("isin_growth") and not row.isin_growth:
+                                row.isin_growth = str(meta["isin_growth"])
+                            if meta.get("scheme_category") and not row.sebi_category:
+                                row.sebi_category = str(meta["scheme_category"])
+                            changed = True
+                        elif not parsed_pts:
+                            details["quant_no_data_at"] = now.isoformat()
+                            changed = True
+                        break
+                    if resp.status_code < 500 or attempt == 1:
+                        break
+                except Exception as exc:
+                    if attempt == 0:
+                        await asyncio.sleep(0.25)
+                        continue
+                    logger.warning("MFapi fetch failed for %s: %s", row.scheme_code, exc)
 
-        if need_meta:
+        if need_meta and client is not None:
             k_obj: dict[str, Any] | None = None
             try:
                 if row.isin_growth:
@@ -699,7 +725,7 @@ async def _ensure_mfapi_and_kuvera_meta(
                 })
                 changed = True
     finally:
-        if own_client:
+        if own_client and client is not None:
             await client.aclose()
 
     # Fallback: if nav_points still empty, check existing Asset PriceHistory
@@ -1398,6 +1424,8 @@ async def enrich_single_scheme_summary(
 
     fund_series = await _ensure_mfapi_and_kuvera_meta(db, row, refresh=False, http_client=http_client)
     if not fund_series.dates:
+        if (row.details_json or {}).get("quant_no_data_at"):
+            await db.commit()
         return False
 
     analysis_series = fund_series
@@ -1594,18 +1622,26 @@ async def prewarm_mf_research_scores(
 
             sem = asyncio.Semaphore(4)
 
-            async def _worker(code: str) -> bool:
+            async def _worker(code: str) -> str:
                 async with sem:
                     try:
                         async with AsyncSessionLocal() as s_db:
-                            return await enrich_single_scheme_summary(s_db, code, http_client=client)
+                            ok = await enrich_single_scheme_summary(s_db, code, http_client=client)
+                            if ok:
+                                return "ok"
+                            row_check = (
+                                await s_db.execute(select(MfCatalog.details_json).where(MfCatalog.scheme_code == code))
+                            ).scalar_one_or_none()
+                            if isinstance(row_check, dict) and row_check.get("quant_no_data_at"):
+                                return "no_data"
+                            return "failed"
                     except Exception as exc:
                         logger.warning("Prewarm failed for %s: %s", code, exc)
-                        return False
+                        return "failed"
 
             results = await asyncio.gather(*(_worker(c) for c in targets))
-            enriched = sum(1 for ok in results if ok)
-            failed = len(results) - enriched
+            enriched = sum(1 for r in results if r == "ok")
+            failed = sum(1 for r in results if r == "failed")
         else:
             for code in targets:
                 try:
@@ -1613,7 +1649,11 @@ async def prewarm_mf_research_scores(
                     if ok:
                         enriched += 1
                     else:
-                        failed += 1
+                        row_check = (
+                            await db.execute(select(MfCatalog.details_json).where(MfCatalog.scheme_code == code))
+                        ).scalar_one_or_none()
+                        if not (isinstance(row_check, dict) and row_check.get("quant_no_data_at")):
+                            failed += 1
                 except Exception as exc:
                     logger.warning("Prewarm failed for %s: %s", code, exc)
                     failed += 1
