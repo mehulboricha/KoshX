@@ -140,7 +140,7 @@ jobs:
             mkdir -p "$TMP_DIR/config" "$TMP_DIR/cache"
             chmod -R 777 "$TMP_DIR"
             trap 'docker rm -f koshx-smoke-backend >/dev/null 2>&1 || true; rm -rf "$TMP_DIR"' EXIT
-            docker run -d --name koshx-smoke-backend -p 18003:8003 \
+            docker run -d --name koshx-smoke-backend --user "$(id -u):$(id -g)" -p 18003:8003 \
               -v "$TMP_DIR/config:/data/config" \
               -v "$TMP_DIR/cache:/data/cache" \
               -e KOSHX_ENABLE_SCHEDULER=false \
