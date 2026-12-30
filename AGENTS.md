@@ -78,7 +78,8 @@ koshx/
   - `KOSHX_DATABASE_URL`: `sqlite+aiosqlite:///./data/config/koshx.db` (Docker default `sqlite+aiosqlite:////data/config/koshx.db`; also accepts `DATABASE_URL`).
   - `KOSHX_CACHE_DATABASE_URL`: `sqlite+aiosqlite:///./data/cache/koshx_cache.db` (Docker default `sqlite+aiosqlite:////data/cache/koshx_cache.db`; auto-maps isolated test DBs to sibling `<stem>_cache.db`).
   - `KOSHX_CONFIG_DIR`: `./data/config`, `KOSHX_CACHE_DIR`: `./data/cache`, `KOSHX_BACKUP_DIR`: `./data/cache/backups` (Docker defaults `/data/config`, `/data/cache`, `/data/cache/backups`).
-  - `KOSHX_CORS_ORIGINS`: `["http://localhost:8001", "http://127.0.0.1:8001", "https://localhost:8002", "https://127.0.0.1:8002"]`.
+  - `KOSHX_HTTP_PORT`: `8001`, `KOSHX_HTTPS_PORT`: `8002`.
+  - `KOSHX_CORS_ORIGINS`: `"localhost,127.0.0.1"` (comma-separated hostnames/IPs auto-expanded via `expand_cors_origins()` to `http://<host>:<KOSHX_HTTP_PORT>` and `https://<host>:<KOSHX_HTTPS_PORT>`, while preserving explicit URLs/JSON arrays).
   - `KOSHX_TIMEZONE`: `"Asia/Kolkata"`.
   - `KOSHX_ENABLE_SCHEDULER`: `True` (set `False` in tests).
   - `KOSHX_SYNC_COOLDOWN_MINUTES`: `30`.

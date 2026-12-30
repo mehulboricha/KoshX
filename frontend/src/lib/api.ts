@@ -3066,6 +3066,7 @@ export const pruneLogsNow = () =>
 export interface HttpsStatusResponse {
   configured: boolean;
   https_only: boolean;
+  https_port?: number;
   sans: string[];
   leaf_expires_at: string | null;
   ca_expires_at: string | null;

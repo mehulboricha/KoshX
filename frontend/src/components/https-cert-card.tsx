@@ -3,6 +3,7 @@
 import * as React from "react";
 import { ChevronDown, ChevronUp, Download, ExternalLink, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { fetchHttpsStatus } from "@/lib/api";
 
 interface HttpsCertCardProps {
   compact?: boolean;
@@ -10,13 +11,28 @@ interface HttpsCertCardProps {
 
 export function HttpsCertCard({ compact = false }: HttpsCertCardProps) {
   const [showGuide, setShowGuide] = React.useState(false);
+  const [httpsPort, setHttpsPort] = React.useState<number>(8002);
   const [httpsUrl, setHttpsUrl] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (typeof window === "undefined") return;
-    if (window.location.protocol === "http:") {
-      setHttpsUrl(`https://${window.location.hostname}:8002${window.location.pathname}`);
-    }
+    let active = true;
+    fetchHttpsStatus()
+      .then((res) => {
+        if (!active) return;
+        const port = res.https_port || 8002;
+        setHttpsPort(port);
+        if (typeof window !== "undefined" && window.location.protocol === "http:") {
+          setHttpsUrl(`https://${window.location.hostname}:${port}${window.location.pathname}`);
+        }
+      })
+      .catch(() => {
+        if (typeof window !== "undefined" && window.location.protocol === "http:") {
+          setHttpsUrl(`https://${window.location.hostname}:8002${window.location.pathname}`);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -31,7 +47,7 @@ export function HttpsCertCard({ compact = false }: HttpsCertCardProps) {
           <div>
             <p className="font-medium text-[var(--foreground)]">HTTPS &amp; PWA Root Certificate</p>
             <p className="text-[11px] text-[var(--muted-foreground)]">
-              Install once on mobile or laptop to use KoshX PWA over HTTPS (:8002)
+              Install once on mobile or laptop to use KoshX PWA over HTTPS (:{httpsPort})
             </p>
           </div>
         </div>
@@ -46,7 +62,7 @@ export function HttpsCertCard({ compact = false }: HttpsCertCardProps) {
             <a href={httpsUrl}>
               <Button type="button" size="sm">
                 <ExternalLink className="h-3.5 w-3.5" />
-                Open HTTPS (:8002)
+                Open HTTPS (:{httpsPort})
               </Button>
             </a>
           )}

@@ -918,6 +918,19 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
                 anon_gen = await anon_client.post("/api/system/https/generate", json={"urls": "evil.com"})
                 assert anon_gen.status_code == 401
 
+            # Test hostname-only KOSHX_CORS_ORIGINS expansion & backward compatibility
+            from app.config import expand_cors_origins
+
+            expanded = expand_cors_origins("192.168.1.50, koshx.local", http_port=8080, https_port=8443)
+            assert "http://localhost:8080" in expanded
+            assert "https://localhost:8443" in expanded
+            assert "http://192.168.1.50:8080" in expanded
+            assert "https://koshx.local:8443" in expanded
+            legacy = expand_cors_origins('["https://custom.example.com:9000"]', http_port=80, https_port=443)
+            assert "http://localhost" in legacy
+            assert "https://localhost" in legacy
+            assert "https://custom.example.com:9000" in legacy
+
             # Test AuthRateLimiter stale key cleanup
             import time
 

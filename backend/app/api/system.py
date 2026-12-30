@@ -1905,6 +1905,7 @@ async def get_https_status(
     return {
         **status,
         "https_only": https_only,
+        "https_port": settings.https_port,
         "urls_input": str(cfg.get("urls_input", "")) if is_admin else None,
     }
 
@@ -1952,6 +1953,7 @@ async def generate_https_certificate(
     return {
         **status,
         "https_only": bool(cfg.get("https_only", status["https_only"])),
+        "https_port": settings.https_port,
         "urls_input": cfg["urls_input"],
     }
 
@@ -1987,5 +1989,6 @@ async def update_https_settings(
     return {
         **status,
         "https_only": bool(payload.https_only),
+        "https_port": settings.https_port,
         "urls_input": str(cfg.get("urls_input", "")),
     }

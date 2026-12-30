@@ -23,18 +23,18 @@ export function HttpsTab({ onMessage, onError }: HttpsTabProps) {
   const [urlsInput, setUrlsInput] = React.useState("");
   const [generating, setGenerating] = React.useState(false);
   const [savingToggle, setSavingToggle] = React.useState(false);
+  const [httpsPort, setHttpsPort] = React.useState<number>(8002);
   const [httpsUrl, setHttpsUrl] = React.useState<string | null>(null);
-
-  React.useEffect(() => {
-    if (typeof window !== "undefined" && window.location.protocol === "http:") {
-      setHttpsUrl(`https://${window.location.hostname}:8002/manage?tab=https`);
-    }
-  }, []);
 
   const load = React.useCallback(async () => {
     try {
       const res = await fetchHttpsStatus();
       setStatus(res);
+      const port = res.https_port || 8002;
+      setHttpsPort(port);
+      if (typeof window !== "undefined" && window.location.protocol === "http:") {
+        setHttpsUrl(`https://${window.location.hostname}:${port}/manage?tab=https`);
+      }
       if (typeof res.urls_input === "string") {
         setUrlsInput(res.urls_input);
       }
@@ -116,7 +116,7 @@ export function HttpsTab({ onMessage, onError }: HttpsTabProps) {
               <a href={httpsUrl}>
                 <Button size="sm" variant="outline">
                   <ExternalLink className="h-3.5 w-3.5" />
-                  Open HTTPS (:8002)
+                  Open HTTPS (:{httpsPort})
                 </Button>
               </a>
             )}

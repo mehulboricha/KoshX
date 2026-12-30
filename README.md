@@ -172,7 +172,7 @@ docker compose pull && docker compose up -d
 #### 4. Useful Commands & Data Folders
 - **Check status / logs:** `docker compose ps` and `docker compose logs -f`
 - **Your data:** Everything you enter lives in `./data/config` (back up this folder to preserve your entire wealth/tax/cards/garage/insurance data). Caches and nightly `.db.gz` snapshots live in `./data/cache`.
-- **Accessing from another device on your LAN / Tailscale:** If you access KoshX via a custom IP or hostname (e.g. `https://192.168.1.50:8002`), add that hostname/IP in **Manage → HTTPS / TLS** to generate a matching certificate, download `koshx-root-ca.crt` from `/login`, and set `KOSHX_CORS_ORIGINS` in `compose.yml` to include that origin (for example `["http://localhost:8001","https://192.168.1.50:8002"]`).
+- **Accessing from another device on your LAN / Tailscale:** If you access KoshX via a custom IP or hostname (e.g. `https://192.168.1.50:8002`), add that hostname/IP in **Manage → HTTPS / TLS** to generate a matching certificate, download `koshx-root-ca.crt` from `/login`, and set `KOSHX_CORS_ORIGINS=localhost,127.0.0.1,192.168.1.50` in `compose.yml` or `.env` (schemes and ports are expanded automatically).
 - **Raspberry Pi `network_mode: host` Tip:** If you switch both services to `network_mode: host`, set `KOSHX_BIND_HOST=127.0.0.1` on `backend` and `KOSHX_BACKEND_URL=https://127.0.0.1:8003` on `frontend` — no image rebuild required, and port `8003` stays unreachable from your LAN.
 
 ---
@@ -230,7 +230,9 @@ All backend settings use the `KOSHX_` prefix (see [`.env.example`](.env.example)
 | `KOSHX_CACHE_DIR` | `./data/cache` | No | Directory for regenerable caches/catalogs (Docker: `/data/cache`). |
 | `KOSHX_BACKUP_DIR` | `./data/cache/backups` | No | Directory for automated gzipped `.db.gz` backups (Docker: `/data/cache/backups`). |
 | `KOSHX_TIMEZONE` | `Asia/Kolkata` | No | Fiscal & scheduling timezone (`IST`). |
-| `KOSHX_CORS_ORIGINS` | `["http://localhost:8001","http://127.0.0.1:8001","https://localhost:8002","https://127.0.0.1:8002"]` | No | Allowed frontend origins (JSON array). Add LAN/Tailscale URLs when accessing remotely. |
+| `KOSHX_HTTP_PORT` | `8001` | No | Frontend HTTP port (also used to expand `KOSHX_CORS_ORIGINS`). |
+| `KOSHX_HTTPS_PORT` | `8002` | No | Frontend HTTPS PWA port (also used to expand `KOSHX_CORS_ORIGINS`). |
+| `KOSHX_CORS_ORIGINS` | `localhost,127.0.0.1` | No | Comma-separated hostnames/IPs (e.g. `localhost,127.0.0.1,192.168.1.50`); `http`/`https` and ports are added automatically. Also accepts full URLs/JSON arrays. |
 | `KOSHX_ENABLE_SCHEDULER` | `true` | No | Enable APScheduler nightly sync (`23:00`), backups (`23:15`), and catalog refresh (`23:30`). |
 | `KOSHX_SYNC_COOLDOWN_MINUTES` | `30` | No | Minimum minutes between manual full market-price syncs across users. |
 | `KOSHX_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | `5` | No | Max failed login/PIN attempts before temporary `429` lockout. |
