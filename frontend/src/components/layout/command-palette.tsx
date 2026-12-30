@@ -3,6 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { Car, Compass, CreditCard, EyeOff, Search, Sun, X } from "lucide-react";
+import { useAuth } from "@/components/auth-context";
 import { useAppTheme } from "@/components/theme-provider";
 import { fetchCreditCardsSummary, fetchVehicles } from "@/lib/api";
 
@@ -12,6 +13,7 @@ interface QuickTarget {
   sublabel?: string;
   href: string;
   kind: "page" | "card" | "vehicle" | "action";
+  adminOnly?: boolean;
   action?: () => void;
 }
 
@@ -35,11 +37,16 @@ const STATIC_PAGES: QuickTarget[] = [
   { id: "p-tax", label: "Tax Center", sublabel: "Old vs New Regime", href: "/tax", kind: "page" },
   { id: "p-rec", label: "Recurring Incomes", sublabel: "Rent, Pension & Salary", href: "/tax/recurring-incomes", kind: "page" },
   { id: "p-fy", label: "FY-Wise Wealth", sublabel: "March 31 Snapshots & Benchmarks", href: "/fy-snapshots", kind: "page" },
-  { id: "p-set", label: "Settings", sublabel: "Holders, Sync, Backups & Security", href: "/settings", kind: "page" },
+  { id: "p-set", label: "Settings", sublabel: "Holders, Allocation, Security & Personal Data", href: "/settings", kind: "page" },
+  { id: "p-mng", label: "Manage", sublabel: "Admin: Users, Backups & Sync Logs", href: "/manage", kind: "page", adminOnly: true },
+  { id: "p-mng-u", label: "Manage → Users & Access", sublabel: "Create Users, Impersonate & Audit Log", href: "/manage?tab=users", kind: "page", adminOnly: true },
+  { id: "p-mng-b", label: "Manage → Backups & Storage", sublabel: "SQLite/JSON Backups & Schedule", href: "/manage?tab=backups", kind: "page", adminOnly: true },
+  { id: "p-mng-s", label: "Manage → Sync & System", sublabel: "Price Sync Engine Logs & Trigger", href: "/manage?tab=system", kind: "page", adminOnly: true },
 ];
 
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const router = useRouter();
+  const { user } = useAuth();
   const { togglePrivacyMode, toggleTheme } = useAppTheme();
   const [query, setQuery] = React.useState("");
   const [selectedIdx, setSelectedIdx] = React.useState(0);
@@ -114,7 +121,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       },
     ];
     const q = query.trim().toLowerCase();
-    const all = [...STATIC_PAGES, ...quickActions, ...dynamicTargets];
+    const visiblePages = STATIC_PAGES.filter((p) => !p.adminOnly || user?.role === "ADMIN");
+    const all = [...visiblePages, ...quickActions, ...dynamicTargets];
     if (!q) return all.slice(0, 12);
     return all
       .filter(
@@ -123,7 +131,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           (t.sublabel ?? "").toLowerCase().includes(q),
       )
       .slice(0, 14);
-  }, [query, dynamicTargets, togglePrivacyMode, toggleTheme]);
+  }, [query, dynamicTargets, togglePrivacyMode, toggleTheme, user?.role]);
 
   if (!open) return null;
 

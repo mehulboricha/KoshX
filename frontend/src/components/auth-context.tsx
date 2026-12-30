@@ -255,7 +255,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           .catch(() => {});
       }
       await refreshAuth();
-      window.location.href = "/users";
+      window.location.href = "/manage?tab=users";
     }
   }, [refreshAuth]);
 

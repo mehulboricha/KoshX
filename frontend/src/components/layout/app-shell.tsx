@@ -125,8 +125,8 @@ const NAV_GROUPS: NavGroup[] = [
   {
     section: "Account",
     items: [
-      { href: "/users", label: "Users", icon: Users, adminOnly: true },
       { href: "/settings", label: "Settings", icon: Settings },
+      { href: "/manage", label: "Manage", icon: SlidersHorizontal, adminOnly: true },
     ],
   },
 ];
@@ -152,6 +152,7 @@ const MOBILE_SHORT_LABELS: Record<string, string> = {
   "/tax/recurring-incomes": "Incomes",
   "/fy-snapshots": "FY Wealth",
   "/settings": "Settings",
+  "/manage": "Manage",
 };
 
 const DEFAULT_SLOT2_HREF = "/mutual-funds";

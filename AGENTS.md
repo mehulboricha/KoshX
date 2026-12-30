@@ -66,7 +66,7 @@ koshx/
     ├── package.json
     ├── public/                     # manifest.json, sw.js (koshx-static-v6), offline.html, logo.png, icon-64.png, icon-192.png, icon-512.png, apple-touch-icon.png
     └── src/
-        ├── app/                    # 26 App Router pages + layout.tsx + globals.css
+        ├── app/                    # 27 App Router pages + layout.tsx + globals.css
         ├── components/             # AppShell, AuthProvider, FilterProvider, ThemeProvider, PwaRegister, EChartBox, ui/*
         ├── lib/                    # api.ts, idb-cache.ts, calculators.ts, format.ts, url-state.ts, user-prefs.ts, utils.ts + Node tests
         └── middleware.ts           # Runtime /api/* proxy to KOSHX_BACKEND_URL (bridge & host-network portable)
@@ -238,10 +238,10 @@ All tables use SQLAlchemy 2.0 `NAMING_CONVENTION` and `alembic` batch mode (`ren
 
 ## 6. Frontend Pages, Calculators, GPU/CPU Optimization & PWA (`frontend/`)
 
-- **26 App Router Pages (`src/app/**/page.tsx`)**:
-  `/`, `/alerts`, `/login`, `/mutual-funds`, `/mutual-funds/[assetId]`, `/mutual-funds/explore`, `/mutual-funds/harvesting`, `/gold`, `/nps`, `/fixed-deposits` (`/fixed-income` redirects), `/bank-accounts`, `/loans`, `/calculators`, `/goals`, `/nominees`, `/credit-cards`, `/credit-cards/[id]`, `/vehicles`, `/vehicles/[id]`, `/insurance`, `/tax`, `/tax/recurring-incomes`, `/fy-snapshots`, `/users` (admin), `/settings`.
+- **27 App Router Pages (`src/app/**/page.tsx`)**:
+  `/`, `/alerts`, `/login`, `/mutual-funds`, `/mutual-funds/[assetId]`, `/mutual-funds/explore`, `/mutual-funds/harvesting`, `/gold`, `/nps`, `/fixed-deposits` (`/fixed-income` redirects), `/bank-accounts`, `/loans`, `/calculators`, `/goals`, `/nominees`, `/credit-cards`, `/credit-cards/[id]`, `/vehicles`, `/vehicles/[id]`, `/insurance`, `/tax`, `/tax/recurring-incomes`, `/fy-snapshots`, `/settings` (user settings: Portfolio & Holders, Security & PIN, Personal Data), `/manage` (admin console: Users & Access, Backups & Storage, Sync & System), `/users` (redirects to `/manage?tab=users`).
 - **Navigation (`AppShell`)**:
-  - **Desktop (`>= 768px` sticky/collapsible sidebar)**: `md:sticky md:top-0 md:h-screen` with `overflow-y-auto` nav and pinned user footer; collapsible between `240px` and `68px` icon rail (`koshx:sidebar_collapsed` in `localStorage`). Sections: `Dashboard`, `Alerts` | **Holdings:** `Mutual Funds`, `Gold`, `NPS`, `Fixed Deposits & PPF`, `Bank Accounts` | **Liabilities:** `Loans` | **Other:** `MF Research`, `Calculators`, `Goals`, `Nominee Matrix`, `Insurance` | **Lifestyle (toggleable via `hide_lifestyle_nav`):** `Cards`, `Garage` | **Tax:** `LTCG Harvesting`, `Tax Center` (with link to `/tax/recurring-incomes`), `FY-Wise Wealth` | **Account:** `Users` (Admin), `Settings`.
+  - **Desktop (`>= 768px` sticky/collapsible sidebar)**: `md:sticky md:top-0 md:h-screen` with `overflow-y-auto` nav and pinned user footer; collapsible between `240px` and `68px` icon rail (`koshx:sidebar_collapsed` in `localStorage`). Sections: `Dashboard`, `Alerts` | **Holdings:** `Mutual Funds`, `Gold`, `NPS`, `Fixed Deposits & PPF`, `Bank Accounts` | **Liabilities:** `Loans` | **Other:** `MF Research`, `Calculators`, `Goals`, `Nominee Matrix`, `Insurance` | **Lifestyle (toggleable via `hide_lifestyle_nav`):** `Cards`, `Garage` | **Tax:** `LTCG Harvesting`, `Tax Center` (with link to `/tax/recurring-incomes`), `FY-Wise Wealth` | **Account:** `Settings`, `Manage` (Admin).
   - **Mobile/iOS PWA (`< 768px`)**: Single-row slim sticky header (compact logo, PAN filter, `Alerts`, `Quick Jump`, `Blur ₹`), native pull-to-refresh gesture at scroll top, and fixed safe-area padded bottom tab bar (`Dashboard`, customizable Tab 2 defaulting to `MF`, `Alerts` with unread badge, customizable Tab 4 defaulting to `Tax`, `More`), opening a bottom-sheet `More` drawer with `Customize` (persisting `mobile_nav_slot2`, `mobile_nav_slot4`, `post_unlock_page`, `always_blur_values`, and `hide_lifestyle_nav` in `UserUiPreferences` + `koshx_always_blur`), quick controls (`Total/Liquid NW`, `Sync Prices`, `Dark/Light Theme`), grouped section links, and `Lock App` / `Sign Out`.
   - **Advisor Engine & Dashboard Intelligence**:
     - Dashboard shows Top 3 Urgent Decisions (linking to `/alerts`), hides `₹0` Net Worth Composition tiles, surfaces **FI Readiness** (3.5% SWR vs effective burn including Loan EMIs + annualized Insurance), **Concentration & Regular-Plan Fee Audit** (AMC `>= 25%`, Regular MF annual drag), and **Cash-Flow SIP Routing %** on Rebalancing.
