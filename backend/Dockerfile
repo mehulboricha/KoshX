@@ -33,4 +33,4 @@ LABEL org.opencontainers.image.source="https://github.com/mehulboricha/KoshX" \
       org.opencontainers.image.licenses="MIT"
 EXPOSE 8003
 
-CMD ["sh", "-c", "python -m app.services.tls_certs --ensure-default && alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8003 --ssl-keyfile /data/config/certs/server.key --ssl-certfile /data/config/certs/server.crt --workers 1 --no-access-log"]
+CMD ["sh", "-c", "python -m app.services.tls_certs --ensure-default && alembic upgrade head && uvicorn app.main:app --host \"${KOSHX_BIND_HOST:-0.0.0.0}\" --port 8003 --ssl-keyfile /data/config/certs/server.key --ssl-certfile /data/config/certs/server.crt --workers 1 --no-access-log"]

@@ -16,7 +16,7 @@ services:
       - ./data/config:/data/config
       - ./data/cache:/data/cache
     ports:
-      - "8003:8003"
+      - "127.0.0.1:8003:8003"
     stop_grace_period: 30s
     logging:
       driver: json-file

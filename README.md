@@ -173,7 +173,7 @@ docker compose pull && docker compose up -d
 - **Check status / logs:** `docker compose ps` and `docker compose logs -f`
 - **Your data:** Everything you enter lives in `./data/config` (back up this folder to preserve your entire wealth/tax/cards/garage/insurance data). Caches and nightly `.db.gz` snapshots live in `./data/cache`.
 - **Accessing from another device on your LAN / Tailscale:** If you access KoshX via a custom IP or hostname (e.g. `https://192.168.1.50:8002`), add that hostname/IP in **Manage → HTTPS / TLS** to generate a matching certificate, download `koshx-root-ca.crt` from `/login`, and set `KOSHX_CORS_ORIGINS` in `compose.yml` to include that origin (for example `["http://localhost:8001","https://192.168.1.50:8002"]`).
-- **Raspberry Pi `network_mode: host` Tip:** If you switch both services to `network_mode: host`, set `KOSHX_BACKEND_URL=https://127.0.0.1:8003` on `frontend` — no image rebuild required.
+- **Raspberry Pi `network_mode: host` Tip:** If you switch both services to `network_mode: host`, set `KOSHX_BIND_HOST=127.0.0.1` on `backend` and `KOSHX_BACKEND_URL=https://127.0.0.1:8003` on `frontend` — no image rebuild required, and port `8003` stays unreachable from your LAN.
 
 ---
 
@@ -236,6 +236,7 @@ All backend settings use the `KOSHX_` prefix (see [`.env.example`](.env.example)
 | `KOSHX_LOGIN_RATE_LIMIT_MAX_ATTEMPTS` | `5` | No | Max failed login/PIN attempts before temporary `429` lockout. |
 | `KOSHX_LOGIN_RATE_LIMIT_WINDOW_SECONDS` | `900` | No | Rate-limit lockout window in seconds (`15` minutes). |
 | `KOSHX_BACKEND_URL` | `https://localhost:8003` | No | Frontend proxy target (`https://backend:8003` in Compose bridge, `https://127.0.0.1:8003` in host mode). |
+| `KOSHX_BIND_HOST` | `0.0.0.0` | No | Backend bind address (`0.0.0.0` inside bridge container with `127.0.0.1:8003:8003`, or `127.0.0.1` in `network_mode: host`). |
 | `NEXT_PUBLIC_API_URL` | `/api` | No | Frontend API base path (proxied at runtime by `frontend/src/middleware.ts`). |
 
 ---
