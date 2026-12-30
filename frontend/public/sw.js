@@ -1,7 +1,7 @@
-const CACHE_NAME = "koshx-static-v7";
+const CACHE_NAME = "koshx-static-v8";
 const PAGE_CACHE_NAME = "koshx-pages-v1";
 const MAX_IMMUTABLE_ENTRIES = 160;
-const MAX_PAGE_ENTRIES = 25;
+const MAX_PAGE_ENTRIES = 50;
 const NAV_NETWORK_TIMEOUT_MS = 750;
 const STATIC_ASSETS = new Set([
   "/offline.html",
@@ -18,6 +18,43 @@ async function trimCache(cache, maxEntries) {
   if (keys.length <= maxEntries) return;
   const excess = keys.length - maxEntries;
   await Promise.all(keys.slice(0, excess).map((k) => cache.delete(k)));
+}
+
+async function handleAppShellFetch(event, request, isNavigate) {
+  const pageCache = await caches.open(PAGE_CACHE_NAME);
+  const cachedPage = await pageCache.match(request);
+
+  const networkPromise = (async () => {
+    const preloaded = isNavigate ? await event.preloadResponse : null;
+    const resp = preloaded || (await fetch(request));
+    if (resp && resp.ok && resp.type === "basic" && !resp.redirected) {
+      void pageCache.put(request, resp.clone()).then(() => trimCache(pageCache, MAX_PAGE_ENTRIES));
+    }
+    return resp;
+  })();
+
+  if (cachedPage) {
+    try {
+      const winner = await Promise.race([
+        networkPromise,
+        new Promise((resolve) => setTimeout(() => resolve(null), NAV_NETWORK_TIMEOUT_MS)),
+      ]);
+      if (winner) return winner;
+      return cachedPage;
+    } catch {
+      return cachedPage;
+    }
+  }
+
+  try {
+    return await networkPromise;
+  } catch {
+    if (isNavigate) {
+      const staticCache = await caches.open(CACHE_NAME);
+      return (await staticCache.match("/offline.html")) || Response.error();
+    }
+    return Response.error();
+  }
 }
 
 self.addEventListener("message", (event) => {
@@ -63,9 +100,13 @@ self.addEventListener("fetch", (event) => {
   // Never cache financial/auth API responses or the Service Worker script itself
   if (url.pathname.startsWith("/api/") || url.pathname === "/sw.js") return;
 
-  // Navigation requests: fast NetworkFirst (750ms race) backed by bounded app-shell page cache
-  if (request.mode === "navigate") {
+  const isNavigate = request.mode === "navigate";
+  const isRsc = !isNavigate && request.headers.get("RSC") === "1";
+
+  // Navigation & Next.js RSC requests: fast NetworkFirst (750ms race) backed by bounded cache
+  if (isNavigate || isRsc) {
     if (url.pathname === "/login") {
+      if (!isNavigate) return;
       event.respondWith(
         (async () => {
           try {
@@ -81,41 +122,7 @@ self.addEventListener("fetch", (event) => {
       return;
     }
 
-    event.respondWith(
-      (async () => {
-        const pageCache = await caches.open(PAGE_CACHE_NAME);
-        const cachedPage = await pageCache.match(request);
-
-        const networkPromise = (async () => {
-          const preloaded = await event.preloadResponse;
-          const resp = preloaded || (await fetch(request));
-          if (resp && resp.ok && resp.type === "basic" && !resp.redirected) {
-            void pageCache.put(request, resp.clone()).then(() => trimCache(pageCache, MAX_PAGE_ENTRIES));
-          }
-          return resp;
-        })();
-
-        if (cachedPage) {
-          try {
-            const winner = await Promise.race([
-              networkPromise,
-              new Promise((resolve) => setTimeout(() => resolve(null), NAV_NETWORK_TIMEOUT_MS)),
-            ]);
-            if (winner) return winner;
-            return cachedPage;
-          } catch {
-            return cachedPage;
-          }
-        }
-
-        try {
-          return await networkPromise;
-        } catch {
-          const staticCache = await caches.open(CACHE_NAME);
-          return (await staticCache.match("/offline.html")) || Response.error();
-        }
-      })(),
-    );
+    event.respondWith(handleAppShellFetch(event, request, isNavigate));
     return;
   }
 
