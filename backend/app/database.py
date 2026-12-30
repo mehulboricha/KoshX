@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 from collections.abc import AsyncGenerator
@@ -58,14 +59,15 @@ def resolve_cache_db_path(database_url: str | None = None, cache_database_url: s
 
 
 def attach_cache_db_sync(dbapi_connection, cache_db_path: str | None) -> None:
+    sqlite_threads = min(3, max(2, os.cpu_count() or 2))
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA busy_timeout=5000;")
     cursor.execute("PRAGMA journal_mode=WAL;")
     cursor.execute("PRAGMA foreign_keys=ON;")
     cursor.execute("PRAGMA synchronous=NORMAL;")
     cursor.execute("PRAGMA temp_store=MEMORY;")
-    cursor.execute("PRAGMA threads=2;")
-    cursor.execute("PRAGMA cache_size=-32768;")
+    cursor.execute(f"PRAGMA threads={sqlite_threads};")
+    cursor.execute("PRAGMA cache_size=-49152;")
     cursor.execute("PRAGMA mmap_size=134217728;")
     cursor.execute("PRAGMA wal_autocheckpoint=1000;")
     if cache_db_path:
@@ -75,7 +77,7 @@ def attach_cache_db_sync(dbapi_connection, cache_db_path: str | None) -> None:
         if cache_db_path != ":memory:":
             cursor.execute(f"PRAGMA {CACHE_SCHEMA}.journal_mode=WAL;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.synchronous=NORMAL;")
-        cursor.execute(f"PRAGMA {CACHE_SCHEMA}.threads=2;")
+        cursor.execute(f"PRAGMA {CACHE_SCHEMA}.threads={sqlite_threads};")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.cache_size=-32768;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.mmap_size=134217728;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.wal_autocheckpoint=1000;")

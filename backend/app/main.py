@@ -281,6 +281,9 @@ async def lifespan(app_instance: FastAPI):
         )
         scheduler.start()
         app_instance.state.scheduler = scheduler
+        from app.services.cpu_pool import warmup_cpu_pool
+
+        asyncio.create_task(warmup_cpu_pool())
         asyncio.create_task(_periodic_cache_prewarm_job(initial_delay_s=15.0))
     try:
         yield

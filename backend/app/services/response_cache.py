@@ -22,8 +22,8 @@ from app.models.user import User
 
 logger = logging.getLogger(__name__)
 
-# (bind_id, namespace, user_id, param_hash) -> (epoch_token, data_dict, json_bytes, gzip_bytes_or_none, etag)
-_MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any], bytes, bytes | None, str]] = OrderedDict()
+# (bind_id, namespace, user_id, param_hash) -> (epoch_token, data_dict_or_none, json_bytes_or_none, gzip_bytes_or_none, etag)
+_MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any] | None, bytes | None, bytes | None, str]] = OrderedDict()
 _MEM_EPOCHS: dict[tuple[int, str], int] = {}
 _INFLIGHT_LOCKS: dict[tuple[int, str, int | None, str], asyncio.Lock] = {}
 _MAX_MEM_ENTRIES = 512
@@ -88,7 +88,7 @@ def domains_for_mutation_path(path: str) -> tuple[str, ...]:
 
 def _mem_cache_set(
     key: tuple[int, str, int | None, str],
-    value: tuple[str, dict[str, Any], bytes, bytes | None, str],
+    value: tuple[str, dict[str, Any] | None, bytes | None, bytes | None, str],
 ) -> None:
     if key in _MEM_CACHE:
         _MEM_CACHE.move_to_end(key)
@@ -274,7 +274,9 @@ async def _get_or_compute_entry(
     params: dict[str, Any],
     compute_fn: Callable[[], Awaitable[dict[str, Any]]],
     persist: bool = True,
-) -> tuple[dict[str, Any], bytes, bytes | None, str]:
+    need_dict: bool = True,
+    need_raw_bytes: bool = True,
+) -> tuple[dict[str, Any] | None, bytes | None, bytes | None, str]:
     bid = _bind_id(db)
     p_hash = _param_hash(params)
     dom = domain_for_namespace(namespace)
@@ -284,7 +286,18 @@ async def _get_or_compute_entry(
     cached = _MEM_CACHE.get(mem_key)
     if cached is not None and cached[0] == epoch_token:
         _MEM_CACHE.move_to_end(mem_key)
-        return cached[1], cached[2], cached[3], cached[4]
+        c_epoch, c_data, c_raw, c_gz, c_etag = cached
+        if (not need_dict or c_data is not None) and (not need_raw_bytes or c_raw is not None):
+            return c_data, c_raw, c_gz, c_etag
+        if c_raw is None and c_gz is not None:
+            c_raw = gzip.decompress(c_gz)
+        if need_dict and c_data is None and c_raw is not None:
+            parsed = orjson.loads(c_raw)
+            if isinstance(parsed, dict):
+                c_data = parsed
+        if (not need_dict or c_data is not None) and (not need_raw_bytes or c_raw is not None):
+            _mem_cache_set(mem_key, (c_epoch, c_data, c_raw, c_gz, c_etag))
+            return c_data, c_raw, c_gz, c_etag
 
     # Singleflight: coalesce concurrent cache-miss recomputations for the same key
     lock = _get_singleflight_lock(mem_key)
@@ -293,7 +306,16 @@ async def _get_or_compute_entry(
         cached = _MEM_CACHE.get(mem_key)
         if cached is not None and cached[0] == epoch_token:
             _MEM_CACHE.move_to_end(mem_key)
-            return cached[1], cached[2], cached[3], cached[4]
+            c_epoch, c_data, c_raw, c_gz, c_etag = cached
+            if c_raw is None and c_gz is not None and (need_raw_bytes or need_dict):
+                c_raw = gzip.decompress(c_gz)
+            if need_dict and c_data is None and c_raw is not None:
+                parsed = orjson.loads(c_raw)
+                if isinstance(parsed, dict):
+                    c_data = parsed
+            if (not need_dict or c_data is not None) and (not need_raw_bytes or c_raw is not None):
+                _mem_cache_set(mem_key, (c_epoch, c_data, c_raw, c_gz, c_etag))
+                return c_data, c_raw, c_gz, c_etag
 
         etag = f'W/"{epoch_token}:{p_hash}"'
         db_key = f"{EP_KEY_PREFIX}u{user_id if user_id is not None else 'all'}:{namespace}:{p_hash}"
@@ -303,9 +325,9 @@ async def _get_or_compute_entry(
                 gz_b64 = row.value_json.get("gz_b64")
                 if isinstance(gz_b64, str):
                     gz_bytes = base64.b64decode(gz_b64)
-                    raw_bytes = gzip.decompress(gz_bytes)
-                    data = orjson.loads(raw_bytes)
-                    if isinstance(data, dict):
+                    raw_bytes = gzip.decompress(gz_bytes) if (need_raw_bytes or need_dict) else None
+                    data = orjson.loads(raw_bytes) if (need_dict and raw_bytes is not None) else None
+                    if not need_dict or isinstance(data, dict):
                         _mem_cache_set(mem_key, (epoch_token, data, raw_bytes, gz_bytes, etag))
                         return data, raw_bytes, gz_bytes, etag
                 data = row.value_json.get("data")
@@ -403,6 +425,8 @@ async def serve_cached_json(
                 headers={"ETag": expected_etag, "Cache-Control": "private, max-age=0, must-revalidate"},
             )
 
+    accept_enc = (request.headers.get("accept-encoding", "") if request is not None else "").lower()
+    wants_gzip = "gzip" in accept_enc
     _data, raw_bytes, gz_bytes, etag = await _get_or_compute_entry(
         db,
         namespace=namespace,
@@ -410,9 +434,10 @@ async def serve_cached_json(
         params=params,
         compute_fn=compute_fn,
         persist=persist,
+        need_dict=False,
+        need_raw_bytes=not wants_gzip,
     )
-    accept_enc = (request.headers.get("accept-encoding", "") if request is not None else "").lower()
-    if gz_bytes is not None and "gzip" in accept_enc:
+    if gz_bytes is not None and wants_gzip:
         return Response(
             content=gz_bytes,
             media_type="application/json",
@@ -423,8 +448,10 @@ async def serve_cached_json(
                 "Vary": "Accept-Encoding",
             },
         )
+    if raw_bytes is None and gz_bytes is not None:
+        raw_bytes = gzip.decompress(gz_bytes)
     return Response(
-        content=raw_bytes,
+        content=raw_bytes or b"{}",
         media_type="application/json",
         headers={"ETag": etag, "Cache-Control": "private, max-age=0, must-revalidate"},
     )

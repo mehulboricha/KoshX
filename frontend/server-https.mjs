@@ -13,6 +13,12 @@ const CERT_FILE = path.join(CERTS_DIR, "server.crt");
 const KEY_FILE = path.join(CERTS_DIR, "server.key");
 const FLAG_FILE = path.join(CERTS_DIR, "https-only.flag");
 
+const upstreamAgent = new http.Agent({
+  keepAlive: true,
+  maxSockets: 64,
+  keepAliveMsecs: 30_000,
+});
+
 let httpsServer = null;
 let certsReady = false;
 let lastCertMtime = 0;
@@ -46,6 +52,7 @@ function proxyToNext(req, res, proto) {
       path: req.url,
       method: req.method,
       headers,
+      agent: upstreamAgent,
     },
     (upRes) => {
       const outHeaders = { ...upRes.headers };

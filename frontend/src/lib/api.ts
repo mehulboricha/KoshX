@@ -601,10 +601,12 @@ function _clientCacheTtlMs(path: string): number {
     return 0;
   }
   if (
-    path.startsWith("/mf-research/filters") ||
+    path.startsWith("/mf-research/") ||
     path.startsWith("/assets") ||
-    path.startsWith("/tax/rules") ||
+    path.startsWith("/tax/") ||
     path.startsWith("/holders") ||
+    path.startsWith("/portfolio/") ||
+    path.startsWith("/wealth/") ||
     path.startsWith("/credit-cards/summary") ||
     path.startsWith("/vehicles") ||
     path.startsWith("/insurance")

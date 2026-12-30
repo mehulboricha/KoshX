@@ -19,12 +19,29 @@ def _get_pool() -> ProcessPoolExecutor | None:
     if cpus < 2:
         return None
     if _POOL is None:
-        workers = min(2, max(1, cpus - 1))
+        # Reserve 1 core for the FastAPI/Uvicorn asyncio loop & SQLite, scale workers up to 3 on 4+ core hosts
+        workers = min(3, max(1, cpus - 1))
         _POOL = ProcessPoolExecutor(
             max_workers=workers,
             mp_context=multiprocessing.get_context("spawn"),
         )
     return _POOL
+
+
+def _noop() -> int:
+    return 1
+
+
+async def warmup_cpu_pool() -> None:
+    """Pre-spawn worker processes at startup so the first heavy compute pays zero spawn cost."""
+    pool = _get_pool()
+    if pool is None:
+        return
+    loop = asyncio.get_running_loop()
+    try:
+        await loop.run_in_executor(pool, _noop)
+    except Exception:
+        pass
 
 
 def shutdown_cpu_pool() -> None:

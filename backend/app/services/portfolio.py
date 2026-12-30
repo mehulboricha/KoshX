@@ -5,6 +5,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 from dateutil.relativedelta import relativedelta
@@ -51,11 +52,39 @@ from app.services.asset_classification import (
     is_non_debt_fof_or_intl,
     resolve_asset_tax_bucket,
 )
+from app.services.cpu_pool import run_cpu_task
 from app.services.defaults import DEFAULT_TARGET_ALLOCATION
 from app.services.price_sync import (
     ensure_idcw_growth_counterpart_prices,
     is_idcw_scheme_name,
 )
+
+
+def _snap_holder(h: Holder) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=h.id,
+        name=h.name,
+        pan=h.pan,
+        default_tax_regime=h.default_tax_regime,
+        holder_type=h.holder_type,
+        is_senior_citizen=h.is_senior_citizen,
+    )
+
+
+def _snap_asset(a: Asset) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=a.id,
+        asset_class=a.asset_class,
+        symbol_or_amfi_code=a.symbol_or_amfi_code,
+        isin=a.isin,
+        name=a.name,
+        amc_or_issuer=a.amc_or_issuer,
+        equity_pct=a.equity_pct,
+        debt_pct=a.debt_pct,
+        gold_pct=a.gold_pct,
+        tax_classification=a.tax_classification,
+        metadata_json=a.metadata_json,
+    )
 
 
 def _timeframe_cutoff(as_of: date, timeframe: str) -> date | None:
@@ -295,6 +324,28 @@ async def _compute_mf_holdings_internal(
     else:
         price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
+    if len(buckets) >= 12:
+        h_snaps: dict[int, SimpleNamespace] = {}
+        a_snaps: dict[int, SimpleNamespace] = {}
+        picklable_meta = {
+            k: (
+                h_snaps.setdefault(h.id, _snap_holder(h)),
+                a_snaps.setdefault(a.id, _snap_asset(a)),
+                last_dt,
+            )
+            for k, (h, a, last_dt) in meta_map.items()
+        }
+        return await run_cpu_task(
+            _compute_mf_holdings_sync,
+            as_of=as_of,
+            buckets=dict(buckets),
+            meta_map=picklable_meta,
+            price_map=price_map,
+            ibja_series=ibja_series,
+            include_exited=include_exited,
+            include_timeline=include_timeline,
+            timeframe=timeframe,
+        )
     return await asyncio.to_thread(
         _compute_mf_holdings_sync,
         as_of=as_of,
@@ -1003,6 +1054,27 @@ async def compute_ltcg_harvesting(
 
     price_map = await _load_latest_price_map(db, asset_ids, as_of)
     ibja_series = await _get_ibja_999_series(db)
+
+    if len(buckets) >= 12:
+        h_snaps: dict[int, SimpleNamespace] = {}
+        a_snaps: dict[int, SimpleNamespace] = {}
+        picklable_meta = {
+            k: (h_snaps.setdefault(h.id, _snap_holder(h)), a_snaps.setdefault(a.id, _snap_asset(a)))
+            for k, (h, a) in meta_map.items()
+        }
+        return await run_cpu_task(
+            _compute_ltcg_harvesting_sync,
+            as_of=as_of,
+            fy=fy,
+            fy_start=fy_start,
+            fy_end=fy_end,
+            exemption_limit=exemption_limit,
+            upcoming_days=upcoming_days,
+            buckets=dict(buckets),
+            meta_map=picklable_meta,
+            price_map=price_map,
+            ibja_series=ibja_series,
+        )
 
     return await asyncio.to_thread(
         _compute_ltcg_harvesting_sync,
