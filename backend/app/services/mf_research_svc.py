@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gc
 import io
 import json
 import logging
@@ -1562,10 +1563,15 @@ async def enqueue_screener_enrichment(
 async def prewarm_mf_research_scores(
     db: AsyncSession,
     *,
-    batch_limit: int = 300,
+    batch_limit: int | None = None,
     http_client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    """Nightly throttled pre-warmer: keeps held, watched & Direct+Growth schemes scored on a 7-day cadence."""
+    """Nightly throttled pre-warmer: keeps held, watched & Direct+Growth schemes scored on a 30-day cadence."""
+    from app.services.memory_profile import get_memory_limits
+
+    limits = get_memory_limits()
+    if batch_limit is None:
+        batch_limit = limits.prewarm_mf_batch_limit
     started_at = datetime.now(UTC)
     held_codes = set(
         (
@@ -1626,7 +1632,7 @@ async def prewarm_mf_research_scores(
         if own_client and len(targets) > 1:
             from app.database import AsyncSessionLocal
 
-            sem = asyncio.Semaphore(4)
+            sem = asyncio.Semaphore(limits.prewarm_mf_concurrency)
 
             async def _worker(code: str) -> str:
                 async with sem:
@@ -1680,6 +1686,7 @@ async def prewarm_mf_research_scores(
         )
     )
     await db.commit()
+    gc.collect()
     return {
         "targeted": len(targets),
         "enriched": enriched,

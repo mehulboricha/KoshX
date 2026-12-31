@@ -12,6 +12,7 @@ services:
       KOSHX_TIMEZONE: Asia/Kolkata
       KOSHX_HTTP_PORT: ${KOSHX_HTTP_PORT:-8001}
       KOSHX_HTTPS_PORT: ${KOSHX_HTTPS_PORT:-8002}
+      KOSHX_MEMORY_PROFILE: ${KOSHX_MEMORY_PROFILE:-auto}
       # Comma-separated hostnames or IPs (e.g. localhost,127.0.0.1,koshx.local,192.168.1.50)
       KOSHX_CORS_ORIGINS: ${KOSHX_CORS_ORIGINS:-localhost,127.0.0.1}
       MALLOC_ARENA_MAX: "2"

@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import multiprocessing
-import os
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from typing import Any, TypeVar
@@ -15,12 +14,12 @@ _POOL: ProcessPoolExecutor | None = None
 
 def _get_pool() -> ProcessPoolExecutor | None:
     global _POOL
-    cpus = os.cpu_count() or 1
-    if cpus < 2:
+    from app.services.memory_profile import get_memory_limits
+
+    workers = get_memory_limits().cpu_pool_workers
+    if workers <= 0:
         return None
     if _POOL is None:
-        # Reserve 1 core for the FastAPI/Uvicorn asyncio loop & SQLite, scale workers up to 3 on 4+ core hosts
-        workers = min(3, max(1, cpus - 1))
         _POOL = ProcessPoolExecutor(
             max_workers=workers,
             mp_context=multiprocessing.get_context("spawn"),
@@ -42,6 +41,12 @@ async def warmup_cpu_pool() -> None:
         await loop.run_in_executor(pool, _noop)
     except Exception:
         pass
+
+
+def get_memory_limits_workers() -> int:
+    from app.services.memory_profile import get_memory_limits
+
+    return max(1, get_memory_limits().cpu_pool_workers)
 
 
 def shutdown_cpu_pool() -> None:
@@ -67,7 +72,7 @@ async def run_cpu_chunks(
     if pool is None:
         return await asyncio.to_thread(fn, items, *extra_args)
 
-    workers = min(3, max(1, (os.cpu_count() or 2) - 1), len(items))
+    workers = min(get_memory_limits_workers(), len(items))
     mid = (len(items) + workers - 1) // workers
     chunks = [items[i : i + mid] for i in range(0, len(items), mid)]
     loop = asyncio.get_running_loop()

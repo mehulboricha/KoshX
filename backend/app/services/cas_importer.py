@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import gc
 import inspect
 import io
 import json
@@ -670,6 +671,7 @@ async def import_cas_payload(
     mf_ids = [a.id for a in assets_by_code.values() if a.asset_class == "MF"]
     if mf_ids:
         await sync_mf_asset_allocations(db, asset_ids=mf_ids)
+    gc.collect()
     return {
         "rows_parsed": len(parsed_rows),
         "transactions_imported": imported,

@@ -232,6 +232,7 @@ All backend settings use the `KOSHX_` prefix (see [`.env.example`](.env.example)
 | `KOSHX_TIMEZONE` | `Asia/Kolkata` | No | Fiscal & scheduling timezone (`IST`). |
 | `KOSHX_HTTP_PORT` | `8001` | No | Frontend HTTP port (also used to expand `KOSHX_CORS_ORIGINS`). |
 | `KOSHX_HTTPS_PORT` | `8002` | No | Frontend HTTPS PWA port (also used to expand `KOSHX_CORS_ORIGINS`). |
+| `KOSHX_MEMORY_PROFILE` | `auto` | No | Memory tuning profile (`auto`, `low`, or `standard`). `low` disables spawned worker processes and shrinks SQLite/L1 caches for `<=2 GB` Pis. |
 | `KOSHX_CORS_ORIGINS` | `localhost,127.0.0.1` | No | Comma-separated hostnames/IPs (e.g. `localhost,127.0.0.1,192.168.1.50`); `http`/`https` and ports are added automatically. Also accepts full URLs/JSON arrays. |
 | `KOSHX_ENABLE_SCHEDULER` | `true` | No | Enable APScheduler nightly sync (`23:00`), backups (`23:15`), and catalog refresh (`23:30`). |
 | `KOSHX_SYNC_COOLDOWN_MINUTES` | `30` | No | Minimum minutes between manual full market-price syncs across users. |

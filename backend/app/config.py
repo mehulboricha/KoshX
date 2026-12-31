@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     timezone: str = "Asia/Kolkata"
     http_port: int = 8001
     https_port: int = 8002
+    memory_profile: str = Field(
+        default="auto",
+        validation_alias=AliasChoices("KOSHX_MEMORY_PROFILE", "MEMORY_PROFILE"),
+    )
     cors_origins: str | list[str] = "localhost,127.0.0.1"
     enable_scheduler: bool = True
     sync_cooldown_minutes: int = 30

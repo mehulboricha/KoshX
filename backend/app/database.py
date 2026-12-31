@@ -59,6 +59,9 @@ def resolve_cache_db_path(database_url: str | None = None, cache_database_url: s
 
 
 def attach_cache_db_sync(dbapi_connection, cache_db_path: str | None) -> None:
+    from app.services.memory_profile import get_memory_limits
+
+    limits = get_memory_limits()
     sqlite_threads = min(3, max(2, os.cpu_count() or 2))
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA busy_timeout=5000;")
@@ -67,8 +70,8 @@ def attach_cache_db_sync(dbapi_connection, cache_db_path: str | None) -> None:
     cursor.execute("PRAGMA synchronous=NORMAL;")
     cursor.execute("PRAGMA temp_store=MEMORY;")
     cursor.execute(f"PRAGMA threads={sqlite_threads};")
-    cursor.execute("PRAGMA cache_size=-49152;")
-    cursor.execute("PRAGMA mmap_size=134217728;")
+    cursor.execute(f"PRAGMA cache_size=-{limits.sqlite_main_cache_kb};")
+    cursor.execute(f"PRAGMA mmap_size={limits.sqlite_mmap_bytes};")
     cursor.execute("PRAGMA wal_autocheckpoint=1000;")
     if cache_db_path:
         escaped = cache_db_path.replace("'", "''")
@@ -78,8 +81,8 @@ def attach_cache_db_sync(dbapi_connection, cache_db_path: str | None) -> None:
             cursor.execute(f"PRAGMA {CACHE_SCHEMA}.journal_mode=WAL;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.synchronous=NORMAL;")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.threads={sqlite_threads};")
-        cursor.execute(f"PRAGMA {CACHE_SCHEMA}.cache_size=-32768;")
-        cursor.execute(f"PRAGMA {CACHE_SCHEMA}.mmap_size=134217728;")
+        cursor.execute(f"PRAGMA {CACHE_SCHEMA}.cache_size=-{limits.sqlite_cache_db_cache_kb};")
+        cursor.execute(f"PRAGMA {CACHE_SCHEMA}.mmap_size={limits.sqlite_mmap_bytes};")
         cursor.execute(f"PRAGMA {CACHE_SCHEMA}.wal_autocheckpoint=1000;")
     cursor.close()
 
@@ -169,15 +172,21 @@ def create_engine_from_url(database_url: str | None = None) -> AsyncEngine:
     is_sqlite = url.get_backend_name() == "sqlite"
     cache_db_path = resolve_cache_db_path(url_str) if is_sqlite else None
 
+    from app.services.memory_profile import get_memory_limits
+
+    limits = get_memory_limits()
     connect_args = {"check_same_thread": False} if is_sqlite else {}
-    eng = create_async_engine(
-        url_str,
-        echo=False,
-        future=True,
-        connect_args=connect_args,
-        json_serializer=_orjson_dumps,
-        json_deserializer=orjson.loads,
-    )
+    eng_kwargs: dict[str, object] = {
+        "echo": False,
+        "future": True,
+        "connect_args": connect_args,
+        "json_serializer": _orjson_dumps,
+        "json_deserializer": orjson.loads,
+    }
+    if is_sqlite and url.database and url.database != ":memory:":
+        eng_kwargs["pool_size"] = limits.sqlite_pool_size
+        eng_kwargs["max_overflow"] = limits.sqlite_max_overflow
+    eng = create_async_engine(url_str, **eng_kwargs)
 
     if is_sqlite:
         @event.listens_for(eng.sync_engine, "connect")

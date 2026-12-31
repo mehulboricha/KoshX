@@ -79,6 +79,7 @@ koshx/
   - `KOSHX_CACHE_DATABASE_URL`: `sqlite+aiosqlite:///./data/cache/koshx_cache.db` (Docker default `sqlite+aiosqlite:////data/cache/koshx_cache.db`; auto-maps isolated test DBs to sibling `<stem>_cache.db`).
   - `KOSHX_CONFIG_DIR`: `./data/config`, `KOSHX_CACHE_DIR`: `./data/cache`, `KOSHX_BACKUP_DIR`: `./data/cache/backups` (Docker defaults `/data/config`, `/data/cache`, `/data/cache/backups`).
   - `KOSHX_HTTP_PORT`: `8001`, `KOSHX_HTTPS_PORT`: `8002`.
+  - `KOSHX_MEMORY_PROFILE`: `"auto"` (`auto|low|standard`, also accepts `MEMORY_PROFILE`), auto-detecting cgroup v2/v1 limits or `/proc/meminfo` `MemTotal <= 2 GiB` via `memory_profile.py` to scale `cpu_pool` (`0` workers in `low`), SQLite `pool_size`/`cache_size`/`mmap_size`, byte-budgeted gzip-only `_MEM_CACHE`, `OrderedDict` `_PRICE_SERIES_CACHE`, and prewarm concurrency.
   - `KOSHX_CORS_ORIGINS`: `"localhost,127.0.0.1"` (comma-separated hostnames/IPs auto-expanded via `expand_cors_origins()` to `http://<host>:<KOSHX_HTTP_PORT>` and `https://<host>:<KOSHX_HTTPS_PORT>`, while preserving explicit URLs/JSON arrays).
   - `KOSHX_TIMEZONE`: `"Asia/Kolkata"`.
   - `KOSHX_ENABLE_SCHEDULER`: `True` (set `False` in tests).
@@ -90,7 +91,7 @@ koshx/
 
 ### Raspberry Pi 4 & Docker Tuning
 - **`backend/app/database.py` SQLite PRAGMAs & Dual-DB Split on connect:**
-  - Config DB (`main`, `/data/config/koshx.db`) attaches Cache DB (`CACHE_SCHEMA = "cache_db"`, `/data/cache/koshx_cache.db`) on every connection via `ATTACH DATABASE ... AS cache_db` with `WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `temp_store=MEMORY`, `threads=min(3, max(2, cpu_count))`, `cache_size=-49152` (48 MB on `main`, `-32768` / 32 MB on `cache_db`), `mmap_size=134217728` (128 MB) on both `main` and `cache_db`, `wal_autocheckpoint=1000`, and `foreign_keys=ON`. Runs `PRAGMA optimize` nightly.
+  - Config DB (`main`, `/data/config/koshx.db`) attaches Cache DB (`CACHE_SCHEMA = "cache_db"`, `/data/cache/koshx_cache.db`) on every connection via `ATTACH DATABASE ... AS cache_db` with `WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `temp_store=MEMORY`, `threads=min(3, max(2, cpu_count))`, profile-scaled `cache_size` (`-12288`/`-8192` in `low`, `-32768`/`-24576` in `standard`) and `mmap_size` (`16 MB` in `low`, `64 MB` in `standard`) on both `main` and `cache_db`, `wal_autocheckpoint=1000`, and `foreign_keys=ON`. Runs `PRAGMA optimize` nightly.
   - `migrate_legacy_single_db_layout()` automatically copies any pre-existing single-volume `/app/data/koshx.db` (+ `backups/`) into `/data/config/` before migrations run.
 - **`backend/Dockerfile` (`python:3.12-slim` multi-stage `base` / `test` / `runtime`):**
   - `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`, `PYTHONOPTIMIZE=1`, `MALLOC_ARENA_MAX=2`, `OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `/data/config` + `/data/cache/backups` directories.

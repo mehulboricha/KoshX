@@ -937,6 +937,29 @@ async def test_storage_gzip_nightly_backup_security_headers_and_cache_isolation(
                 "https://custom.example.com:9000",
             }.issubset(legacy)
 
+            # Test memory_profile detection (cgroup v2, /proc/meminfo & explicit low/standard)
+            from app.services.memory_profile import (
+                build_memory_limits,
+                detect_effective_memory_bytes,
+                resolve_memory_profile_name,
+            )
+
+            cg_low = tmp_path / "cg_low"
+            cg_low.write_text(str(1024 * 1024 * 1024), encoding="utf-8")
+            cg_max = tmp_path / "cg_max"
+            cg_max.write_text("max\n", encoding="utf-8")
+            mi_low = tmp_path / "meminfo_low"
+            mi_low.write_text("MemTotal:        1884160 kB\n", encoding="utf-8")
+            assert detect_effective_memory_bytes(cgroup_v2_path=cg_low, cgroup_v1_path=cg_max, meminfo_path=mi_low) == 1024**3
+            assert detect_effective_memory_bytes(cgroup_v2_path=cg_max, cgroup_v1_path=cg_max, meminfo_path=mi_low) == 1884160 * 1024
+            assert resolve_memory_profile_name("auto", effective_mem_bytes=1024**3) == "low"
+            assert resolve_memory_profile_name("auto", effective_mem_bytes=4 * 1024**3) == "standard"
+            assert resolve_memory_profile_name("low", effective_mem_bytes=8 * 1024**3) == "low"
+            low_lim = build_memory_limits("low", cpu_count=4)
+            assert low_lim.cpu_pool_workers == 0
+            assert low_lim.sqlite_mmap_bytes == 16 * 1024 * 1024
+            assert low_lim.response_cache_max_bytes == 16 * 1024 * 1024
+
             # Test AuthRateLimiter stale key cleanup
             import time
 

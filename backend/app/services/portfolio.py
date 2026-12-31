@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from bisect import bisect_right
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -126,9 +126,8 @@ def _timeframe_cutoff(as_of: date, timeframe: str) -> date | None:
     return None
 
 
-_PRICE_SERIES_CACHE: dict[tuple[int, int], PriceSeries] = {}
+_PRICE_SERIES_CACHE: OrderedDict[tuple[int, int], PriceSeries] = OrderedDict()
 _IBJA_SERIES_CACHE: dict[int, PriceSeries] = {}
-_MAX_PRICE_CACHE_ASSETS = 1024
 
 
 def clear_price_series_cache() -> None:
@@ -154,6 +153,9 @@ async def _load_price_series_map(
     bkey = _db_bind_key(db)
     missing = [aid for aid in asset_ids if (bkey, aid) not in _PRICE_SERIES_CACHE]
     if missing:
+        from app.services.memory_profile import get_memory_limits
+
+        max_price_assets = get_memory_limits().price_series_cache_max
         stmt = (
             select(PriceHistory.asset_id, PriceHistory.date, PriceHistory.price)
             .where(PriceHistory.asset_id.in_(missing))
@@ -163,15 +165,19 @@ async def _load_price_series_map(
         grouped: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
         for aid, dt, price in rows:
             grouped[aid].append((dt, price if isinstance(price, Decimal) else Decimal(str(price))))
-        if len(_PRICE_SERIES_CACHE) > _MAX_PRICE_CACHE_ASSETS:
-            _PRICE_SERIES_CACHE.clear()
         for aid in missing:
             pts = grouped.get(aid, [])
-            _PRICE_SERIES_CACHE[(bkey, aid)] = PriceSeries(pts, assume_sorted=True)
+            ck = (bkey, aid)
+            _PRICE_SERIES_CACHE[ck] = PriceSeries(pts, assume_sorted=True)
+            _PRICE_SERIES_CACHE.move_to_end(ck)
+            while len(_PRICE_SERIES_CACHE) > max_price_assets:
+                _PRICE_SERIES_CACHE.popitem(last=False)
 
     out: dict[int, PriceSeries] = {}
     for aid in asset_ids:
-        ps = _PRICE_SERIES_CACHE[(bkey, aid)]
+        ck = (bkey, aid)
+        _PRICE_SERIES_CACHE.move_to_end(ck)
+        ps = _PRICE_SERIES_CACHE[ck]
         if up_to_date is not None and ps._dates and ps._dates[-1] > up_to_date:
             idx = bisect_right(ps._dates, up_to_date)
             out[aid] = PriceSeries(list(zip(ps._dates[:idx], ps._prices[:idx], strict=False)), assume_sorted=True)

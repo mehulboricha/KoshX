@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import gzip
 import hashlib
 import logging
-import os
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -25,9 +25,9 @@ logger = logging.getLogger(__name__)
 
 # (bind_id, namespace, user_id, param_hash) -> (epoch_token, data_dict_or_none, json_bytes_or_none, gzip_bytes_or_none, etag)
 _MEM_CACHE: OrderedDict[tuple[int, str, int | None, str], tuple[str, dict[str, Any] | None, bytes | None, bytes | None, str]] = OrderedDict()
+_MEM_CACHE_BYTES = 0
 _MEM_EPOCHS: dict[tuple[int, str], int] = {}
 _INFLIGHT_LOCKS: dict[tuple[int, str, int | None, str], asyncio.Lock] = {}
-_MAX_MEM_ENTRIES = 512
 _GZIP_MIN_BYTES = 1024
 
 EP_KEY_PREFIX = "rcache:"
@@ -87,15 +87,48 @@ def domains_for_mutation_path(path: str) -> tuple[str, ...]:
     return ("portfolio", "tax", "alerts")
 
 
+def _entry_byte_size(
+    value: tuple[str, dict[str, Any] | None, bytes | None, bytes | None, str],
+) -> int:
+    _epoch, data, raw_bytes, gz_bytes, _etag = value
+    size = (len(raw_bytes) if raw_bytes is not None else 0) + (len(gz_bytes) if gz_bytes is not None else 0)
+    if data is not None:
+        # Approximate Python dict object overhead when raw_bytes isn't present or dict is kept
+        size += len(raw_bytes) * 2 if raw_bytes is not None else 4096
+    return max(256, size)
+
+
+def _mem_cache_pop(key: tuple[int, str, int | None, str]) -> None:
+    global _MEM_CACHE_BYTES
+    removed = _MEM_CACHE.pop(key, None)
+    if removed is not None:
+        _MEM_CACHE_BYTES = max(0, _MEM_CACHE_BYTES - _entry_byte_size(removed))
+
+
+def _mem_cache_clear() -> None:
+    global _MEM_CACHE_BYTES
+    _MEM_CACHE.clear()
+    _MEM_CACHE_BYTES = 0
+
+
 def _mem_cache_set(
     key: tuple[int, str, int | None, str],
     value: tuple[str, dict[str, Any] | None, bytes | None, bytes | None, str],
 ) -> None:
-    if key in _MEM_CACHE:
-        _MEM_CACHE.move_to_end(key)
+    global _MEM_CACHE_BYTES
+    from app.services.memory_profile import get_memory_limits
+
+    limits = get_memory_limits()
+    old = _MEM_CACHE.pop(key, None)
+    if old is not None:
+        _MEM_CACHE_BYTES = max(0, _MEM_CACHE_BYTES - _entry_byte_size(old))
     _MEM_CACHE[key] = value
-    while len(_MEM_CACHE) > _MAX_MEM_ENTRIES:
-        _MEM_CACHE.popitem(last=False)
+    _MEM_CACHE_BYTES += _entry_byte_size(value)
+    while len(_MEM_CACHE) > limits.response_cache_max_entries or (
+        _MEM_CACHE_BYTES > limits.response_cache_max_bytes and len(_MEM_CACHE) > 1
+    ):
+        _k, evicted = _MEM_CACHE.popitem(last=False)
+        _MEM_CACHE_BYTES = max(0, _MEM_CACHE_BYTES - _entry_byte_size(evicted))
 
 
 def _bind_id(db: AsyncSession) -> int:
@@ -175,7 +208,7 @@ async def invalidate_response_cache(
             _MEM_EPOCHS[(bid, "global")] = new_g
             for k in list(_MEM_CACHE.keys()):
                 if k[0] == bid:
-                    _MEM_CACHE.pop(k, None)
+                    _mem_cache_pop(k)
         else:
             ukey = f"u{user_id}"
             if target_domains is None:
@@ -184,7 +217,7 @@ async def invalidate_response_cache(
                 _MEM_EPOCHS[(bid, ukey)] = new_u
                 for k in list(_MEM_CACHE.keys()):
                     if k[0] == bid and k[2] in (user_id, None):
-                        _MEM_CACHE.pop(k, None)
+                        _mem_cache_pop(k)
             else:
                 dom_set = set(target_domains)
                 for dom in dom_set:
@@ -194,7 +227,7 @@ async def invalidate_response_cache(
                     _MEM_EPOCHS[(bid, dkey)] = new_d
                 for k in list(_MEM_CACHE.keys()):
                     if k[0] == bid and k[2] in (user_id, None) and domain_for_namespace(k[1]) in dom_set:
-                        _MEM_CACHE.pop(k, None)
+                        _mem_cache_pop(k)
 
         row = await db.get(ResponseCacheEntry, EPOCH_SETTING_KEY)
         if row:
@@ -209,13 +242,13 @@ async def invalidate_response_cache(
         for (bid, scope_key), val in list(_MEM_EPOCHS.items()):
             if global_scope or user_id is None or scope_key == f"u{user_id}" or scope_key.startswith(f"u{user_id}:"):
                 _MEM_EPOCHS[(bid, scope_key)] = val + 1
-        _MEM_CACHE.clear()
+        _mem_cache_clear()
 
 
 async def clear_persisted_response_cache(db: AsyncSession, user_id: int | None = None) -> None:
     if user_id is None:
         await db.execute(delete(ResponseCacheEntry))
-        _MEM_CACHE.clear()
+        _mem_cache_clear()
         _MEM_EPOCHS.clear()
     else:
         await db.execute(
@@ -224,14 +257,16 @@ async def clear_persisted_response_cache(db: AsyncSession, user_id: int | None =
         bid = _bind_id(db)
         for k in list(_MEM_CACHE.keys()):
             if k[0] == bid and k[2] == user_id:
-                _MEM_CACHE.pop(k, None)
+                _mem_cache_pop(k)
 
 
 def _get_singleflight_lock(mem_key: tuple[int, str, int | None, str]) -> asyncio.Lock:
     lock = _INFLIGHT_LOCKS.get(mem_key)
     if lock is None:
-        if len(_INFLIGHT_LOCKS) > 512:
-            _INFLIGHT_LOCKS.clear()
+        if len(_INFLIGHT_LOCKS) > 256:
+            unlocked = [k for k, lk in _INFLIGHT_LOCKS.items() if not lk.locked()]
+            for k in unlocked:
+                _INFLIGHT_LOCKS.pop(k, None)
         lock = asyncio.Lock()
         _INFLIGHT_LOCKS[mem_key] = lock
     return lock
@@ -339,7 +374,10 @@ async def _get_or_compute_entry(
 
         result = await compute_fn()
         raw_bytes, gz_bytes = _serialize_payload(result)
-        _mem_cache_set(mem_key, (epoch_token, result, raw_bytes, gz_bytes, etag))
+        # Keep only compact gz_bytes in L1 when gzip-compressed and caller doesn't need the dict
+        l1_data = result if (need_dict or gz_bytes is None) else None
+        l1_raw = raw_bytes if (need_raw_bytes or gz_bytes is None) else None
+        _mem_cache_set(mem_key, (epoch_token, l1_data, l1_raw, gz_bytes, etag))
 
         if persist:
             payload = (
@@ -548,15 +586,17 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
 
             from app.database import AsyncSessionLocal
             from app.database import engine as main_engine
+            from app.services.memory_profile import get_memory_limits
 
+            prewarm_conc = get_memory_limits().prewarm_portfolio_concurrency
             bind = db.get_bind()
             is_main_sqlite = (
                 bind is not None
                 and bind.dialect.name == "sqlite"
                 and getattr(bind, "engine", bind) is main_engine.sync_engine
             )
-            if is_main_sqlite and (os.cpu_count() or 1) >= 2:
-                sem = asyncio.Semaphore(min(3, max(2, (os.cpu_count() or 2) - 1)))
+            if is_main_sqlite and prewarm_conc > 1:
+                sem = asyncio.Semaphore(prewarm_conc)
 
                 async def _warm_one(
                     ns: str,
@@ -644,4 +684,5 @@ async def prewarm_portfolio_caches(db: AsyncSession, user_id: int | None = None)
             warmed += 1
         except Exception:
             logger.debug("Prewarm failed for user %s", uid, exc_info=True)
+    gc.collect()
     return warmed
